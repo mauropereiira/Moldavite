@@ -18,7 +18,7 @@ beforeEach(() => {
 describe('mobile data export', () => {
   it('submits a complete ZIP export request without the desktop save dialog', async () => {
     render(<SettingsData />);
-    fireEvent.click(screen.getByRole('button', { name: 'Export all notes (.zip)' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Export Forge' }));
     await waitFor(() => expect(toast.success).toHaveBeenCalledWith('Notes exported successfully'));
     expect(invoke).toHaveBeenCalledWith('export_mobile_document', { request: { kind: 'notes' } });
     expect(save).not.toHaveBeenCalled();
@@ -27,9 +27,9 @@ describe('mobile data export', () => {
   it('does not report success when the native picker is cancelled', async () => {
     invoke.mockResolvedValue(false);
     render(<SettingsData />);
-    fireEvent.click(screen.getByRole('button', { name: 'Export all notes (.zip)' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Export Forge' }));
     await waitFor(() =>
-      expect(screen.getByRole('button', { name: 'Export all notes (.zip)' })).toBeEnabled()
+      expect(screen.getByRole('button', { name: 'Export Forge' })).toBeEnabled()
     );
     expect(toast.success).not.toHaveBeenCalled();
     expect(toast.error).not.toHaveBeenCalled();
