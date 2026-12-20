@@ -88,7 +88,12 @@ export function useTrash() {
    * @param isWeekly - Whether this is a weekly note
    */
   const trashNote = useCallback(
-    async (filename: string, isDaily: boolean, isWeekly: boolean = false) => {
+    async (
+      filename: string,
+      isDaily: boolean,
+      isWeekly: boolean = false,
+      options?: { bulk?: boolean }
+    ) => {
       const noteId = isDaily
         ? `daily/${filename}`
         : isWeekly
@@ -138,6 +143,7 @@ export function useTrash() {
         discardLeaveSave(noteId);
         useWordPressStore.getState().noteTrashed(noteId, trashId);
         forgetTrashedNoteReferences(noteId);
+        if (options?.bulk) return;
         const notes = await listNotes();
         setNotes(notes);
         await loadTrash();
@@ -164,7 +170,7 @@ export function useTrash() {
             return { notes };
           });
         }
-        toast.error(String(error));
+        if (!options?.bulk) toast.error(String(error));
         throw error;
       } finally {
         releasePathChange();
