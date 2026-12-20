@@ -537,6 +537,34 @@ describe('pins and closing', () => {
     expect(calls('close_loose_file')).toHaveLength(1);
   });
 
+  it.each(['New', 'a pinned tab'])(
+    'keeps an unsaved loose tab when %s takes the preview slot',
+    async (route) => {
+      const backend = invokeMock.getMockImplementation();
+      if (!backend) throw new Error('No file backend');
+      invokeMock.mockImplementation(async (command: string, payload?: Record<string, unknown>) => {
+        if (command === 'create_note') return 'Untitled.md';
+        return backend(command, payload);
+      });
+      const hook = renderEditing();
+      await openAndEdit('<p>mine</p>');
+      writeError = 'conflict:hash-disk';
+      await act(() => flushPendingAutosave());
+
+      if (route === 'New') {
+        await act(() => hook.result.current.createNote('Untitled'));
+      } else {
+        useQuickSwitcherStore.setState({ pinnedNoteIds: ['notes/Pinned.md'] });
+        await act(() => hook.result.current.loadNote(standalone('Pinned.md')));
+        await act(() => hook.result.current.loadNote(standalone('Other.md')));
+      }
+
+      const loose = useNoteStore.getState().openTabs.find((tab) => tab.id === NOTE_ID);
+      expect(loose?.content).toBe('<p>mine</p>');
+      expect(calls('close_loose_file')).toHaveLength(0);
+    }
+  );
+
   it('keeps and activates an inactive unsaved loose tab when closing all tabs', async () => {
     const hook = renderEditing();
     await openAndEdit('<p>mine</p>');

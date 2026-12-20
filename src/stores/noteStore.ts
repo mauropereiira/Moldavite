@@ -247,6 +247,15 @@ export const useNoteStore = create<NoteState>((set, get) => ({
       }
 
       const pins = pinnedIds();
+      // An outside file's unsaved edits live only in its tab: a failed save waits
+      // in its banner and is never held for retry, so its tab is no preview slot.
+      const reusable = (tab: Note) =>
+        !pins.includes(tab.id) &&
+        !(
+          isLooseNote(tab) &&
+          !isLooseViewOnly(tab) &&
+          tab.content !== state.savedContent.get(tab.id)
+        );
       const activeIndex = state.openTabs.findIndex((t) => t.id === state.activeTabId);
       // A pinned note keeps its own place in the bar, so it never takes the
       // preview slot from the note you were reading.
@@ -260,7 +269,7 @@ export const useNoteStore = create<NoteState>((set, get) => ({
         };
       }
 
-      if (!pins.includes(state.openTabs[activeIndex].id)) {
+      if (reusable(state.openTabs[activeIndex])) {
         // The active unpinned tab is the current preview slot.
         const newTabs = state.openTabs.map((t, i) => (i === activeIndex ? note : t));
         savedContent.delete(state.openTabs[activeIndex].id);
@@ -275,7 +284,9 @@ export const useNoteStore = create<NoteState>((set, get) => ({
       // A pinned active tab is protected, but it does not require a fresh
       // preview every time it is revisited. Reuse the existing unpinned slot
       // first.
-      const previewIndex = state.openTabs.findIndex((tab) => !pins.includes(tab.id));
+      const previewIndex = pins.includes(state.openTabs[activeIndex].id)
+        ? state.openTabs.findIndex(reusable)
+        : -1;
       if (previewIndex >= 0) {
         const newTabs = state.openTabs.map((tab, index) => (index === previewIndex ? note : tab));
         savedContent.delete(state.openTabs[previewIndex].id);
@@ -287,7 +298,7 @@ export const useNoteStore = create<NoteState>((set, get) => ({
         };
       }
 
-      // All surviving tabs are pinned, so a new unpinned preview is required.
+      // No tab can take the preview, so a new one is required.
       const newTabs = [...state.openTabs, note];
       return {
         openTabs: newTabs,
