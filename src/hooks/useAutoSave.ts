@@ -65,6 +65,7 @@ export function useAutoSave() {
   const pendingRef = useRef<Note | null>(null);
   const inFlightRef = useRef(new Set<{ note: Note }>());
   const heldPathChangeNoteRef = useRef<Note | null>(null);
+  const leaveFlushesRef = useRef(new Set<Promise<unknown>>());
   const pathChangeRef = useRef<{ oldId: string; newId?: string } | null>(null);
 
   /**
@@ -233,6 +234,9 @@ export function useAutoSave() {
 
   /** Settle any owed write now, cancelling the debounce that would have done it. */
   const flushPending = useCallback(async () => {
+    // A left note's failed write is handed to the leave-save hold only after it
+    // settles; waiting for that lets a close or reload see the hold.
+    const leaving = [...leaveFlushesRef.current];
     if (timeoutRef.current) {
       clearTimeout(timeoutRef.current);
       timeoutRef.current = null;
@@ -249,6 +253,7 @@ export function useAutoSave() {
     }
     const pending = pendingRef.current;
     if (pending) await persistNote(pending);
+    await Promise.all(leaving);
   }, [persistNote]);
 
   // Expose the flush so a Forge switch can await it before reloading the window.
@@ -390,11 +395,16 @@ export function useAutoSave() {
    */
   const flushLeftNote = useCallback(() => {
     const left = pendingRef.current;
-    void flushPending().catch(() => {
-      if (left && pendingRef.current === left && getState().currentNote?.id !== left.id) {
-        void saveNoteOnLeave(left);
-      }
+    const settling = flushPending().catch(async () => {
+      if (!left || getState().currentNote?.id === left.id) return;
+      const owed = pendingRef.current;
+      // Newer text for the same note is owed by autosave; typing in another
+      // note only replaced the pending reference, so the failed edit is held.
+      if (owed !== left && owed?.id === left.id) return;
+      await saveNoteOnLeave(left, true);
     });
+    leaveFlushesRef.current.add(settling);
+    void settling.finally(() => leaveFlushesRef.current.delete(settling));
   }, [flushPending, getState]);
 
   useEffect(() => {

@@ -811,6 +811,54 @@ describe('closing a tab whose autosave fails', () => {
     consoleError.mockRestore();
   });
 
+  it.each([false, true])(
+    'holds an edit whose write fails only after typing began in another note (window closing: %s)',
+    async (closingWindow) => {
+      const consoleError = vi.spyOn(console, 'error').mockImplementation(() => {});
+      disk = { 'Other.md': 'other', 'Draft.md': 'draft' };
+      const hook = renderNotes();
+      await act(() => hook.result.current.loadNote(standalone('Other.md')));
+      await act(() => hook.result.current.loadNote(standalone('Draft.md'), true));
+      act(() => useNoteStore.getState().updateNoteContent('<p>important</p>', 'notes/Draft.md'));
+      const backend = invokeMock.getMockImplementation()!;
+      let failDraft!: () => void;
+      invokeMock.mockImplementation(async (command: string, payload?: { filename?: string }) => {
+        if (command === 'write_note' && payload?.filename === 'Draft.md') {
+          if (!failDraft) await new Promise<void>((resolve) => (failDraft = resolve));
+          throw new Error('disk full');
+        }
+        return backend(command, payload);
+      });
+
+      await act(async () => {
+        useNoteStore.getState().closeTab('notes/Draft.md');
+      });
+      act(() => useNoteStore.getState().updateNoteContent('<p>typing</p>', 'notes/Other.md'));
+      let onClose!: (event: { preventDefault: () => void }) => Promise<void>;
+      const destroy = vi.fn(async () => {});
+      const stopGuard = await registerAutosaveCloseGuard({
+        onCloseRequested: async (handler) => {
+          onClose = handler as typeof onClose;
+          return () => {};
+        },
+        destroy,
+      });
+      let closing: Promise<void> = Promise.resolve();
+      if (closingWindow) closing = onClose({ preventDefault: vi.fn() });
+      await act(async () => {
+        failDraft();
+        await closing;
+      });
+      await act(async () => {});
+
+      expect(heldLeaveSaveIds()).toContain('notes/Draft.md');
+      expect(hasUnsavedEdits('notes/Draft.md')).toBe(true);
+      expect(destroy).not.toHaveBeenCalled();
+      stopGuard();
+      consoleError.mockRestore();
+    }
+  );
+
   it('holds a failed edit on the last tab closed', async () => {
     const consoleError = vi.spyOn(console, 'error').mockImplementation(() => {});
     disk = { 'Only.md': 'only' };

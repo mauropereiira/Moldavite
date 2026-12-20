@@ -380,14 +380,15 @@ async function reloadFromDisk(note: Note): Promise<void> {
 /**
  * Save a note the user is leaving if it has unsaved edits. Resolves to false when
  * the save failed: the buffer is then held and retried in the background, and the
- * caller should keep the note's tab rather than reuse it.
+ * caller should keep the note's tab rather than reuse it. `owed` is for a write
+ * that already failed after its tab closed, which nothing else still records.
  */
-export async function saveNoteOnLeave(note: Note): Promise<boolean> {
+export async function saveNoteOnLeave(note: Note, owed = false): Promise<boolean> {
   // A temporary unlock exposes plaintext only in memory. Never recreate a
   // plaintext file beside its encrypted `.locked` file while navigating.
   if (useNoteStore.getState().unlockedNotes.has(note.id)) return true;
   if (note.cloudPending) return true;
-  if (!hasUnsavedEdits(note.id)) return true;
+  if (!owed && !hasUnsavedEdits(note.id)) return true;
 
   try {
     await writeNoteToDisk(note);
