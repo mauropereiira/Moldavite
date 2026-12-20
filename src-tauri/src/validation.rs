@@ -51,6 +51,11 @@ fn normalized_path_segment(raw: &str) -> String {
             || matches!(
                 character,
                 '/' | '\\' | ':' | '*' | '?' | '"' | '<' | '>' | '|'
+                    | '\u{061C}'
+                    | '\u{200E}'
+                    | '\u{200F}'
+                    | '\u{202A}'..='\u{202E}'
+                    | '\u{2066}'..='\u{2069}'
             )
         {
             sanitized.push('-');
@@ -368,6 +373,14 @@ pub(crate) fn validate_user_export_path(path: &Path, required_ext: &str) -> Resu
 mod tests {
     use super::*;
     use std::path::PathBuf;
+
+    #[test]
+    fn path_segments_drop_direction_overrides() {
+        let name = sanitize_path_segment("x\u{202E}gpj\u{2066}.zip", "Forge");
+        assert!(!name
+            .chars()
+            .any(|c| matches!(c, '\u{202A}'..='\u{202E}' | '\u{2066}'..='\u{2069}')));
+    }
 
     #[test]
     fn new_note_names_refuse_brackets_and_sanitizing_turns_them_to_parentheses() {

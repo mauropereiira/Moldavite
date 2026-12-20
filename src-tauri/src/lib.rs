@@ -383,6 +383,10 @@ pub fn run() {
                 plugin_safety::has_safe_mode_flag(&std::env::args().collect::<Vec<_>>()),
             ));
             cloud_forge::initialize(app.handle().clone());
+            #[cfg(target_os = "ios")]
+            if let Ok(cache) = app.path().app_cache_dir() {
+                commands::export_import::sweep_stale_exports(&cache);
+            }
             // Register before WebView hydration. Live URLs wake the frontend;
             // cold-start URLs remain queued until React drains them.
             let app_handle = app.handle().clone();

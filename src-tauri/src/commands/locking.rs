@@ -188,6 +188,11 @@ pub(crate) fn lock_note_in(
             Access::write(&locked_path),
         ],
         || {
+            // Saves hold this inside their own transaction; Linux and Windows
+            // have no file coordinator to keep a save and a lock apart.
+            let _guard = crate::commands::notes::conflict_copy_lock()
+                .lock()
+                .map_err(|_| "Conflict-copy lock poisoned".to_string())?;
             if !original_path.exists() {
                 return Err("Note not found".to_string());
             }
@@ -524,6 +529,35 @@ mod tests {
         assert!(result.is_err());
         assert_eq!(kept.as_deref(), Some("B"));
         assert!(rolled_back);
+    }
+
+    #[test]
+    fn locking_waits_for_a_save_in_progress() {
+        let root = temp_forge("save-race");
+        let original = root.join("notes/plan.md");
+        fs::write(&original, "A").unwrap();
+        let held = crate::commands::notes::conflict_copy_lock().lock().unwrap();
+        let worker_root = root.clone();
+        let worker = std::thread::spawn(move || {
+            let index = BacklinksIndex::new();
+            lock_note_in(
+                &worker_root,
+                "plan.md".into(),
+                "pw".into(),
+                false,
+                false,
+                &index,
+            )
+        });
+        std::thread::sleep(std::time::Duration::from_millis(100));
+        fs::write(&original, "B").unwrap();
+        drop(held);
+        let result = worker.join().unwrap();
+        let index = BacklinksIndex::new();
+        let opened = unlock_note_in(&root, "plan.md".into(), "pw".into(), false, false, &index);
+        fs::remove_dir_all(&root).unwrap();
+        assert!(result.is_ok(), "{result:?}");
+        assert!(format!("{opened:?}").contains('B'), "{opened:?}");
     }
 
     fn temp_forge(tag: &str) -> PathBuf {

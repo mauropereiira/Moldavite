@@ -69,6 +69,25 @@ impl Drop for PreparedExport {
     }
 }
 
+/// A share sheet the app was killed behind never drops its guard; nothing is
+/// being shared at launch, so every staged export left in the cache is stale.
+#[cfg(any(target_os = "ios", test))]
+pub(crate) fn sweep_stale_exports(cache: &Path) {
+    let Ok(entries) = fs::read_dir(cache) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let stale = entry
+            .file_name()
+            .to_string_lossy()
+            .starts_with("moldavite-export-")
+            && entry.file_type().is_ok_and(|kind| kind.is_dir());
+        if stale {
+            let _ = fs::remove_dir_all(entry.path());
+        }
+    }
+}
+
 /// Build the complete payload in a private, unique staging directory. The
 /// guard stays alive through the native picker and removes it on every exit.
 #[cfg(any(target_os = "ios", test))]
@@ -1345,6 +1364,22 @@ mod tests {
     use super::*;
     use std::io::Write;
     use std::time::Instant;
+
+    #[test]
+    fn launch_sweep_removes_only_staged_exports() {
+        let cache = std::env::temp_dir().join(format!("moldavite-sweep-{}", rand::random::<u64>()));
+        fs::create_dir_all(cache.join("moldavite-export-abc/inner")).unwrap();
+        fs::write(cache.join("moldavite-export-abc/inner/a.zip"), "x").unwrap();
+        fs::create_dir_all(cache.join("other")).unwrap();
+        fs::write(cache.join("moldavite-export-file"), "keep").unwrap();
+        sweep_stale_exports(&cache);
+        let staged_gone = !cache.join("moldavite-export-abc").exists();
+        let other_kept =
+            cache.join("other").is_dir() && cache.join("moldavite-export-file").is_file();
+        fs::remove_dir_all(&cache).unwrap();
+        assert!(staged_gone);
+        assert!(other_kept);
+    }
 
     struct TempDir(PathBuf);
 

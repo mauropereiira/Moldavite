@@ -186,7 +186,7 @@ pub(crate) fn is_week_stem(stem: &str) -> bool {
 /// the body is handed back so the caller can index it — or `None` when no
 /// conflict exists (no base hash, missing file, hash matches, or the incoming
 /// content is identical to the disk anyway).
-fn conflict_copy_lock() -> &'static Mutex<()> {
+pub(crate) fn conflict_copy_lock() -> &'static Mutex<()> {
     static LOCK: OnceLock<Mutex<()>> = OnceLock::new();
     LOCK.get_or_init(|| Mutex::new(()))
 }
