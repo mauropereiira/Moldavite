@@ -101,4 +101,25 @@ describe('overlayStore', () => {
     expect(useSettingsStore.getState().indexMode).toBe('pinned');
     expect(useSettingsStore.getState().agendaMode).toBe('pinned');
   });
+
+  it('summons a pinned surface while the window has folded its column, and pins it again after', () => {
+    useSettingsStore.getState().setIndexMode('pinned');
+    useSettingsStore.getState().setAgendaMode('pinned');
+    useOverlayStore.getState().foldForNarrowWindow();
+
+    useOverlayStore.getState().toggleIndex(true);
+    expect(useOverlayStore.getState().activeOverlay).toBe('index');
+    expect(useOverlayStore.getState().isSidebarHidden).toBe(true);
+
+    useOverlayStore.getState().openAgenda(true);
+    expect(useOverlayStore.getState().activeOverlay).toBe('agenda');
+    expect(useOverlayStore.getState().isRightPanelHidden).toBe(true);
+
+    useOverlayStore.getState().closeOverlay();
+    useOverlayStore.getState().unfoldForWideWindow();
+    useOverlayStore.getState().toggleIndex(true);
+    expect(useOverlayStore.getState().activeOverlay).toBeNull();
+    expect(useOverlayStore.getState().isSidebarHidden).toBe(true);
+    expect(useOverlayStore.getState().isRightPanelHidden).toBe(false);
+  });
 });
