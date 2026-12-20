@@ -66,14 +66,25 @@ export interface CloudChangePayload {
   items: CloudItemUpdate[];
 }
 
-interface NoteAddress {
+export interface NoteAddress {
   filename: string;
   isDaily: boolean;
   isWeekly: boolean;
 }
 
-function addressOf(note: Note): NoteAddress {
-  const filename = note.id.slice(note.id.indexOf('/') + 1);
+/**
+ * The backend address of a Forge note, from its path id. A daily or weekly copy
+ * such as `daily/2026-09-27 (copy).md` has no calendar date to rebuild it from.
+ */
+export function noteBackendAddress(note: Note): NoteAddress {
+  const category = /^(daily|weekly|notes)\//.exec(note.id);
+  const filename = category
+    ? note.id.slice(category[0].length)
+    : note.isDaily && note.date
+      ? `${note.date}.md`
+      : note.isWeekly && note.week
+        ? `${note.week}.md`
+        : `${note.title}.md`;
   return { filename, isDaily: note.isDaily, isWeekly: note.isWeekly };
 }
 
@@ -84,7 +95,7 @@ function placeholderTab(noteId: string): Note | undefined {
 registerCloudPlaceholderProbe((filename, isDaily, isWeekly) =>
   useNoteStore.getState().openTabs.some((tab) => {
     if (!tab.cloudPending || tab.isDaily !== isDaily || tab.isWeekly !== isWeekly) return false;
-    return addressOf(tab).filename === filename;
+    return noteBackendAddress(tab).filename === filename;
   })
 );
 
@@ -114,7 +125,7 @@ export function openCloudPlaceholder(noteFile: NoteFile, inNewTab: boolean): voi
 export async function loadDownloadedNote(noteId: string): Promise<boolean> {
   const tab = placeholderTab(noteId);
   if (!tab) return false;
-  const address = addressOf(tab);
+  const address = noteBackendAddress(tab);
   let result;
   try {
     result = await readNoteSnapshot(address.filename, address.isDaily, address.isWeekly);
@@ -154,7 +165,7 @@ export async function downloadCloudNote(note: Note): Promise<void> {
   try {
     const result = await invoke<{ downloaded: boolean; error: string | null }>(
       'icloud_download_note',
-      { ...addressOf(note) }
+      { ...noteBackendAddress(note) }
     );
     if (result.error) {
       downloads.set(note.id, { state: 'error', message: result.error });
@@ -173,7 +184,7 @@ export async function downloadCloudNote(note: Note): Promise<void> {
  */
 export async function requestCloudDownload(note: Note): Promise<void> {
   try {
-    await invoke('icloud_download_note', { ...addressOf(note) });
+    await invoke('icloud_download_note', { ...noteBackendAddress(note) });
   } catch (error) {
     console.error('[cloudNotes] Failed to request a download:', error);
   }
