@@ -9,6 +9,7 @@ import { useTemplateStore } from '@/stores/templateStore';
 import { useToastStore } from '@/stores/toastStore';
 import type { NoteFile } from '@/types';
 import {
+  flushAutosaveWhenHidden,
   flushPendingAutosave,
   getPendingAutosaveNoteId,
   registerAutosaveCloseGuard,
@@ -563,6 +564,24 @@ describe('writes that race new typing', () => {
     expect(lastWrite()).toMatchObject({ filename: 'Loose.md', content: 'never autosaved' });
     expect(destroy).toHaveBeenCalledOnce();
     stopGuard();
+  });
+});
+
+describe('hiding the page', () => {
+  it('writes a pending edit once', async () => {
+    disk = { 'Hidden.md': 'before' };
+    const stop = flushAutosaveWhenHidden();
+    const hook = renderNotes();
+    await act(() => hook.result.current.loadNote(standalone('Hidden.md')));
+    act(() => useNoteStore.getState().updateNoteContent('<p>one</p>', 'notes/Hidden.md'));
+
+    await act(async () => {
+      window.dispatchEvent(new Event('pagehide'));
+      await new Promise((resolve) => setTimeout(resolve, 0));
+    });
+
+    expect(writes().map(([, payload]) => payload.content)).toEqual(['one']);
+    stop();
   });
 });
 

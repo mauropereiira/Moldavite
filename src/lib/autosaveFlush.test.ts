@@ -141,14 +141,14 @@ describe('held saves on close and hide', () => {
     unregisterFlush();
   });
 
-  it('attempts held saves immediately when the page is hidden', () => {
+  it('attempts held saves without a backoff when the page is hidden', async () => {
     const saveNow = vi.fn(async () => {});
     const unregisterHeld = registerHeldSaves({ saveNow, isPending: () => true });
     const stop = flushAutosaveWhenHidden();
 
     window.dispatchEvent(new Event('pagehide'));
 
-    expect(saveNow).toHaveBeenCalledOnce();
+    await vi.waitFor(() => expect(saveNow).toHaveBeenCalledOnce());
     stop();
     unregisterHeld();
   });
