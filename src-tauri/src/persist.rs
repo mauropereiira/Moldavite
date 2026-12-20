@@ -432,6 +432,10 @@ pub(crate) fn is_case_only_rename(from: &Path, to: &Path) -> bool {
     {
         return false;
     }
+    same_file(from, to)
+}
+
+pub(crate) fn same_file(from: &Path, to: &Path) -> bool {
     #[cfg(unix)]
     {
         use std::os::unix::fs::MetadataExt;
