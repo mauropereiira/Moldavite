@@ -2785,12 +2785,12 @@ export async function exportNoteToPdf(
   wrapper.style.cssText = `font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif; padding: ${wrapperPaddingPx}px; max-width: 760px; margin: 0 auto;`;
 
   const heading = document.createElement('h1');
-  heading.style.cssText = 'font-size: 24px; font-weight: 600; margin-bottom: 24px; color: #1a1a1a;';
+  heading.style.cssText = 'font-size: 24px; font-weight: 600; margin-bottom: 24px; color: #000000;';
   heading.textContent = title;
   wrapper.appendChild(heading);
 
   const body = document.createElement('div');
-  body.style.cssText = 'font-size: 14px; line-height: 1.6; color: #333;';
+  body.style.cssText = 'font-size: 14px; line-height: 1.6; color: #0e0d0a;';
   body.innerHTML = DOMPurify.sanitize(htmlContent, DOMPURIFY_CONFIG);
   await loadForgeRoot();
   // Strip remote images from the export DOM to avoid leaking URLs to third parties.
@@ -2806,12 +2806,12 @@ export async function exportNoteToPdf(
   container.appendChild(wrapper);
 
   container.querySelectorAll('a').forEach((link) => {
-    link.style.color = '#2563eb';
+    link.style.color = '#3a4e7a';
     link.style.textDecoration = 'underline';
   });
 
   container.querySelectorAll('code').forEach((code) => {
-    code.style.backgroundColor = '#f3f4f6';
+    code.style.backgroundColor = 'rgba(14, 13, 10, 0.06)';
     code.style.padding = '2px 4px';
     code.style.borderRadius = '4px';
     code.style.fontFamily = 'ui-monospace, SFMono-Regular, Menlo, Monaco, monospace';
@@ -2819,7 +2819,7 @@ export async function exportNoteToPdf(
   });
 
   container.querySelectorAll('pre').forEach((pre) => {
-    pre.style.backgroundColor = '#f3f4f6';
+    pre.style.backgroundColor = 'rgba(14, 13, 10, 0.06)';
     pre.style.padding = '12px';
     pre.style.borderRadius = '8px';
     pre.style.overflow = 'auto';
@@ -2831,16 +2831,16 @@ export async function exportNoteToPdf(
   });
 
   container.querySelectorAll('th, td').forEach((cell) => {
-    (cell as HTMLElement).style.border = '1px solid #d1d5db';
+    (cell as HTMLElement).style.border = '1px solid rgba(14, 13, 10, 0.24)';
     (cell as HTMLElement).style.padding = '6px 10px';
     (cell as HTMLElement).style.verticalAlign = 'top';
   });
 
   container.querySelectorAll('blockquote').forEach((bq) => {
-    bq.style.borderLeft = '3px solid #d1d5db';
+    bq.style.borderLeft = '3px solid rgba(14, 13, 10, 0.24)';
     bq.style.paddingLeft = '16px';
     bq.style.marginLeft = '0';
-    bq.style.color = '#6b7280';
+    bq.style.color = 'rgba(14, 13, 10, 0.52)';
   });
 
   const html2pdfOptions = {
