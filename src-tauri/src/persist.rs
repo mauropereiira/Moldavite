@@ -336,7 +336,7 @@ pub(crate) fn read_trash_metadata() -> Result<TrashMetadata, String> {
 /// Unparseable metadata is renamed aside, since the next write would otherwise
 /// orphan every trashed note it records. An unreadable file is an error: it may
 /// be perfectly valid.
-fn read_trash_metadata_at(metadata_path: &Path) -> Result<TrashMetadata, String> {
+pub(crate) fn read_trash_metadata_at(metadata_path: &Path) -> Result<TrashMetadata, String> {
     if !metadata_path.exists() {
         return Ok(TrashMetadata::default());
     }
@@ -361,9 +361,15 @@ fn read_trash_metadata_at(metadata_path: &Path) -> Result<TrashMetadata, String>
 
 pub(crate) fn write_trash_metadata(metadata: &TrashMetadata) -> Result<(), String> {
     ensure_trash_dir()?;
-    let metadata_path = get_trash_metadata_path()?;
+    write_trash_metadata_at(&get_trash_metadata_path()?, metadata)
+}
+
+pub(crate) fn write_trash_metadata_at(
+    metadata_path: &Path,
+    metadata: &TrashMetadata,
+) -> Result<(), String> {
     let json = serde_json::to_string_pretty(metadata).map_err(|e| e.to_string())?;
-    write_atomic(&metadata_path, json.as_bytes(), Some(0o600))
+    write_atomic(metadata_path, json.as_bytes(), Some(0o600))
         .map_err(|e| format!("Failed to write trash metadata: {}", e))?;
     Ok(())
 }
