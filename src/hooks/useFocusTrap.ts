@@ -14,7 +14,8 @@ const FOCUSABLE =
 
 /**
  * Trap keyboard focus inside `ref` while `active`. On activation, focus moves
- * to the first focusable descendant (or the container). Tab/Shift+Tab cycle
+ * to the first focusable descendant (or the container) unless a descendant
+ * already has it. Tab/Shift+Tab cycle
  * within the container. On deactivation/unmount, focus still inside the
  * container (or lost with it) returns to whatever was focused before.
  */
@@ -45,6 +46,9 @@ export function useFocusTrap(ref: React.RefObject<HTMLElement | null>, active: b
         container.focus({ preventScroll: true });
         return;
       }
+      // A control the dialog focused itself keeps it: a destructive
+      // confirmation starts on Cancel, not on whichever button comes first.
+      if (current && current !== container && container.contains(current)) return;
       const focusables = container.querySelectorAll<HTMLElement>(FOCUSABLE);
       (focusables.length ? focusables[0] : container).focus();
     };

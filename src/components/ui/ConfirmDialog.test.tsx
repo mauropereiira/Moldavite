@@ -1,6 +1,9 @@
-import { fireEvent, render, screen } from '@testing-library/react';
+import { act, fireEvent, render, screen } from '@testing-library/react';
 import { describe, expect, it, vi } from 'vitest';
 import { ConfirmDialog } from './ConfirmDialog';
+
+const afterTheFocusTrapSettles = () =>
+  act(() => new Promise<void>((resolve) => requestAnimationFrame(() => resolve())));
 
 describe('ConfirmDialog', () => {
   it('renders on the body, outside the panel that opened it', () => {
@@ -34,7 +37,7 @@ describe('ConfirmDialog', () => {
     expect(onCancel).toHaveBeenCalledOnce();
   });
 
-  it('never rests focus on the destructive button, so a stray Enter cannot delete', () => {
+  it('never rests focus on the destructive button, so a stray Enter cannot delete', async () => {
     render(
       <ConfirmDialog
         title="Delete all notes?"
@@ -46,11 +49,15 @@ describe('ConfirmDialog', () => {
       />
     );
 
+    expect(screen.getByRole('button', { name: 'Cancel' })).toHaveFocus();
+
+    await afterTheFocusTrapSettles();
+
     expect(screen.getByRole('button', { name: 'Delete' })).not.toHaveFocus();
     expect(screen.getByRole('button', { name: 'Cancel' })).toHaveFocus();
   });
 
-  it('starts a harmless confirmation on its confirm button', () => {
+  it('starts a harmless confirmation on its confirm button, and leaves it there', async () => {
     render(
       <ConfirmDialog
         title="Allow?"
@@ -60,6 +67,8 @@ describe('ConfirmDialog', () => {
         onCancel={vi.fn()}
       />
     );
+
+    await afterTheFocusTrapSettles();
 
     expect(screen.getByRole('button', { name: 'Allow' })).toHaveFocus();
   });
