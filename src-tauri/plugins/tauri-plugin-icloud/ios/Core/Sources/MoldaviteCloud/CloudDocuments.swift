@@ -127,7 +127,7 @@ public final class CloudDocuments {
 
     /// `resolvingSymlinksInPath` drops `/private` from `root`, while iOS can
     /// report the same container as `/private/var/...`.
-    private static func withoutPrivatePrefix(_ path: String) -> String {
+    static func withoutPrivatePrefix(_ path: String) -> String {
         path.hasPrefix("/private/") ? String(path.dropFirst("/private".count)) : path
     }
 

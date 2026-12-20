@@ -44,6 +44,32 @@ final class CloudSessionTests: XCTestCase {
         XCTAssertNoThrow(try session.validateAccess(to: path))
         XCTAssertNoThrow(try session.validateAccess(to: documents.url(for: "new-note.md")))
     }
+    func testAPrivatePrefixedURLCannotSkipTheRemoteNameCheck() throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+            .resolvingSymlinksInPath()
+        XCTAssertTrue(root.path.hasPrefix("/var/"), root.path)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let privateRoot = URL(fileURLWithPath: "/private" + root.path)
+        for documents in [CloudDocuments(root: root), CloudDocuments(root: privateRoot)] {
+            let session = CloudSession()
+            session.bind(documents)
+            let remote = CloudItem(path: "note.md", isDirectory: false, downloadState: .pending,
+                                   isDownloading: false, isUploading: false, hasConflicts: false, error: nil)
+            session.apply(CloudChange(kind: "initial", items: [remote], removed: []), from: documents)
+            for base in [root, privateRoot] {
+                XCTAssertThrowsError(try session.validateAccess(to: base.appendingPathComponent("note.md")),
+                                     base.path) { error in
+                    guard case CloudError.pendingDownload = error else {
+                        return XCTFail("\(base.path): \(error)")
+                    }
+                }
+                XCTAssertNoThrow(try session.validateAccess(to: base.appendingPathComponent("new-note.md")))
+                XCTAssertNoThrow(try session.validateAccess(to: base))
+            }
+        }
+    }
+
     func testDownloadsOnlyListedItemsOfAReadySession() throws {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
