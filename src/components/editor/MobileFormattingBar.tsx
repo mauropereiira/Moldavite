@@ -210,6 +210,14 @@ export function MobileFormattingBar({
   };
   const keepFocus = (event: React.SyntheticEvent) => event.preventDefault();
 
+  // The strip takes a row from the note; a caret on the last visible line
+  // would end up behind it.
+  useEffect(() => {
+    if (panel && document.documentElement.dataset.keyboard === 'open') {
+      editor.commands.scrollIntoView();
+    }
+  }, [panel, editor]);
+
   const button = (control: Control) => (
     <button
       key={control.label}

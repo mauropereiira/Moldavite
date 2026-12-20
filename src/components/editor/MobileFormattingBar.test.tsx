@@ -66,6 +66,20 @@ describe('mobile formatting', () => {
     }
   });
 
+  it('keeps the caret above a strip that opens over the keyboard', () => {
+    setup();
+    document.documentElement.dataset.keyboard = 'open';
+    const scrollIntoView = vi.fn(() => true);
+    const commands = editor.commands;
+    vi.spyOn(editor, 'commands', 'get').mockReturnValue({ ...commands, scrollIntoView });
+    try {
+      fireEvent.click(screen.getByRole('button', { name: 'Format' }));
+      expect(scrollIntoView).toHaveBeenCalledOnce();
+    } finally {
+      delete document.documentElement.dataset.keyboard;
+    }
+  });
+
   it('leaves the keyboard down when a strip opens without it', () => {
     setup();
     const focus = spyOnFocus();
