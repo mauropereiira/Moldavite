@@ -300,6 +300,46 @@ fn landed_bytes(
         .collect()
 }
 
+/// iOS has no file watcher, so notes iCloud downloads, changes or removes reach
+/// the search and backlinks indexes here, with a rebuild's guards: never a
+/// symlink, an evicted file, or a plaintext note that a locked copy replaced.
+/// Returns the notes semantic search must refresh.
+#[cfg(any(target_os = "ios", test))]
+fn index_cloud_changes(
+    root: &Path,
+    paths: &[String],
+    backlinks: Option<&crate::backlinks_index::BacklinksIndex>,
+) -> Vec<String> {
+    let mut stale = Vec::new();
+    for rel in paths {
+        let rel = rel.strip_suffix(".locked").unwrap_or(rel);
+        if !is_note_item(rel) {
+            continue;
+        }
+        let path = root.join(rel);
+        let body = (std::fs::symlink_metadata(&path).is_ok_and(|meta| meta.is_file())
+            && crate::validation::validate_path_within_base(&path, root).is_ok()
+            && has_local_bytes(&path)
+            && !crate::commands::notes::has_locked_sibling(&path))
+        .then(|| std::fs::read_to_string(&path).ok())
+        .flatten()
+        .map(|raw| crate::frontmatter::parse_note(&raw).body);
+        if body.is_some() {
+            crate::search_index::note_changed_in(rel, root.to_path_buf());
+        } else {
+            crate::search_index::note_removed_in(rel, root.to_path_buf());
+        }
+        if let Some(index) = backlinks.filter(|_| crate::backlinks_index::is_indexed_path(rel)) {
+            match &body {
+                Some(body) => index.update_note(rel, body),
+                None => index.remove_note(rel),
+            }
+        }
+        stale.push(rel.to_string());
+    }
+    stale
+}
+
 #[cfg(any(target_os = "macos", target_os = "ios"))]
 fn changed(change: CloudChange) {
     static STAMPS: Mutex<BTreeMap<String, Option<Stamp>>> = Mutex::new(BTreeMap::new());
@@ -343,15 +383,24 @@ fn changed(change: CloudChange) {
     }
     // Existing reconciliation protects dirty open buffers. A metadata
     // update must request a read, never synthesize an empty note body.
-    for path in &effects.modified {
-        if let (Ok(root), Some(recent)) = (
-            root(),
-            app.try_state::<std::sync::Arc<crate::forge_watcher::RecentWrites>>(),
-        ) {
-            if recent.matches_current_content(&root.join(path)) {
-                continue;
-            }
-        }
+    let external: Vec<&String> = effects
+        .modified
+        .iter()
+        .filter(|path| {
+            let own = root()
+                .ok()
+                .zip(app.try_state::<std::sync::Arc<crate::forge_watcher::RecentWrites>>());
+            !own.is_some_and(|(root, recent)| recent.matches_current_content(&root.join(path)))
+        })
+        .collect();
+    #[cfg(target_os = "ios")]
+    if let Ok(root) = root() {
+        let paths: Vec<String> = external.iter().map(|path| path.to_string()).collect();
+        let backlinks = app.try_state::<std::sync::Arc<crate::backlinks_index::BacklinksIndex>>();
+        let stale = index_cloud_changes(&root, &paths, backlinks.as_deref().map(|index| &**index));
+        crate::semantic::service().notes_changed_in(stale, root);
+    }
+    for path in external {
         let _ = app.emit(
             "forge:changed",
             serde_json::json!({ "kind": "modified", "relPath": path }),
@@ -1294,6 +1343,50 @@ mod tests {
         assert!(!needs_native_download(DownloadState::Local, true));
         assert!(needs_native_download(DownloadState::Downloaded, true));
         assert!(needs_native_download(DownloadState::Pending, false));
+    }
+
+    #[test]
+    fn notes_icloud_downloads_or_changes_reach_backlinks_unless_a_locked_copy_exists() {
+        let root = std::env::temp_dir().join(format!(
+            "moldavite-cloud-index-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        std::fs::create_dir_all(root.join("notes")).unwrap();
+        let _snapshot = test_snapshot::install(&root, &[]);
+        let backlinks = crate::backlinks_index::BacklinksIndex::new();
+        let sources = || -> Vec<String> {
+            backlinks
+                .get("target.md", "Target")
+                .into_iter()
+                .map(|link| link.from_path)
+                .collect()
+        };
+
+        std::fs::write(root.join("notes/a.md"), "see [[Target]]").unwrap();
+        let stale = index_cloud_changes(&root, &["notes/a.md".to_string()], Some(&backlinks));
+        assert_eq!(stale, ["notes/a.md"]);
+        assert_eq!(sources(), ["notes/a.md"]);
+
+        std::fs::write(root.join("notes/a.md.locked"), "ciphertext").unwrap();
+        index_cloud_changes(&root, &["notes/a.md".to_string()], Some(&backlinks));
+        assert!(sources().is_empty());
+
+        std::fs::remove_file(root.join("notes/a.md.locked")).unwrap();
+        index_cloud_changes(&root, &["notes/a.md".to_string()], Some(&backlinks));
+        assert_eq!(sources(), ["notes/a.md"]);
+        std::fs::remove_file(root.join("notes/a.md")).unwrap();
+        index_cloud_changes(&root, &["notes/a.md".to_string()], Some(&backlinks));
+        assert!(sources().is_empty());
+
+        assert!(
+            index_cloud_changes(&root, &["notes/Folder".to_string()], Some(&backlinks)).is_empty()
+        );
+        crate::search_index::delete_for(&root);
+        let _ = std::fs::remove_dir_all(&root);
     }
 
     #[test]
