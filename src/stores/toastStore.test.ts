@@ -30,3 +30,14 @@ describe('toastStore', () => {
     expect(messages[0]).toBe('toast 6');
   });
 });
+
+describe('default durations', () => {
+  it('leaves an error up for long enough to read', () => {
+    useToastStore.setState({ toasts: [] });
+    useToastStore.getState().addToast('error', 'Failed to duplicate note');
+    useToastStore.getState().addToast('success', 'Saved');
+    const [success, error] = useToastStore.getState().toasts;
+    expect(error.duration).toBeGreaterThanOrEqual(8000);
+    expect(success.duration).toBe(3000);
+  });
+});

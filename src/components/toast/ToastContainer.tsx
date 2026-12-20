@@ -5,10 +5,6 @@ import { Toast } from './Toast';
 export const ToastContainer: React.FC = () => {
   const { toasts, removeToast } = useToastStore();
 
-  if (toasts.length === 0) {
-    return null;
-  }
-
   return (
     <div
       className="toast-container fixed z-[var(--z-toast)] flex flex-col-reverse gap-3 pointer-events-none"

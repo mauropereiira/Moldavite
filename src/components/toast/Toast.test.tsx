@@ -37,3 +37,87 @@ describe('Toast actions', () => {
     expect(onDismiss).toHaveBeenCalledWith('toast-1');
   });
 });
+
+describe('Toast timing', () => {
+  const error = {
+    id: 'toast-2',
+    type: 'error' as const,
+    message: 'Failed to save',
+    duration: 4000,
+  };
+
+  it('holds while the pointer is over it and starts its time again afterwards', () => {
+    vi.useFakeTimers();
+    const onDismiss = vi.fn();
+    render(<Toast toast={error} onDismiss={onDismiss} />);
+    const toast = screen.getByRole('alert');
+
+    act(() => {
+      vi.advanceTimersByTime(3000);
+    });
+    fireEvent.mouseEnter(toast);
+    act(() => {
+      vi.advanceTimersByTime(60_000);
+    });
+    expect(onDismiss).not.toHaveBeenCalled();
+
+    fireEvent.mouseLeave(toast);
+    act(() => {
+      vi.advanceTimersByTime(3900);
+    });
+    expect(onDismiss).not.toHaveBeenCalled();
+    act(() => {
+      vi.advanceTimersByTime(400);
+    });
+    act(() => {
+      vi.advanceTimersByTime(200);
+    });
+    expect(onDismiss).toHaveBeenCalledWith('toast-2');
+  });
+
+  it('holds while the keyboard is inside it', () => {
+    vi.useFakeTimers();
+    const onDismiss = vi.fn();
+    render(<Toast toast={error} onDismiss={onDismiss} />);
+
+    fireEvent.focus(screen.getByRole('button', { name: 'Dismiss' }));
+    act(() => {
+      vi.advanceTimersByTime(60_000);
+    });
+
+    expect(onDismiss).not.toHaveBeenCalled();
+  });
+});
+
+describe('Toast announcement', () => {
+  it('interrupts for an error and waits its turn for a success', () => {
+    const { rerender } = render(
+      <Toast
+        toast={{ id: 'a', type: 'error', message: 'Failed', duration: 4000 }}
+        onDismiss={vi.fn()}
+      />
+    );
+    expect(screen.getByRole('alert')).toHaveTextContent('Failed');
+
+    rerender(
+      <Toast
+        toast={{ id: 'b', type: 'success', message: 'Saved', duration: 3000 }}
+        onDismiss={vi.fn()}
+      />
+    );
+    expect(screen.getByRole('status')).toHaveTextContent('Saved');
+    expect(screen.queryByRole('alert')).not.toBeInTheDocument();
+  });
+
+  it('writes the message in ink, keeping the status colour for the bar and icon', () => {
+    render(
+      <Toast
+        toast={{ id: 'a', type: 'warning', message: 'Careful', duration: 5000 }}
+        onDismiss={vi.fn()}
+      />
+    );
+    const toast = screen.getByRole('alert');
+    expect(toast.style.color).toBe('var(--text-primary)');
+    expect(toast.style.borderLeft).toContain('var(--warning)');
+  });
+});
