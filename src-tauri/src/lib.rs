@@ -26,6 +26,9 @@ mod encryption;
 /// Strict custom-scheme parsing and delivery for website plugin installs.
 mod deep_link;
 
+#[cfg(any(target_os = "linux", test))]
+mod linux_deep_link;
+
 /// Security utilities (rate limiting)
 mod security;
 
@@ -397,7 +400,11 @@ pub fn run() {
             // macOS schemes are registered through the generated app bundle.
             // Linux, and Windows development builds without an installer,
             // register the configured schemes at runtime.
-            #[cfg(any(target_os = "linux", all(debug_assertions, target_os = "windows")))]
+            #[cfg(target_os = "linux")]
+            if let Err(error) = linux_deep_link::register() {
+                log::warn!("[deep-link] could not register Moldavite links: {error}");
+            }
+            #[cfg(all(debug_assertions, target_os = "windows"))]
             app.deep_link().register_all()?;
 
             if cfg!(debug_assertions) {
