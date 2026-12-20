@@ -10,8 +10,9 @@ interface ToastProps {
 
 export const Toast: React.FC<ToastProps> = ({ toast, onDismiss }) => {
   const [isExiting, setIsExiting] = useState(false);
-  const [isHeld, setIsHeld] = useState(false);
-  const [run, setRun] = useState(0);
+  const [isHovered, setIsHovered] = useState(false);
+  const [hasFocus, setHasFocus] = useState(false);
+  const isHeld = isHovered || hasFocus;
   const isSticky = !!toast.actions;
 
   useEffect(() => {
@@ -22,12 +23,6 @@ export const Toast: React.FC<ToastProps> = ({ toast, onDismiss }) => {
 
     return () => clearTimeout(timer);
   }, [isSticky, isHeld, toast.duration]);
-
-  const hold = () => setIsHeld(true);
-  const release = () => {
-    setIsHeld(false);
-    setRun((count) => count + 1);
-  };
 
   useEffect(() => {
     if (isExiting) {
@@ -72,10 +67,12 @@ export const Toast: React.FC<ToastProps> = ({ toast, onDismiss }) => {
         color: 'var(--text-primary)',
       }}
       role={isSuccess ? 'status' : 'alert'}
-      onMouseEnter={hold}
-      onMouseLeave={release}
-      onFocus={hold}
-      onBlur={release}
+      onMouseEnter={() => setIsHovered(true)}
+      onMouseLeave={() => setIsHovered(false)}
+      onFocus={() => setHasFocus(true)}
+      onBlur={(event) => {
+        if (!event.currentTarget.contains(event.relatedTarget)) setHasFocus(false);
+      }}
     >
       <div className="flex items-center p-3 px-4">
         <span
@@ -154,7 +151,6 @@ export const Toast: React.FC<ToastProps> = ({ toast, onDismiss }) => {
         <div className="h-1 w-full" style={{ backgroundColor: 'var(--border-muted)' }}>
           {!isHeld && (
             <div
-              key={run}
               className="h-full toast-progress-bar"
               style={
                 {
