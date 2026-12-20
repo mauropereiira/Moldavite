@@ -316,7 +316,23 @@ The account setup, signing, privacy/encryption answers, TestFlight and upload
 handoff are in [IOS_APP_STORE.md](IOS_APP_STORE.md). The guide marks remaining
 release work explicitly; it is not a claim that this branch is ready to upload.
 
-## Native document exports
+## Native document exports and imports
+
+Settings → Data → Export Forge saves a ZIP to Files. Share Forge presents the
+same archive in the share sheet. Import Forge opens Files without extension
+filters. Rust converts the local file URL and checks the cache location,
+extension and file type for ZIP, encrypted backup and JSON imports.
+
+The ZIP comment starts with `moldavite-archive.json` and a newline followed by
+versioned JSON. Older readers ignore comments and reject extra root files.
+Full archives include notes, daily and weekly notes, templates and images.
+Locked notes remain encrypted. Images are visible in a plain ZIP. Selection
+archives omit images and cannot replace a Forge.
+
+ZIP and encrypted imports preview counts and conflicts before writing. A new
+local Forge is selected by default. Merge skips occupied files and refuses
+different images with the same path. Replace requires confirmation, removes
+existing note and image trees and retains unmentioned templates.
 
 Settings ZIP, encrypted backup and JSON exports, individual Markdown/plaintext
 notes, and selected-note ZIP archives use `tauri-plugin-document-export`

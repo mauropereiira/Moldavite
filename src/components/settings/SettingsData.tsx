@@ -1,10 +1,20 @@
 import { useState } from 'react';
 import { Download, Upload, Lock, Shield, Eye, EyeOff } from 'lucide-react';
-import { open } from '@tauri-apps/plugin-dialog';
+import { createPortal } from 'react-dom';
+import { settleOwedWritesFor } from '@/lib/autosaveFlush';
+import { useForgeStore } from '@/stores/forgeStore';
 import { safeInvoke as invoke } from '@/lib/ipc';
 import { exportDocument } from '@/lib/exportDocument';
-import { importNotes, importEncryptedBackup } from '@/lib';
-import type { ImportResult } from '@/lib';
+import {
+  pickDocument,
+  previewForge,
+  importForge,
+  summary,
+  type Counts,
+  type Destination,
+  type Preview,
+  type Source,
+} from '@/lib/transfer/forgeTransfer';
 import { useToast } from '@/hooks/useToast';
 import { namespacedKey } from '@/lib/forgeStorage';
 import { DotLoader } from '@/components/ui/DotLoader';
@@ -53,8 +63,13 @@ export function SettingsData() {
   const [isExportingSettings, setIsExportingSettings] = useState(false);
   const [isImportingSettings, setIsImportingSettings] = useState(false);
 
-  const [pendingZipPath, setPendingZipPath] = useState<string | null>(null);
-
+  const [pending, setPending] = useState<{ source: Source; preview: Preview } | null>(null);
+  const [destination, setDestination] = useState<Destination>('new');
+  const [confirming, setConfirming] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const [result, setResult] = useState<Counts | null>(null);
+  const [error, setError] = useState('');
+  const preview = pending?.preview;
   const [showEncryptedExport, setShowEncryptedExport] = useState(false);
   const [exportPw, setExportPw] = useState('');
   const [exportPwConfirm, setExportPwConfirm] = useState('');
@@ -64,12 +79,11 @@ export function SettingsData() {
   const [pendingBackupPath, setPendingBackupPath] = useState<string | null>(null);
   const [importPw, setImportPw] = useState('');
   const [showImportPw, setShowImportPw] = useState(false);
-  const [importMerge, setImportMerge] = useState(true);
 
-  const handleExportNotes = async () => {
+  const handleExportNotes = async (share = false) => {
     try {
       setIsExportingNotes(true);
-      if (!(await exportDocument({ kind: 'notes' }))) return;
+      if (!(await exportDocument({ kind: 'notes' }, share))) return;
       toast.success('Notes exported successfully');
     } catch (error) {
       console.error('[SettingsData] export notes failed:', error);
@@ -79,38 +93,63 @@ export function SettingsData() {
     }
   };
 
+  const cancel = () => {
+    setPending(null);
+    setResult(null);
+    setError('');
+    setConfirming(false);
+    setDestination('new');
+  };
+  const showPreview = async (source: Source) => {
+    const preview = await previewForge(source);
+    setPending({ source, preview });
+  };
   const handleSelectZip = async () => {
     try {
-      const selected = await open({
-        title: 'Import Notes',
-        filters: [{ name: 'ZIP Archive', extensions: ['zip'] }],
-      });
-      if (selected && typeof selected === 'string') {
-        setPendingZipPath(selected);
-      }
-    } catch (error) {
-      console.error('[SettingsData] select zip failed:', error);
-      toast.error(`Failed to open file picker: ${String(error)}`);
-    }
-  };
-
-  const handleImportNotes = async (merge: boolean) => {
-    if (!pendingZipPath) return;
-    try {
       setIsImportingNotes(true);
-      setPendingZipPath(null);
-      const result: ImportResult = await importNotes(pendingZipPath, merge);
-      const total = result.dailyNotes + result.standaloneNotes + result.templates;
-      toast.success(
-        `Imported ${total} items (${result.dailyNotes} daily, ${result.standaloneNotes} notes, ${result.templates} templates)`
-      );
-      // Refresh so in-memory stores pick up new files.
-      window.location.reload();
+      const path = await pickDocument('Import Forge', 'zip');
+      if (typeof path === 'string') await showPreview({ path });
     } catch (error) {
-      console.error('[SettingsData] import notes failed:', error);
-      toast.error(`Import failed: ${String(error)}`);
+      toast.error(`Cannot preview archive: ${String(error)}`);
     } finally {
       setIsImportingNotes(false);
+    }
+  };
+  const handleImport = async () => {
+    if (!pending) return;
+    setBusy(true);
+    setError('');
+    try {
+      const counts = await importForge(pending.source, destination, pending.preview);
+      setPending({ ...pending, source: { path: pending.source.path } });
+      setResult(counts);
+    } catch (error) {
+      setError(String(error));
+      setConfirming(false);
+    } finally {
+      setBusy(false);
+    }
+  };
+  const stayHere = () => {
+    cancel();
+    useForgeStore
+      .getState()
+      .loadForges()
+      .catch((error) => toast.error(String(error)));
+  };
+  const finish = async () => {
+    if (!pending) return;
+    setBusy(true);
+    try {
+      if (destination === 'new') await useForgeStore.getState().switchTo(pending.preview.newName);
+      else {
+        await settleOwedWritesFor('Reload');
+        window.location.reload();
+      }
+    } catch (error) {
+      setError(String(error));
+    } finally {
+      setBusy(false);
     }
   };
 
@@ -140,15 +179,12 @@ export function SettingsData() {
 
   const handleSelectBackup = async () => {
     try {
-      const selected = await open({
-        title: 'Import Encrypted Backup',
-        filters: [{ name: 'Moldavite Backup', extensions: ['moldavite-backup'] }],
-      });
+      const selected = await pickDocument('Import encrypted backup', 'moldavite-backup');
       if (selected && typeof selected === 'string') {
         setPendingBackupPath(selected);
         setImportPw('');
         setShowImportPw(false);
-        setImportMerge(true);
+
         setShowEncryptedImport(true);
       }
     } catch (error) {
@@ -162,17 +198,8 @@ export function SettingsData() {
     try {
       setIsImportingBackup(true);
       setShowEncryptedImport(false);
-      const result: ImportResult = await importEncryptedBackup(
-        pendingBackupPath,
-        importPw,
-        importMerge
-      );
-      const total = result.dailyNotes + result.standaloneNotes + result.templates;
-      toast.success(
-        `Imported ${total} items (${result.dailyNotes} daily, ${result.standaloneNotes} notes, ${result.templates} templates)`
-      );
       setPendingBackupPath(null);
-      window.location.reload();
+      await showPreview({ path: pendingBackupPath, password: importPw });
     } catch (error) {
       console.error('[SettingsData] encrypted import failed:', error);
       const msg = String(error);
@@ -215,10 +242,7 @@ export function SettingsData() {
 
   const handleImportSettings = async () => {
     try {
-      const selected = await open({
-        title: 'Import Settings',
-        filters: [{ name: 'JSON', extensions: ['json'] }],
-      });
+      const selected = await pickDocument('Import settings', 'json');
       if (!selected || typeof selected !== 'string') return;
       setIsImportingSettings(true);
       const raw = await invoke<string>('import_settings_json', { path: selected });
@@ -240,6 +264,7 @@ export function SettingsData() {
         toast.error('Not a valid Moldavite settings file');
         return;
       }
+      await settleOwedWritesFor('Import settings');
       let applied = 0;
       for (const key of settingsLsKeys()) {
         const value = (payload.entries as Record<string, unknown>)[key];
@@ -249,7 +274,7 @@ export function SettingsData() {
         }
       }
       toast.success(`Imported ${applied} settings keys, reloading...`);
-      setTimeout(() => window.location.reload(), 400);
+      window.location.reload();
     } catch (error) {
       console.error('[SettingsData] import settings failed:', error);
       toast.error(`Import failed: ${String(error)}`);
@@ -261,22 +286,43 @@ export function SettingsData() {
   return (
     <div className="settings-tab">
       <Group id="backups">
-        <Row id="notes-zip" stack>
-          <button onClick={handleExportNotes} disabled={isExportingNotes} className="settings-btn">
+        <Row
+          id="notes-zip"
+          stack
+          note="Import the ZIP on your other device to transfer notes, including daily and weekly notes, templates and images. Locked notes stay encrypted. Use an encrypted backup to protect images too."
+        >
+          <button
+            onClick={() => handleExportNotes()}
+            disabled={isExportingNotes}
+            className="settings-btn mobile:min-h-11"
+          >
             {isExportingNotes ? (
               <DotLoader label="Exporting notes" />
             ) : (
               <Download className="w-4 h-4" />
             )}
-            {isExportingNotes ? 'Exporting...' : 'Export all notes (.zip)'}
+            {isExportingNotes ? 'Exporting...' : 'Export Forge'}
           </button>
-          <button onClick={handleSelectZip} disabled={isImportingNotes} className="settings-btn">
+          {isMobilePlatform() && (
+            <button
+              className="settings-btn mobile:min-h-11"
+              disabled={isExportingNotes}
+              onClick={() => handleExportNotes(true)}
+            >
+              Share Forge
+            </button>
+          )}
+          <button
+            onClick={handleSelectZip}
+            disabled={isImportingNotes}
+            className="settings-btn mobile:min-h-11"
+          >
             {isImportingNotes ? (
               <DotLoader label="Importing notes" />
             ) : (
               <Upload className="w-4 h-4" />
             )}
-            {isImportingNotes ? 'Importing...' : 'Import notes from .zip'}
+            {isImportingNotes ? 'Importing...' : 'Import Forge'}
           </button>
         </Row>
 
@@ -289,7 +335,7 @@ export function SettingsData() {
               setShowEncryptedExport(true);
             }}
             disabled={isExportingBackup}
-            className="settings-btn"
+            className="settings-btn mobile:min-h-11"
           >
             {isExportingBackup ? (
               <DotLoader label="Exporting encrypted backup" />
@@ -301,7 +347,7 @@ export function SettingsData() {
           <button
             onClick={handleSelectBackup}
             disabled={isImportingBackup}
-            className="settings-btn"
+            className="settings-btn mobile:min-h-11"
           >
             {isImportingBackup ? (
               <DotLoader label="Importing encrypted backup" />
@@ -316,7 +362,7 @@ export function SettingsData() {
           <button
             onClick={handleExportSettings}
             disabled={isExportingSettings}
-            className="settings-btn"
+            className="settings-btn mobile:min-h-11"
           >
             {isExportingSettings ? (
               <DotLoader label="Exporting settings" />
@@ -328,7 +374,7 @@ export function SettingsData() {
           <button
             onClick={handleImportSettings}
             disabled={isImportingSettings}
-            className="settings-btn"
+            className="settings-btn mobile:min-h-11"
           >
             {isImportingSettings ? (
               <DotLoader label="Importing settings" />
@@ -349,75 +395,129 @@ export function SettingsData() {
 
       <DangerZone />
 
-      {/* Merge-vs-replace picker for plain notes import */}
-      {pendingZipPath && (
-        <div className="fixed inset-0 modal-backdrop-dark flex items-center justify-center z-[60] modal-backdrop-enter">
-          <DialogSurface
-            onEscape={() => setPendingZipPath(null)}
-            aria-labelledby="settings-data-import-title"
-            className="p-6 max-w-sm mx-4 modal-elevated modal-content-enter"
-            style={{
-              backgroundColor: 'transparent',
-              borderRadius: 'var(--radius-md)',
-            }}
-          >
-            <div className="dialog-head">
-              <h3
-                id="settings-data-import-title"
-                className="text-lg font-semibold mb-2"
-                style={{ color: 'var(--text-primary)' }}
-              >
-                Import Notes
-              </h3>
-              <CloseButton onClick={() => setPendingZipPath(null)} label="Close" />
-            </div>
-            <p className="mb-4" style={{ color: 'var(--text-secondary)' }}>
-              How would you like to import the notes?
-            </p>
-            <div className="space-y-2 mb-4">
-              <button
-                onClick={() => handleImportNotes(true)}
-                className="w-full px-4 py-3 text-left text-sm font-medium transition-colors"
-                style={{
-                  backgroundColor: 'transparent',
-                  borderRadius: 'var(--radius-sm)',
-                  color: 'var(--text-primary)',
-                }}
-              >
-                <span className="font-semibold">Merge with existing</span>
-                <p className="text-xs mt-1" style={{ color: 'var(--text-tertiary)' }}>
-                  Add new notes without overwriting existing ones
-                </p>
-              </button>
-              <button
-                onClick={() => handleImportNotes(false)}
-                className="w-full px-4 py-3 text-left text-sm font-medium transition-colors"
-                style={{
-                  backgroundColor: 'transparent',
-                  borderRadius: 'var(--radius-sm)',
-                  color: 'var(--text-primary)',
-                }}
-              >
-                <span className="font-semibold">Replace all</span>
-                <p className="text-xs mt-1" style={{ color: 'var(--text-tertiary)' }}>
-                  Clear existing notes and import from backup
-                </p>
-              </button>
-            </div>
-            <button
-              onClick={() => setPendingZipPath(null)}
-              className="w-full px-3 py-1.5 text-sm font-medium transition-colors"
-              style={{
-                backgroundColor: 'transparent',
-                borderRadius: 'var(--radius-sm)',
-                color: 'var(--text-secondary)',
-              }}
+      {pending &&
+        preview &&
+        createPortal(
+          <div className="fixed inset-0 modal-backdrop-dark flex items-center justify-center z-[var(--z-dialog)] modal-backdrop-enter">
+            <DialogSurface
+              onEscape={
+                busy ? undefined : result ? (destination === 'new' ? stayHere : finish) : cancel
+              }
+              aria-labelledby="settings-data-import-title"
+              className="p-5 max-w-sm mx-4 max-h-[85dvh] overflow-auto modal-elevated modal-content-enter space-y-3 text-sm break-words"
+              style={{ borderRadius: 'var(--radius-md)', color: 'var(--text-primary)' }}
             >
-              Cancel
-            </button>
-          </DialogSurface>
-        </div>
-      )}
+              <h3 id="settings-data-import-title" className="text-lg font-semibold">
+                {result
+                  ? 'Import complete'
+                  : confirming
+                    ? `Replace notes in “${preview.currentName}”?`
+                    : 'Import Forge'}
+              </h3>
+              {result ? (
+                <>
+                  <p>
+                    Imported into {destination === 'new' ? preview.newName : preview.currentName}
+                  </p>
+                  <p>{summary(result)}</p>
+                  <p>
+                    {result.skipped} {result.skipped === 1 ? 'file' : 'files'} skipped
+                  </p>
+                  <button
+                    className="btn btn-primary w-full min-h-11"
+                    disabled={busy}
+                    onClick={finish}
+                  >
+                    {destination === 'new' ? `Open ${preview.newName}` : 'Reload Forge'}
+                  </button>
+                  {destination === 'new' && (
+                    <button className="btn min-h-11 w-full" disabled={busy} onClick={stayHere}>
+                      Stay in {preview.currentName}
+                    </button>
+                  )}
+                </>
+              ) : (
+                <>
+                  <p>{summary(preview.counts)}</p>
+                  {preview.selection && (
+                    <p>This selection contains Markdown only. Images are excluded.</p>
+                  )}
+                  {preview.legacy && <p>Older ZIP. It may contain only part of a Forge.</p>}
+                  {confirming ? (
+                    <p role="alert" style={{ color: 'var(--danger)' }}>
+                      This removes all {preview.currentNotes} existing note files and{' '}
+                      {preview.currentImages} images, then installs the archive. Matching templates
+                      will be overwritten. You can’t undo this.
+                    </p>
+                  ) : (
+                    <fieldset disabled={busy}>
+                      <legend className="font-medium">Destination</legend>
+                      {(
+                        [
+                          ['new', `New Forge “${preview.newName}”`],
+                          ['merge', `Merge into “${preview.currentName}”`],
+                          ['replace', `Replace in “${preview.currentName}”`],
+                        ] as const
+                      ).map(([mode, label]) => (
+                        <label
+                          key={mode}
+                          className="flex items-center gap-2 min-h-11 cursor-pointer"
+                        >
+                          <input
+                            type="radio"
+                            name="destination"
+                            checked={destination === mode}
+                            disabled={mode === 'replace' && !preview.canReplace}
+                            onChange={() => setDestination(mode)}
+                          />
+                          {label}
+                        </label>
+                      ))}
+                      <p style={{ color: 'var(--text-secondary)' }}>
+                        {preview.conflicts} {preview.conflicts === 1 ? 'conflict' : 'conflicts'} in{' '}
+                        {preview.currentName}. Merge skips existing files and stops if images
+                        differ.
+                      </p>
+                      {!preview.canReplace && <p>Replace requires a Forge archive with notes.</p>}
+                    </fieldset>
+                  )}
+                  <div className="flex justify-end gap-3">
+                    <button
+                      className="btn min-h-11"
+                      disabled={busy}
+                      onClick={confirming ? () => setConfirming(false) : cancel}
+                    >
+                      {confirming ? 'Back' : 'Cancel'}
+                    </button>
+                    <button
+                      className={`btn min-h-11 ${confirming ? 'btn-danger' : 'btn-primary'}`}
+                      disabled={busy}
+                      onClick={() =>
+                        destination === 'replace' && !confirming
+                          ? setConfirming(true)
+                          : handleImport()
+                      }
+                    >
+                      {busy
+                        ? 'Importing…'
+                        : confirming
+                          ? 'Replace all'
+                          : destination === 'replace'
+                            ? 'Review replacement'
+                            : 'Import'}
+                    </button>
+                  </div>
+                </>
+              )}
+              {error && (
+                <p role="alert" className="settings-error">
+                  {error}
+                </p>
+              )}
+            </DialogSurface>
+          </div>,
+          document.body
+        )}
 
       {/* Encrypted export: password prompt */}
       {showEncryptedExport && (
@@ -429,7 +529,7 @@ export function SettingsData() {
               setExportPwConfirm('');
             }}
             aria-labelledby="settings-data-encrypted-export-title"
-            className="p-6 max-w-sm mx-4 modal-elevated modal-content-enter"
+            className="p-6 max-w-sm mx-4 max-h-[85dvh] overflow-auto modal-elevated modal-content-enter"
             style={{
               backgroundColor: 'transparent',
               borderRadius: 'var(--radius-md)',
@@ -448,7 +548,7 @@ export function SettingsData() {
                   className="text-lg font-semibold"
                   style={{ color: 'var(--text-primary)' }}
                 >
-                  Create Encrypted Backup
+                  Create encrypted backup
                 </h3>
                 <p className="text-xs" style={{ color: 'var(--text-tertiary)' }}>
                   AES-256 encrypted archive
@@ -461,7 +561,7 @@ export function SettingsData() {
                   setExportPwConfirm('');
                 }}
                 label="Close"
-                className="ml-auto self-start"
+                className="ml-auto self-start mobile:min-w-11 mobile:min-h-11"
               />
             </div>
             <div className="space-y-3 mb-4">
@@ -475,7 +575,7 @@ export function SettingsData() {
                     value={exportPw}
                     onChange={(e) => setExportPw(e.target.value)}
                     placeholder="Enter password"
-                    className="w-full px-3 py-2 pr-10 text-sm focus:outline-none focus:ring-2"
+                    className="mobile:min-h-11 w-full px-3 py-2 pr-10 text-sm focus:outline-none focus:ring-2"
                     style={{
                       backgroundColor: 'transparent',
                       border: '1px solid var(--border-default)',
@@ -487,7 +587,7 @@ export function SettingsData() {
                   <button
                     type="button"
                     onClick={() => setShowExportPw(!showExportPw)}
-                    className="absolute right-2 top-1/2 -translate-y-1/2 p-1"
+                    className="absolute right-2 top-1/2 -translate-y-1/2 p-1 mobile:min-h-11 mobile:min-w-11 mobile:grid mobile:place-items-center"
                     style={{ color: 'var(--text-muted)' }}
                     aria-label={showExportPw ? 'Hide password' : 'Show password'}
                   >
@@ -504,7 +604,7 @@ export function SettingsData() {
                   value={exportPwConfirm}
                   onChange={(e) => setExportPwConfirm(e.target.value)}
                   placeholder="Confirm password"
-                  className="w-full px-3 py-2 text-sm focus:outline-none focus:ring-2"
+                  className="mobile:min-h-11 w-full px-3 py-2 text-sm focus:outline-none focus:ring-2"
                   style={{
                     backgroundColor: 'transparent',
                     border: '1px solid var(--border-default)',
@@ -534,7 +634,7 @@ export function SettingsData() {
                   setExportPw('');
                   setExportPwConfirm('');
                 }}
-                className="px-3 py-1.5 text-sm font-medium transition-colors"
+                className="mobile:min-h-11 px-3 py-1.5 text-sm font-medium transition-colors"
                 style={{
                   backgroundColor: 'transparent',
                   borderRadius: 'var(--radius-sm)',
@@ -546,7 +646,7 @@ export function SettingsData() {
               <button
                 onClick={handleEncryptedExport}
                 disabled={exportPw.length < 8 || exportPw !== exportPwConfirm}
-                className="px-3 py-1.5 text-sm font-medium transition-colors disabled:opacity-50"
+                className="mobile:min-h-11 px-3 py-1.5 text-sm font-medium transition-colors disabled:opacity-50"
                 style={{
                   backgroundColor: 'transparent',
                   borderRadius: 'var(--radius-sm)',
@@ -559,7 +659,6 @@ export function SettingsData() {
         </div>
       )}
 
-      {/* Encrypted import: password + merge choice */}
       {showEncryptedImport && (
         <div className="fixed inset-0 modal-backdrop-dark flex items-center justify-center z-[60] modal-backdrop-enter">
           <DialogSurface
@@ -569,7 +668,7 @@ export function SettingsData() {
               setImportPw('');
             }}
             aria-labelledby="settings-data-encrypted-import-title"
-            className="p-6 max-w-sm mx-4 modal-elevated modal-content-enter"
+            className="p-6 max-w-sm mx-4 max-h-[85dvh] overflow-auto modal-elevated modal-content-enter"
             style={{
               backgroundColor: 'transparent',
               borderRadius: 'var(--radius-md)',
@@ -588,7 +687,7 @@ export function SettingsData() {
                   className="text-lg font-semibold"
                   style={{ color: 'var(--text-primary)' }}
                 >
-                  Import Encrypted Backup
+                  Import encrypted backup
                 </h3>
                 <p className="text-xs" style={{ color: 'var(--text-tertiary)' }}>
                   Enter the password to decrypt
@@ -601,7 +700,7 @@ export function SettingsData() {
                   setImportPw('');
                 }}
                 label="Close"
-                className="ml-auto self-start"
+                className="ml-auto self-start mobile:min-w-11 mobile:min-h-11"
               />
             </div>
             <div className="space-y-3 mb-4">
@@ -615,7 +714,7 @@ export function SettingsData() {
                     value={importPw}
                     onChange={(e) => setImportPw(e.target.value)}
                     placeholder="Enter password"
-                    className="w-full px-3 py-2 pr-10 text-sm focus:outline-none focus:ring-2"
+                    className="mobile:min-h-11 w-full px-3 py-2 pr-10 text-sm focus:outline-none focus:ring-2"
                     style={{
                       backgroundColor: 'transparent',
                       border: '1px solid var(--border-default)',
@@ -627,29 +726,13 @@ export function SettingsData() {
                   <button
                     type="button"
                     onClick={() => setShowImportPw(!showImportPw)}
-                    className="absolute right-2 top-1/2 -translate-y-1/2 p-1"
+                    className="absolute right-2 top-1/2 -translate-y-1/2 p-1 mobile:min-h-11 mobile:min-w-11 mobile:grid mobile:place-items-center"
                     style={{ color: 'var(--text-muted)' }}
                     aria-label={showImportPw ? 'Hide password' : 'Show password'}
                   >
                     {showImportPw ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
                   </button>
                 </div>
-              </div>
-              <div
-                className="flex items-center gap-2 pt-2"
-                style={{ borderTop: '1px solid var(--border-muted)' }}
-              >
-                <label
-                  className="flex items-center gap-2 text-sm cursor-pointer"
-                  style={{ color: 'var(--text-secondary)' }}
-                >
-                  <input
-                    type="checkbox"
-                    checked={importMerge}
-                    onChange={(e) => setImportMerge(e.target.checked)}
-                  />
-                  Merge with existing notes (unchecked = replace all)
-                </label>
               </div>
             </div>
             <div className="flex justify-end gap-3">
@@ -659,7 +742,7 @@ export function SettingsData() {
                   setPendingBackupPath(null);
                   setImportPw('');
                 }}
-                className="px-3 py-1.5 text-sm font-medium transition-colors"
+                className="mobile:min-h-11 px-3 py-1.5 text-sm font-medium transition-colors"
                 style={{
                   backgroundColor: 'transparent',
                   borderRadius: 'var(--radius-sm)',
@@ -671,13 +754,13 @@ export function SettingsData() {
               <button
                 onClick={handleEncryptedImport}
                 disabled={importPw.length === 0}
-                className="px-3 py-1.5 text-sm font-medium transition-colors disabled:opacity-50"
+                className="mobile:min-h-11 px-3 py-1.5 text-sm font-medium transition-colors disabled:opacity-50"
                 style={{
                   backgroundColor: 'transparent',
                   borderRadius: 'var(--radius-sm)',
                 }}
               >
-                Import
+                Preview
               </button>
             </div>
           </DialogSurface>
