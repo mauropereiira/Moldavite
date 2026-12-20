@@ -713,13 +713,14 @@ mod tests {
             serde_json::from_str(include_str!("../tauri.conf.json")).unwrap();
         let app = &config["app"];
         assert_eq!(app["windows"][0]["zoomHotkeysEnabled"], true);
-        let caps = app["security"]["capabilities"].as_array().unwrap();
-        assert!(caps
-            .iter()
-            .any(|cap| cap["windows"] == serde_json::json!(["main"])
-                && cap["platforms"] == serde_json::json!(["macOS", "linux"])
-                && cap["permissions"]
-                    == serde_json::json!(["core:webview:allow-set-webview-zoom"])));
+        let cap: serde_json::Value =
+            serde_json::from_str(include_str!("../capabilities/desktop-zoom.json")).unwrap();
+        assert_eq!(cap["windows"], serde_json::json!(["main"]));
+        assert_eq!(cap["platforms"], serde_json::json!(["macOS", "linux"]));
+        assert_eq!(
+            cap["permissions"],
+            serde_json::json!(["core:webview:allow-set-webview-zoom"])
+        );
     }
 
     #[test]
