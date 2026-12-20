@@ -99,7 +99,7 @@ describe('QuickSwitcher close control', () => {
     const close = screen.getByRole('button', { name: 'Close search' });
     expect(close).toHaveClass('close-button');
     expect(close).toHaveAttribute('title', 'Close (Esc)');
-    expect(close.parentElement).toBe(screen.getByRole('textbox').parentElement);
+    expect(close.parentElement).toBe(screen.getByRole('combobox').parentElement);
     const legend = document.querySelector('.quick-switcher-footer');
     expect(legend).toHaveTextContent('navigate');
     expect(legend).toHaveTextContent('open');
@@ -114,7 +114,7 @@ describe('QuickSwitcher close control', () => {
     render(<QuickSwitcher />);
 
     const close = screen.getByRole('button', { name: 'Close search' });
-    expect(close.parentElement).toBe(screen.getByRole('textbox').parentElement);
+    expect(close.parentElement).toBe(screen.getByRole('combobox').parentElement);
     // The shared ×; mobile.css makes every one a 44pt target.
     expect(close).toHaveClass('close-button');
 
@@ -150,7 +150,7 @@ describe('QuickSwitcher text search', () => {
   });
 
   async function typeQuery(query: string) {
-    fireEvent.change(screen.getByRole('textbox'), { target: { value: query } });
+    fireEvent.change(screen.getByRole('combobox'), { target: { value: query } });
     await act(async () => {
       await vi.advanceTimersByTimeAsync(200);
     });
@@ -203,7 +203,7 @@ describe('QuickSwitcher text search', () => {
   it('keeps the highlighted action highlighted when text hits arrive above it', async () => {
     useSettingsStore.setState({ isSettingsOpen: false });
     render(<QuickSwitcher />);
-    fireEvent.change(screen.getByRole('textbox'), { target: { value: 'settings' } });
+    fireEvent.change(screen.getByRole('combobox'), { target: { value: 'settings' } });
     expect(selectedTitle()).toBe('Open Settings');
 
     await act(async () => {
@@ -212,15 +212,15 @@ describe('QuickSwitcher text search', () => {
     expect(screen.getByText('In note text')).toBeInTheDocument();
     expect(selectedTitle()).toBe('Open Settings');
 
-    fireEvent.keyDown(screen.getByRole('textbox'), { key: 'Enter' });
+    fireEvent.keyDown(screen.getByRole('combobox'), { key: 'Enter' });
     expect(notesHarness.loadNote).not.toHaveBeenCalled();
     expect(useSettingsStore.getState().isSettingsOpen).toBe(true);
   });
 
   it('keeps an action the user arrowed onto when text hits arrive', async () => {
     render(<QuickSwitcher />);
-    fireEvent.change(screen.getByRole('textbox'), { target: { value: 'note' } });
-    fireEvent.keyDown(screen.getByRole('textbox'), { key: 'ArrowDown' });
+    fireEvent.change(screen.getByRole('combobox'), { target: { value: 'note' } });
+    fireEvent.keyDown(screen.getByRole('combobox'), { key: 'ArrowDown' });
     const arrowedTo = selectedTitle();
     expect(arrowedTo).toBe('New Note');
 
@@ -235,7 +235,7 @@ describe('QuickSwitcher text search', () => {
     vi.mocked(isMobilePlatform).mockReturnValue(true);
     const { container } = render(<QuickSwitcher />);
 
-    expect(screen.getByRole('textbox')).toHaveAttribute('placeholder', 'Search notes');
+    expect(screen.getByRole('combobox')).toHaveAttribute('placeholder', 'Search notes');
     const titles = Array.from(container.querySelectorAll('.quick-switcher-item-title')).map(
       (title) => title.textContent
     );
@@ -267,7 +267,7 @@ describe('QuickSwitcher Enter', () => {
     ['keyCode 229', { keyCode: 229 }],
   ])('does not open the highlighted row while composing (%s)', (_name, init) => {
     render(<QuickSwitcher />);
-    const input = screen.getByRole('textbox');
+    const input = screen.getByRole('combobox');
     fireEvent.change(input, { target: { value: 'Keyb' } });
 
     fireEvent.keyDown(input, { key: 'Enter', ...init });
@@ -306,7 +306,7 @@ describe('QuickSwitcher New Note from Template', () => {
     window.addEventListener('keydown', recordKey);
     render(<QuickSwitcher />);
 
-    fireEvent.change(screen.getByRole('textbox'), { target: { value: 'from template' } });
+    fireEvent.change(screen.getByRole('combobox'), { target: { value: 'from template' } });
     const command = [...document.querySelectorAll('.quick-switcher-item-title')].find(
       (title) => title.textContent === 'New Note from Template…'
     );
@@ -341,7 +341,7 @@ describe('QuickSwitcher search field focus', () => {
     holdKeyboard();
     act(() => useQuickSwitcherStore.getState().open());
 
-    expect(document.activeElement).toBe(screen.getByRole('textbox'));
+    expect(document.activeElement).toBe(screen.getByRole('combobox'));
   });
 });
 
@@ -365,9 +365,9 @@ describe('Switch Forge command', () => {
       }
       useQuickSwitcherStore.getState().open();
       render(<IndexHarness />);
-      expect(screen.queryByRole('button', { name: /Switch Forge$/ })).not.toBeInTheDocument();
-      fireEvent.change(screen.getByRole('textbox'), { target: { value: 'Switch Forge' } });
-      fireEvent.click(screen.getByRole('button', { name: /Switch\s*Forge/ }));
+      expect(screen.queryByRole('option', { name: /Switch Forge$/ })).not.toBeInTheDocument();
+      fireEvent.change(screen.getByRole('combobox'), { target: { value: 'Switch Forge' } });
+      fireEvent.click(screen.getByRole('option', { name: /Switch\s*Forge/ }));
       expect(await screen.findByRole('listbox', { name: 'Forges' })).toBeInTheDocument();
       expect(useQuickSwitcherStore.getState().isOpen).toBe(false);
     }
@@ -381,8 +381,8 @@ describe('Switch Forge command without an Index', () => {
     useQuickSwitcherStore.getState().open();
     const { unmount } = render(<QuickSwitcher />);
     try {
-      fireEvent.change(screen.getByRole('textbox'), { target: { value: 'Switch Forge' } });
-      fireEvent.click(screen.getByRole('button', { name: /Switch\s*Forge/ }));
+      fireEvent.change(screen.getByRole('combobox'), { target: { value: 'Switch Forge' } });
+      fireEvent.click(screen.getByRole('option', { name: /Switch\s*Forge/ }));
       expect(useForgeStore.getState().switcherRequested).toBe(false);
       expect(useOverlayStore.getState().activeOverlay).toBeNull();
     } finally {
@@ -405,7 +405,7 @@ describe('closed QuickSwitcher search work', () => {
     useQuickSwitcherStore.getState().open();
     const { rerender, unmount } = render(<QuickSwitcher />);
     try {
-      fireEvent.change(screen.getByRole('textbox'), { target: { value: 'key' } });
+      fireEvent.change(screen.getByRole('combobox'), { target: { value: 'key' } });
       expect(titleRead).toHaveBeenCalled();
       fireEvent.click(screen.getByRole('button', { name: 'Close search' }));
       titleRead.mockClear();
@@ -416,5 +416,92 @@ describe('closed QuickSwitcher search work', () => {
       unmount();
       notesHarness.notes = null;
     }
+  });
+});
+
+describe('QuickSwitcher keyboard selection', () => {
+  const scrollIntoView = vi.fn();
+  const original = Element.prototype.scrollIntoView;
+
+  beforeEach(() => {
+    vi.mocked(isMobilePlatform).mockReturnValue(false);
+    scrollIntoView.mockClear();
+    Element.prototype.scrollIntoView = scrollIntoView;
+    useNoteStore.setState({ recentNoteIds: [notesHarness.note.path] });
+    useQuickSwitcherStore.setState({ isOpen: true, recentSearches: [], pinnedNoteIds: [] });
+  });
+
+  afterEach(() => {
+    Element.prototype.scrollIntoView = original;
+  });
+
+  it('scrolls the highlighted row into view as the arrows move it', () => {
+    render(<QuickSwitcher />);
+    const input = screen.getByRole('combobox');
+    scrollIntoView.mockClear();
+
+    fireEvent.keyDown(input, { key: 'ArrowDown' });
+    fireEvent.keyDown(input, { key: 'ArrowDown' });
+
+    expect(scrollIntoView).toHaveBeenCalledTimes(2);
+    expect(scrollIntoView).toHaveBeenLastCalledWith({ block: 'nearest' });
+    expect(scrollIntoView.mock.contexts.at(-1)).toBe(
+      screen.getByRole('option', { selected: true })
+    );
+  });
+
+  it('does not scroll the list when the pointer moves the highlight', () => {
+    render(<QuickSwitcher />);
+    scrollIntoView.mockClear();
+
+    fireEvent.mouseEnter(screen.getAllByRole('option')[2]);
+
+    expect(screen.getAllByRole('option')[2]).toHaveAttribute('aria-selected', 'true');
+    expect(scrollIntoView).not.toHaveBeenCalled();
+  });
+
+  it('tells a screen reader which result is highlighted', () => {
+    render(<QuickSwitcher />);
+    const input = screen.getByRole('combobox', { name: 'Search notes and commands' });
+    const list = screen.getByRole('listbox');
+    expect(input).toHaveAttribute('aria-controls', list.id);
+
+    const options = screen.getAllByRole('option');
+    expect(input).toHaveAttribute('aria-activedescendant', options[0].id);
+    expect(options[0]).toHaveAttribute('aria-selected', 'true');
+
+    fireEvent.keyDown(input, { key: 'ArrowDown' });
+
+    expect(input).toHaveAttribute('aria-activedescendant', options[1].id);
+    expect(screen.getAllByRole('option', { selected: true })).toEqual([options[1]]);
+  });
+});
+
+describe('QuickSwitcher outside press', () => {
+  beforeEach(() => {
+    vi.useFakeTimers();
+    useQuickSwitcherStore.setState({ recentSearches: [], pinnedNoteIds: [] });
+    useOverlayStore.getState().openSurface('search');
+  });
+
+  afterEach(() => {
+    vi.useRealTimers();
+    useOverlayStore.getState().closeOverlay();
+    document.body.replaceChildren();
+  });
+
+  it("stays open when the phone keyboard's Done row is pressed", () => {
+    const bar = document.createElement('div');
+    bar.className = 'mobile-field-keyboard-bar';
+    const done = bar.appendChild(document.createElement('button'));
+    document.body.appendChild(bar);
+    render(<QuickSwitcher />);
+    act(() => vi.runOnlyPendingTimers());
+
+    fireEvent.mouseDown(done);
+    expect(useQuickSwitcherStore.getState().isOpen).toBe(true);
+
+    fireEvent.mouseDown(document.body);
+    expect(useQuickSwitcherStore.getState().isOpen).toBe(false);
   });
 });
