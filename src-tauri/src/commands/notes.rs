@@ -98,6 +98,16 @@ fn locked_sibling(path: &Path) -> PathBuf {
     PathBuf::from(name)
 }
 
+pub(crate) fn has_locked_sibling(path: &Path) -> bool {
+    let locked = locked_sibling(path);
+    match fs::symlink_metadata(&locked) {
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            crate::cloud_forge::is_remote_name(&locked)
+        }
+        _ => true,
+    }
+}
+
 /// A name iCloud lists in the synced Forge is taken even before its contents
 /// reach this device.
 fn note_name_is_taken(path: &Path) -> bool {
