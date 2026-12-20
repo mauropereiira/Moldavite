@@ -7,6 +7,7 @@ import { useOverlayStore } from '@/stores/overlayStore';
 import { useSettingsStore } from '@/stores/settingsStore';
 import { useTemplateStore } from '@/stores/templateStore';
 import { useToastStore } from '@/stores/toastStore';
+import { useTaskStatusStore } from '@/stores/taskStatusStore';
 import type { NoteFile } from '@/types';
 import {
   flushAutosaveWhenHidden,
@@ -564,6 +565,39 @@ describe('writes that race new typing', () => {
     expect(lastWrite()).toMatchObject({ filename: 'Loose.md', content: 'never autosaved' });
     expect(destroy).toHaveBeenCalledOnce();
     stopGuard();
+  });
+});
+
+describe('the calendar task dot', () => {
+  it('follows a daily note written or deleted on leave', async () => {
+    const day: NoteFile = {
+      name: '2026-09-21.md',
+      path: 'daily/2026-09-21.md',
+      isDaily: true,
+      isWeekly: false,
+      isLocked: false,
+      date: '2026-09-21',
+    };
+    disk = { '2026-09-21.md': '- [ ] buy', 'Other.md': 'other' };
+    useNoteStore.setState({ notes: [day] });
+    const hook = renderNotes();
+    await act(() => hook.result.current.loadNote(day));
+    expect(useTaskStatusStore.getState().hasIncompleteTasks('2026-09-21')).toBe(true);
+
+    const checked = useNoteStore
+      .getState()
+      .currentNote!.content.replace('data-checked="false"', 'data-checked="true"');
+    act(() => useNoteStore.getState().updateNoteContent(checked, day.path));
+    await act(() => hook.result.current.loadNote(standalone('Other.md')));
+    expect(lastWrite()).toMatchObject({ content: '- [x] buy' });
+    expect(useTaskStatusStore.getState().hasIncompleteTasks('2026-09-21')).toBe(false);
+
+    useTaskStatusStore.getState().setTaskStatus('2026-09-21', { totalTasks: 1, completedTasks: 0 });
+    await act(() => hook.result.current.loadNote(day));
+    act(() => useNoteStore.getState().updateNoteContent('', day.path));
+    await act(() => hook.result.current.loadNote(standalone('Other.md')));
+    expect(invokeMock).toHaveBeenCalledWith('delete_note', expect.anything());
+    expect(useTaskStatusStore.getState().taskStatusByDate.has('2026-09-21')).toBe(false);
   });
 });
 

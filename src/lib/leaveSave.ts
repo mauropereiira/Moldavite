@@ -21,12 +21,13 @@
 import {
   CloudPlaceholderWriteError,
   LockedNoteWriteError,
+  adoptNoteSnapshot,
   createNote,
   deleteNote,
   htmlToMarkdown,
   listNotes,
   noteContentToEditorHtml,
-  adoptNoteSnapshot,
+  parseTaskStatus,
   preserveBufferCopy,
   readNoteSnapshot,
   writeNote,
@@ -46,6 +47,7 @@ import {
 import { useNoteStore } from '@/stores/noteStore';
 import { useToastStore } from '@/stores/toastStore';
 import { useSaveFailureStore } from '@/stores/saveFailureStore';
+import { useTaskStatusStore } from '@/stores/taskStatusStore';
 import type { Note, NoteFile } from '@/types';
 
 const RETRY_DELAYS_MS = [1000, 2000, 4000];
@@ -103,8 +105,12 @@ async function writeNoteToDisk(note: Note): Promise<void> {
           throw error;
         }
       }
+      if (dateStr) useTaskStatusStore.getState().removeTaskStatus(dateStr);
     } else {
       notifyConflictCopy(await writeNote(filename, htmlToMarkdown(note.content), true, false));
+      if (dateStr) {
+        useTaskStatusStore.getState().setTaskStatus(dateStr, parseTaskStatus(note.content));
+      }
       if (!existsInList) {
         const noteFile: NoteFile = {
           name: filename,
