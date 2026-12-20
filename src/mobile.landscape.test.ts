@@ -93,7 +93,7 @@ describe('phone dialogs above the keyboard', () => {
     expect(
       rule(
         css,
-        "html[data-platform='mobile'][data-keyboard='open'] :is(.modal-backdrop-dark, .settings-scrim)"
+        "html[data-platform='mobile'][data-keyboard='open']\n  :is(.modal-backdrop-dark, .settings-scrim, .quick-switcher-backdrop)"
       )
     ).toContain('height: var(--app-height)');
   });
