@@ -496,24 +496,38 @@ describe('iCloud live sync', () => {
     unmount();
   });
 
-  it('reloads note colors after an external change', async () => {
+  it('refreshes only the changed notes’ colors, and rescans after a folder event', async () => {
+    useNoteColorsStore.setState({ colors: { 'notes/other.md': 'mint' } });
     const { unmount } = renderHook(() => useForgeWatcher());
     await waitFor(() => expect(eventHandlers.has('forge:changed')).toBe(true));
-    invokeMock.mockImplementation(async (command: string) =>
-      command === 'get_all_note_colors' ? { 'notes/plan.md': 'honey' } : []
-    );
-
-    eventHandlers.get('forge:changed')?.({
-      payload: { kind: 'modified', relPath: 'notes/plan.md' },
+    invokeMock.mockImplementation(async (command: string) => {
+      if (command === 'get_note_colors')
+        return { 'notes/plan.md': 'honey', 'daily/2026-09-01.md': null };
+      if (command === 'get_all_note_colors') return { 'notes/Moved/plan.md': 'honey' };
+      return [];
     });
+    const fire = (relPath: string) =>
+      eventHandlers.get('forge:changed')?.({ payload: { kind: 'modified', relPath } });
 
+    fire('notes/plan.md');
+    fire('daily/2026-09-01.md');
+    fire('templates/t.json');
     await waitFor(() =>
-      expect(invokeMock.mock.calls.some(([command]) => command === 'get_all_note_colors')).toBe(
-        true
-      )
+      expect(useNoteColorsStore.getState().colors).toEqual({
+        'notes/other.md': 'mint',
+        'notes/plan.md': 'honey',
+      })
     );
+    const named = (command: string) => invokeMock.mock.calls.filter(([name]) => name === command);
+    expect(named('get_note_colors')).toEqual([
+      ['get_note_colors', { paths: ['notes/plan.md', 'daily/2026-09-01.md'] }],
+    ]);
+    expect(named('get_all_note_colors')).toHaveLength(0);
+
+    fire('notes/Moved');
+    await waitFor(() => expect(named('get_all_note_colors')).toHaveLength(1));
     await waitFor(() =>
-      expect(useNoteColorsStore.getState().colors).toEqual({ 'notes/plan.md': 'honey' })
+      expect(useNoteColorsStore.getState().colors).toEqual({ 'notes/Moved/plan.md': 'honey' })
     );
     unmount();
   });

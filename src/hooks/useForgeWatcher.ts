@@ -271,6 +271,8 @@ export function useForgeWatcher(): void {
     let cancelled = false;
     let notesRefreshPending = false;
     let forgesRefreshPending = false;
+    const colorPaths = new Set<string>();
+    let colorsRescanPending = false;
 
     const scheduleRefresh = () => {
       // Coalesce bursts: a folder rename can fan out to many events.
@@ -297,8 +299,15 @@ export function useForgeWatcher(): void {
             .catch((err) => {
               console.error('[useForgeWatcher] refresh failed:', err);
             });
-          void useNoteColorsStore.getState().loadColors();
         }
+        const colors = useNoteColorsStore.getState();
+        if (colorsRescanPending) {
+          void colors.loadColors();
+        } else if (colorPaths.size > 0) {
+          void colors.refreshColors([...colorPaths]);
+        }
+        colorsRescanPending = false;
+        colorPaths.clear();
         if (shouldRefreshForges) {
           void useForgeStore
             .getState()
@@ -314,6 +323,11 @@ export function useForgeWatcher(): void {
       try {
         const off = await listen<ForgeChangePayload>('forge:changed', (event) => {
           markNoteTagsStale(event.payload.relPath);
+          const changed = event.payload.relPath;
+          if (changed.endsWith('.md')) colorPaths.add(changed);
+          else if (/^(notes|daily|weekly)(\/|$)/.test(changed) && !/\.[^/]+$/.test(changed)) {
+            colorsRescanPending = true;
+          }
           void reconcileExternalNoteChange(event.payload.relPath).catch((err) => {
             console.error('[useForgeWatcher] note reconciliation failed:', err);
           });

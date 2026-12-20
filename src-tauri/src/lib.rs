@@ -77,6 +77,7 @@ pub(crate) mod wordpress;
 pub(crate) mod backlinks_index;
 pub(crate) mod cloud_forge;
 pub(crate) mod commands;
+pub(crate) mod note_colors;
 pub(crate) mod paths;
 pub(crate) mod persist;
 /// Persistent keyword search: one SQLite FTS5 index per Forge.
@@ -669,6 +670,7 @@ pub fn run() {
             get_note_color,
             set_note_color,
             get_all_note_colors,
+            note_colors::get_note_colors,
             // Binary file write (PDF export)
             write_binary_file,
             // Settings JSON export / import
