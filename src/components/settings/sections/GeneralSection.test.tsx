@@ -38,7 +38,9 @@ describe('GeneralSection', () => {
     expect(screen.getByText('/Users/someone/Documents/Moldavite')).toBeInTheDocument();
     expect(screen.getByRole('button', { name: 'Change' })).toBeInTheDocument();
     expect(
-      screen.getByRole('button', { name: /Open in Finder|Open in File Explorer|Open in file manager/ })
+      screen.getByRole('button', {
+        name: /Open in Finder|Open in File Explorer|Open in file manager/,
+      })
     ).toBeInTheDocument();
     expect(screen.getByRole('button', { name: 'Rescan' })).toBeInTheDocument();
   });
@@ -67,7 +69,9 @@ describe('GeneralSection', () => {
     expect(screen.queryByText('Forges folder')).not.toBeInTheDocument();
     expect(screen.queryByRole('button', { name: 'Change' })).not.toBeInTheDocument();
     expect(
-      screen.queryByRole('button', { name: /Open in Finder|Open in File Explorer|Open in file manager/ })
+      screen.queryByRole('button', {
+        name: /Open in Finder|Open in File Explorer|Open in file manager/,
+      })
     ).not.toBeInTheDocument();
     expect(screen.getByRole('button', { name: 'Rescan' })).toBeInTheDocument();
 

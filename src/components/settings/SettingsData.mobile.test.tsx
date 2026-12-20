@@ -28,9 +28,7 @@ describe('mobile data export', () => {
     invoke.mockResolvedValue(false);
     render(<SettingsData />);
     fireEvent.click(screen.getByRole('button', { name: 'Export Forge' }));
-    await waitFor(() =>
-      expect(screen.getByRole('button', { name: 'Export Forge' })).toBeEnabled()
-    );
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Export Forge' })).toBeEnabled());
     expect(toast.success).not.toHaveBeenCalled();
     expect(toast.error).not.toHaveBeenCalled();
   });
