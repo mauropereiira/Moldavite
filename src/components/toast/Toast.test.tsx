@@ -84,6 +84,9 @@ describe('Toast timing', () => {
     act(() => {
       vi.advanceTimersByTime(60_000);
     });
+    act(() => {
+      vi.advanceTimersByTime(1000);
+    });
 
     expect(onDismiss).not.toHaveBeenCalled();
   });
