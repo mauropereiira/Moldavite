@@ -401,7 +401,19 @@ Metadata updates are diffed against the snapshot before anything is emitted.
 The initial gather is one list refresh. After that, only a name added or removed,
 a change of local-ness (download finished or content evicted), a new content
 date, download state or finished download on a local item, or a new download
-error reaches the frontend; upload progress does not. A rename reported as a
+error reaches the frontend; upload progress does not. Because the content date
+can move before the new bytes land, and the update in which they land may change
+none of those fields, each metadata update also compares a listed note's local
+size and modification time (`lstat`, never a download) with the last update that
+listed it, and a difference asks for a read. A local note iCloud marks stale
+(`downloaded`) gets `startDownloadingUbiquitousItem` for its newest version, and
+an open tab whose note was evicted asks for it back the same way, as does a
+reload that finds an open, unedited note not downloaded. The app re-reads the
+active note when it returns to the foreground or regains focus, at most once a
+second. A clean tab reloads in place with "Updated from another device"; an
+edited one gets the usual external-change choice. Container and metadata paths
+are compared with any leading `/private` removed, since iOS can report the
+container either way. A rename reported as a
 changed item with a new path also reports the old path removed. Metadata trails
 the app's own deletes, renames and locks, so an entry iCloud last saw locally
 whose file is gone no longer holds its name. Tags, backlinks, search, the graph,
