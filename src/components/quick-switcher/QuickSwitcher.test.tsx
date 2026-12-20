@@ -445,9 +445,7 @@ describe('QuickSwitcher keyboard selection', () => {
 
     expect(scrollIntoView).toHaveBeenCalledTimes(2);
     expect(scrollIntoView).toHaveBeenLastCalledWith({ block: 'nearest' });
-    expect(scrollIntoView.mock.contexts.at(-1)).toBe(
-      screen.getByRole('option', { selected: true })
-    );
+    expect(scrollIntoView.mock.contexts[1]).toBe(screen.getByRole('option', { selected: true }));
   });
 
   it('does not scroll the list when the pointer moves the highlight', () => {

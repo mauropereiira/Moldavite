@@ -6,6 +6,7 @@ import { useLayoutEffect, useRef, type ReactNode } from 'react';
 import { createPortal } from 'react-dom';
 import { applyImpactOrigin, type ImpactPoint } from '@/lib/impactOrigin';
 import { isMobilePlatform } from '@/lib/platform';
+import { menuItems, moveMenuFocus } from '@/components/ui/menuKeyboard';
 
 interface Size {
   width: number;
@@ -66,19 +67,54 @@ export function ContextMenuSurface({ position, onClose, children }: ContextMenuS
       onClose();
     };
 
+    // Capture, so Escape closes the menu and not the Index or dialog under it.
+    const closeOnEscape = (event: KeyboardEvent) => {
+      if (event.key !== 'Escape') return;
+      event.preventDefault();
+      event.stopPropagation();
+      onClose();
+    };
+
     place();
     applyImpactOrigin(surface, position);
     window.addEventListener('resize', place);
     window.addEventListener('scroll', closeOnOutsideScroll, true);
+    document.addEventListener('keydown', closeOnEscape, true);
     return () => {
       window.removeEventListener('resize', place);
       window.removeEventListener('scroll', closeOnOutsideScroll, true);
+      document.removeEventListener('keydown', closeOnEscape, true);
     };
   }, [onClose, position]);
+
+  // A layout effect, so focus goes back before a dialog the chosen item opens takes it.
+  useLayoutEffect(() => {
+    const surface = surfaceRef.current;
+    // A phone has no arrow keys, and moving focus there would drop its keyboard.
+    if (!surface || isMobilePlatform()) return;
+    const opener = document.activeElement as HTMLElement | null;
+    (menuItems(surface)[0] ?? surface).focus({ preventScroll: true });
+    return () => {
+      const current = document.activeElement;
+      if (!current || current === document.body || surface.contains(current)) {
+        opener?.focus?.({ preventScroll: true });
+      }
+    };
+  }, []);
 
   return createPortal(
     <div
       ref={surfaceRef}
+      role="menu"
+      tabIndex={-1}
+      onKeyDown={(event) => {
+        if (event.key === 'Tab') {
+          event.preventDefault();
+          onClose();
+        } else if (moveMenuFocus(event.currentTarget, event.key)) {
+          event.preventDefault();
+        }
+      }}
       // The flex column is required for WebKit shrink-to-fit sizing when a
       // menu contains both full-width actions and a plain separator.
       className="sidebar-context-menu fixed z-[9999] flex flex-col py-1 min-w-[160px] modal-content-enter impact-surface"

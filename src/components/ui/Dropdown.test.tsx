@@ -75,3 +75,29 @@ describe('Dropdown', () => {
     expect(mounts).toBe(1);
   });
 });
+
+describe('Dropdown keyboard', () => {
+  it('moves from the trigger into the menu and through its items with the arrows', async () => {
+    const user = userEvent.setup();
+    render(
+      <Dropdown trigger={<button>More</button>}>
+        <DropdownItem>Share</DropdownItem>
+        <DropdownItem disabled>Publish</DropdownItem>
+        <DropdownItem>Export</DropdownItem>
+      </Dropdown>
+    );
+
+    screen.getByRole('button', { name: 'More' }).focus();
+    await user.keyboard('{Enter}{ArrowDown}');
+    expect(screen.getByRole('menuitem', { name: 'Share' })).toHaveFocus();
+
+    await user.keyboard('{ArrowDown}');
+    expect(screen.getByRole('menuitem', { name: 'Export' })).toHaveFocus();
+
+    await user.keyboard('{ArrowDown}');
+    expect(screen.getByRole('menuitem', { name: 'Share' })).toHaveFocus();
+
+    await user.keyboard('{End}');
+    expect(screen.getByRole('menuitem', { name: 'Export' })).toHaveFocus();
+  });
+});

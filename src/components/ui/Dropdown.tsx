@@ -1,5 +1,6 @@
 import React, { useState, useRef, useEffect, useCallback, useContext, createContext } from 'react';
 import { applyImpactOrigin, captureImpactOrigin } from '@/lib/impactOrigin';
+import { moveMenuFocus } from './menuKeyboard';
 
 /**
  * Closes the innermost open menu and every menu it was opened from. A choice
@@ -42,6 +43,14 @@ export function Dropdown({
     closeParent?.();
   }, [closeParent]);
   const dropdownRef = useRef<HTMLDivElement>(null);
+  const menuRef = useRef<HTMLDivElement | null>(null);
+  const setMenu = useCallback(
+    (node: HTMLDivElement | null) => {
+      menuRef.current = node;
+      if (isOpen) applyImpactOrigin(node);
+    },
+    [isOpen]
+  );
   // A dialog opened from a menu item is portalled to <body>, outside this
   // menu's DOM but inside its React tree. A press in that dialog must not
   // close the menu, because closing it unmounts the dialog as well.
@@ -137,14 +146,25 @@ export function Dropdown({
         }}
         aria-expanded={isOpen}
         aria-haspopup="menu"
+        onKeyDown={(event) => {
+          if (!isOpen || event.key !== 'ArrowDown' || !menuRef.current) return;
+          event.preventDefault();
+          moveMenuFocus(menuRef.current, 'Home');
+        }}
       >
         {trigger}
       </div>
 
       {(isOpen || keepMounted) && (
         <div
-          ref={isOpen ? applyImpactOrigin : undefined}
+          ref={setMenu}
           role="menu"
+          onKeyDown={(event) => {
+            const target = event.target as HTMLElement;
+            if (target.closest('[role="menu"]') !== event.currentTarget) return;
+            if (target instanceof HTMLInputElement && event.key !== 'ArrowDown') return;
+            if (moveMenuFocus(event.currentTarget, event.key)) event.preventDefault();
+          }}
           // `flex flex-col` is load-bearing, not styling. A shrink-to-fit popup
           // (fixed/absolute, no width) that holds BOTH percentage-width children
           // and a plain block child — the DropdownSeparator — is sized to the whole

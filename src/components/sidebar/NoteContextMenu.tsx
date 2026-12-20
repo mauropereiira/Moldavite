@@ -158,6 +158,7 @@ export function NoteContextMenu({
     <ContextMenuSurface position={position} onClose={onClose}>
       {isMobilePlatform() && (
         <button
+          role="menuitem"
           className={itemClass}
           style={{ color: 'var(--text-primary)' }}
           onClick={() => {
@@ -172,6 +173,7 @@ export function NoteContextMenu({
         <>
           <button
             onClick={() => onUnlock(note)}
+            role="menuitem"
             className={itemClass}
             style={{ color: 'var(--text-primary)' }}
           >
@@ -179,6 +181,7 @@ export function NoteContextMenu({
           </button>
           <button
             onClick={() => onPermanentUnlock(note)}
+            role="menuitem"
             className={itemClass}
             style={{ color: 'var(--text-primary)' }}
           >
@@ -188,6 +191,7 @@ export function NoteContextMenu({
       ) : (
         <button
           onClick={() => onLock(note)}
+          role="menuitem"
           className={itemClass}
           style={{ color: 'var(--text-primary)' }}
         >
@@ -201,6 +205,7 @@ export function NoteContextMenu({
           togglePinned(note.path);
           onClose();
         }}
+        role="menuitem"
         className={itemClass}
         style={{ color: 'var(--text-primary)' }}
       >
@@ -212,6 +217,7 @@ export function NoteContextMenu({
             onOpenInNewTab(note);
             onClose();
           }}
+          role="menuitem"
           className={itemClass}
           style={{ color: 'var(--text-primary)' }}
         >
@@ -222,6 +228,7 @@ export function NoteContextMenu({
       {!note.isLocked && !note.isDaily && !note.isWeekly && (
         <button
           onClick={handleDuplicate}
+          role="menuitem"
           className={itemClass}
           style={{ color: 'var(--text-primary)' }}
         >
@@ -234,6 +241,7 @@ export function NoteContextMenu({
             onRename(note);
             onClose();
           }}
+          role="menuitem"
           className={itemClass}
           style={{ color: 'var(--text-primary)' }}
         >
@@ -243,6 +251,7 @@ export function NoteContextMenu({
       {!note.isLocked && (
         <button
           onClick={handleExportMarkdown}
+          role="menuitem"
           className={itemClass}
           style={{ color: 'var(--text-primary)' }}
         >
@@ -252,6 +261,7 @@ export function NoteContextMenu({
       {!note.isLocked && !isMobilePlatform() && (
         <button
           onClick={handleExportPdf}
+          role="menuitem"
           className={itemClass}
           style={{ color: 'var(--text-primary)' }}
         >
@@ -261,6 +271,7 @@ export function NoteContextMenu({
       {!note.isLocked && (
         <button
           onClick={handleExportPlaintext}
+          role="menuitem"
           className={itemClass}
           style={{ color: 'var(--text-primary)' }}
         >
@@ -270,18 +281,24 @@ export function NoteContextMenu({
       {!note.isDaily && !note.isWeekly && !note.isLocked && (
         <button
           onClick={() => onMoveToFolder(note)}
+          role="menuitem"
           className={itemClass}
           style={{ color: 'var(--text-primary)' }}
         >
           Move to folder…
         </button>
       )}
-      <div className="my-1 shrink-0" style={{ borderTop: '1px solid var(--border-muted)' }} />
+      <div
+        role="separator"
+        className="my-1 shrink-0"
+        style={{ borderTop: '1px solid var(--border-muted)' }}
+      />
       <button
         onClick={(e) => {
           onDelete(e, note);
           onClose();
         }}
+        role="menuitem"
         className={itemClass}
         style={{ color: 'var(--error)' }}
       >
