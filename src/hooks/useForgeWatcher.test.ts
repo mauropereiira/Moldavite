@@ -6,7 +6,9 @@ import {
   registerAutosaveFlush,
   registerAutosavePendingProbe,
 } from '@/lib/autosaveFlush';
+import { applyCloudChange } from '@/lib/cloudNotes';
 import { useForgeStore } from '@/stores/forgeStore';
+import { useNoteColorsStore } from '@/stores/noteColorsStore';
 import { useNoteStore } from '@/stores/noteStore';
 import { takeNoteTagsStale } from '@/stores/tagStore';
 import { useToastStore } from '@/stores/toastStore';
@@ -381,5 +383,160 @@ describe('useForgeWatcher', () => {
     expect(takeNoteTagsStale('notes/plan.md')).toBe(true);
     expect(takeNoteTagsStale('notes/plan.md')).toBe(false);
     unmount();
+  });
+});
+
+describe('iCloud live sync', () => {
+  const NOT_DOWNLOADED = "This note is in iCloud and hasn't downloaded to this device yet.";
+  const standaloneTab = (content: string): Note => ({
+    ...dailyTab(content),
+    id: 'notes/shopping.md',
+    title: 'shopping',
+    isDaily: false,
+    date: undefined,
+  });
+
+  async function openClean(tab: Note, filename: string, isDaily = false, isWeekly = false) {
+    invokeMock.mockResolvedValueOnce({ content: 'old body', color: null, contentHash: 'old' });
+    await readNoteWithMeta(filename, isDaily, isWeekly);
+    useNoteStore.setState({ openTabs: [tab], activeTabId: tab.id, currentNote: tab });
+  }
+
+  const reads = () => invokeMock.mock.calls.filter(([command]) => command === 'read_note');
+
+  beforeEach(() => {
+    registerAutosavePendingProbe(() => null);
+    useForgeStore.setState({ forges: [] });
+  });
+
+  it('reloads a daily or weekly copy, which has no calendar date, by its path', async () => {
+    const copy: Note = {
+      ...dailyTab(markdownToHtml('old body')),
+      id: 'daily/2026-09-27 (copy).md',
+      date: undefined,
+    };
+    await openClean(copy, '2026-09-27 (copy).md', true);
+    invokeMock.mockResolvedValueOnce({ content: 'new body', color: null, contentHash: 'new' });
+    invokeMock.mockResolvedValueOnce(null);
+
+    await reconcileExternalNoteChange('daily/2026-09-27 (copy).md');
+
+    expect(useNoteStore.getState().currentNote?.content).toContain('new body');
+  });
+
+  it('says a synced Forge note was updated from another device', async () => {
+    useForgeStore.setState({
+      forges: [{ name: 'iCloud', path: '/cloud', isActive: true, isSynced: true }],
+    });
+    await openClean(standaloneTab(markdownToHtml('old body')), 'shopping.md');
+    invokeMock.mockResolvedValueOnce({ content: 'new body', color: null, contentHash: 'new' });
+    invokeMock.mockResolvedValueOnce(null);
+
+    await reconcileExternalNoteChange('notes/shopping.md');
+
+    expect(useNoteStore.getState().currentNote?.content).toContain('new body');
+    expect(useToastStore.getState().toasts[0]).toMatchObject({
+      type: 'success',
+      message: 'Updated from another device',
+    });
+  });
+
+  it('asks iCloud for an open, unedited note whose newest version is not on the device', async () => {
+    await openClean(standaloneTab(markdownToHtml('old body')), 'shopping.md');
+    invokeMock.mockRejectedValueOnce(new Error(NOT_DOWNLOADED));
+    invokeMock.mockResolvedValueOnce({ downloaded: false, error: null });
+
+    await reconcileExternalNoteChange('notes/shopping.md');
+
+    expect(invokeMock).toHaveBeenLastCalledWith('icloud_download_note', {
+      filename: 'shopping.md',
+      isDaily: false,
+      isWeekly: false,
+    });
+    const state = useNoteStore.getState();
+    expect(state.currentNote?.content).toContain('old body');
+    expect(state.externallyChanged.size).toBe(0);
+  });
+
+  it('re-reads the open note when the app comes back, at most once a second', async () => {
+    await openClean(standaloneTab(markdownToHtml('old body')), 'shopping.md');
+    const { unmount } = renderHook(() => useForgeWatcher());
+    await waitFor(() => expect(eventHandlers.has('icloud:changed')).toBe(true));
+    invokeMock.mockResolvedValueOnce({ content: 'new body', color: null, contentHash: 'new' });
+    invokeMock.mockResolvedValue(null);
+
+    Object.defineProperty(document, 'visibilityState', { value: 'visible', configurable: true });
+    document.dispatchEvent(new Event('visibilitychange'));
+    window.dispatchEvent(new Event('focus'));
+
+    await waitFor(() => expect(useNoteStore.getState().currentNote?.content).toContain('new body'));
+    expect(reads()).toHaveLength(2);
+    unmount();
+  });
+
+  it('flags rather than reloads an edited note on return when the disk changed', async () => {
+    await openClean(standaloneTab(markdownToHtml('my edit')), 'shopping.md');
+    const { unmount } = renderHook(() => useForgeWatcher());
+    await waitFor(() => expect(eventHandlers.has('icloud:changed')).toBe(true));
+    invokeMock.mockResolvedValueOnce({ content: 'new body', color: null, contentHash: 'new' });
+    invokeMock.mockResolvedValue(null);
+
+    Object.defineProperty(document, 'visibilityState', { value: 'visible', configurable: true });
+    window.dispatchEvent(new Event('focus'));
+
+    await waitFor(() =>
+      expect(useNoteStore.getState().externallyChanged.has('notes/shopping.md')).toBe(true)
+    );
+    expect(useNoteStore.getState().currentNote?.content).toContain('my edit');
+    unmount();
+  });
+
+  it('reloads note colors after an external change', async () => {
+    const { unmount } = renderHook(() => useForgeWatcher());
+    await waitFor(() => expect(eventHandlers.has('forge:changed')).toBe(true));
+    invokeMock.mockImplementation(async (command: string) =>
+      command === 'get_all_note_colors' ? { 'notes/plan.md': 'blue' } : []
+    );
+
+    eventHandlers.get('forge:changed')?.({
+      payload: { kind: 'modified', relPath: 'notes/plan.md' },
+    });
+
+    await waitFor(() =>
+      expect(invokeMock.mock.calls.some(([command]) => command === 'get_all_note_colors')).toBe(
+        true
+      )
+    );
+    await waitFor(() =>
+      expect(useNoteColorsStore.getState().colors).toEqual({ 'notes/plan.md': 'blue' })
+    );
+    unmount();
+  });
+
+  it('asks iCloud again for an open note it evicted, but not for a failed download', async () => {
+    const tab = standaloneTab(markdownToHtml('old body'));
+    useNoteStore.setState({ openTabs: [tab], activeTabId: tab.id, currentNote: tab });
+    invokeMock.mockResolvedValue({ downloaded: false, error: null });
+
+    await applyCloudChange({
+      refreshList: true,
+      initial: false,
+      items: [
+        { path: 'notes/shopping.md', downloaded: false, error: null },
+        { path: 'notes/closed.md', downloaded: false, error: null },
+      ],
+    });
+    await applyCloudChange({
+      refreshList: false,
+      initial: false,
+      items: [{ path: 'notes/shopping.md', downloaded: false, error: 'offline' }],
+    });
+
+    const downloads = invokeMock.mock.calls.filter(
+      ([command]) => command === 'icloud_download_note'
+    );
+    expect(downloads).toEqual([
+      ['icloud_download_note', { filename: 'shopping.md', isDaily: false, isWeekly: false }],
+    ]);
   });
 });
