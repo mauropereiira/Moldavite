@@ -97,6 +97,24 @@ mod stress_test;
 mod file_coordination;
 pub(crate) mod note_file_access;
 
+fn waits_on_forge_scan(command: &str) -> bool {
+    matches!(
+        command,
+        "get_all_note_colors"
+            | "fix_note_permissions"
+            | "get_backlinks"
+            | "rescan_forge"
+            | "search_notes_content"
+            | "search_index_status"
+            | "list_note_activity"
+            | "count_note_activity"
+            | "get_note_graph"
+            | "rename_note"
+            | "rename_folder"
+            | "move_folder"
+    )
+}
+
 /// File coordination must leave WebKit's main thread free. Run both the note
 /// command and its synchronous IPC reply on the blocking pool. Using Tauri's
 /// `command(async)` instead sends replies from Tokio's async workers: WebKit
@@ -115,19 +133,6 @@ fn dispatch_note_io(
 ) -> impl Fn(tauri::ipc::Invoke) -> bool + Send + Sync + 'static {
     move |invoke| {
         let command = invoke.message.command();
-        let waits_on_forge_scan = matches!(
-            command,
-            "get_backlinks"
-                | "rescan_forge"
-                | "search_notes_content"
-                | "search_index_status"
-                | "list_note_activity"
-                | "count_note_activity"
-                | "get_note_graph"
-                | "rename_note"
-                | "rename_folder"
-                | "move_folder"
-        );
         let coordinates_note_files = cfg!(any(target_os = "macos", target_os = "ios"))
             && matches!(
                 command,
@@ -149,7 +154,7 @@ fn dispatch_note_io(
                     | "add_loose_to_forge"
                     | "add_dropped_to_forge"
             );
-        if waits_on_forge_scan || coordinates_note_files {
+        if waits_on_forge_scan(command) || coordinates_note_files {
             tauri::async_runtime::spawn_blocking(move || handler(invoke));
             true
         } else {
@@ -694,6 +699,13 @@ mod tests {
 
     use crate::commands::search::search_notes_content_in;
     use crate::validation::{is_safe_filename, validate_path_within_base};
+
+    #[test]
+    fn startup_walks_use_the_blocking_pool_but_listing_stays_ordered() {
+        assert!(super::waits_on_forge_scan("get_all_note_colors"));
+        assert!(super::waits_on_forge_scan("fix_note_permissions"));
+        assert!(!super::waits_on_forge_scan("list_notes"));
+    }
 
     #[test]
     fn navigation_stays_on_the_app_origin() {
