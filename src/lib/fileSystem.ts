@@ -19,6 +19,7 @@ import MarkdownIt from 'markdown-it';
 import markdownItTaskLists from 'markdown-it-task-lists';
 import { isBlank, markdownSourcePlugin, type SourceMapEnv } from './markdownSource';
 import { replayCharacters, replayLines } from './markdownMerge';
+import { inlineImageMarkdown, isInlineImage } from './inlineImages';
 import DOMPurify from 'dompurify';
 import {
   getForgeRoot,
@@ -463,7 +464,9 @@ turndownService.addRule('image', {
     const alt = element.getAttribute('alt') || '';
     const title = element.getAttribute('title');
     const width = element.getAttribute('width');
-    const alignment = element.getAttribute('data-alignment');
+    const inline = isInlineImage(element);
+    if (inline && !width) return inlineImageMarkdown(src, alt, title);
+    const alignment = inline ? null : element.getAttribute('data-alignment');
 
     let attrs = `src="${escapeHtmlAttribute(src)}" alt="${escapeHtmlAttribute(alt)}"`;
     if (title) attrs += ` title="${escapeHtmlAttribute(title)}"`;
@@ -1479,7 +1482,7 @@ function renderToBody(markdown: string, lines?: string[], references?: unknown):
   // The editor centres an image that names no alignment; saying so here makes
   // the image save the same before and after it passes through the editor.
   for (const image of Array.from(body.querySelectorAll('img:not([data-alignment])'))) {
-    image.setAttribute('data-alignment', 'center');
+    if (!isInlineImage(image)) image.setAttribute('data-alignment', 'center');
   }
   const blocks = env.sourceBlocks;
   if (lines && blocks)

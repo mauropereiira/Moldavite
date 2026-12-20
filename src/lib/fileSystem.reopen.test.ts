@@ -31,6 +31,15 @@ function appendToLastBlock(text: string): void {
   editor.view.dispatch(editor.state.tr.insertText(text, end));
 }
 
+/** The same, as unmarked text: typing on after a link would extend it, as with text links. */
+function appendPlainToLastBlock(text: string): void {
+  let end = -1;
+  editor.state.doc.descendants((node, pos) => {
+    if (node.isTextblock) end = pos + node.nodeSize - 1;
+  });
+  editor.view.dispatch(editor.state.tr.insert(end, editor.schema.text(text)));
+}
+
 function nodes(type: string): ProseMirrorNode[] {
   const found: ProseMirrorNode[] = [];
   editor.state.doc.descendants((node) => {
@@ -108,43 +117,130 @@ describe('an aligned block', () => {
   });
 });
 
-describe('images when another paragraph is edited', () => {
-  it('keeps the link around a linked image', () => {
-    open('[![Logo](images/a.png)](https://example.org)\n\nLast paragraph');
-    appendToLastBlock('!');
-    const saved = save();
-    open(saved);
+function inlineImages(): { attrs: Record<string, unknown>; href: string | null }[] {
+  const found: { attrs: Record<string, unknown>; href: string | null }[] = [];
+  editor.state.doc.descendants((node) => {
+    if (node.type.name !== 'inlineImage') return;
+    const link = node.marks.find((mark) => mark.type.name === 'link');
+    found.push({ attrs: node.attrs, href: link ? String(link.attrs.href) : null });
+  });
+  return found;
+}
 
-    expect(saved).toContain('[![Logo](images/a.png)](https://example.org)');
-    expect(nodes('paragraph').slice(-1)[0]?.textContent).toBe('Last paragraph!');
+describe('images inside a paragraph', () => {
+  const badge = '[![CI](https://img.example/ci.svg)](https://ci.example/run)';
+
+  it('shows a linked badge as a picture carrying the link', () => {
+    open(`${badge}\n\nLast paragraph`);
+    expect(inlineImages()).toEqual([
+      {
+        attrs: expect.objectContaining({ src: 'https://img.example/ci.svg', alt: 'CI' }),
+        href: 'https://ci.example/run',
+      },
+    ]);
+    expect(nodes('image')).toHaveLength(0);
+
+    appendToLastBlock('!');
+    expect(save()).toBe(`${badge}\n\nLast paragraph!`);
+    open(save());
+    expect(inlineImages()[0].href).toBe('https://ci.example/run');
   });
 
-  it('keeps a linked image and a wiki link beside it as written', () => {
-    open('[![L](images/a.png)](https://x.org) and [[Note]]\n\nLast paragraph');
-    appendToLastBlock('!');
-    expect(save()).toBe('[![L](images/a.png)](https://x.org) and [[Note]]\n\nLast paragraph!');
+  it('keeps a linked badge when its own paragraph is edited', () => {
+    open(badge);
+    appendPlainToLastBlock(' passing');
+    expect(save()).toBe(`${badge} passing`);
+    open(save());
+    expect(inlineImages()).toHaveLength(1);
+    expect(nodes('paragraph')).toHaveLength(1);
   });
 
-  it('keeps the title of an inline image and its sentence in one block', () => {
-    open('Before ![Alt](images/a.png "A title") after\n\nLast paragraph');
-    appendToLastBlock('!');
-    const saved = save();
-    open(saved);
-
-    expect(saved).toContain('Before ![Alt](images/a.png "A title") after');
-    expect(saved.split('\n\n')).toHaveLength(2);
+  it('keeps several badges in a row', () => {
+    const row =
+      '[![A](https://img.example/a.svg)](https://a.example) [![B](https://img.example/b.svg)](https://b.example)';
+    open(row);
+    expect(inlineImages().map((image) => [image.attrs.alt, image.href])).toEqual([
+      ['A', 'https://a.example'],
+      ['B', 'https://b.example'],
+    ]);
+    appendPlainToLastBlock(' and more');
+    expect(save()).toBe(`${row} and more`);
+    open(save());
+    expect(inlineImages()).toHaveLength(2);
   });
 
-  it('keeps a standalone image resizable and its title', () => {
+  it('keeps an image mid-sentence in one paragraph', () => {
+    open('Before ![Alt](images/a.png) after');
+    expect(nodes('paragraph')).toHaveLength(1);
+    expect(inlineImages()).toEqual([
+      { attrs: expect.objectContaining({ src: 'images/a.png', alt: 'Alt' }), href: null },
+    ]);
+    appendToLastBlock('wards');
+    expect(save()).toBe('Before ![Alt](images/a.png) afterwards');
+    open(save());
+    expect(nodes('paragraph')).toHaveLength(1);
+    expect(inlineImages()).toHaveLength(1);
+  });
+
+  it('keeps the title of an inline image', () => {
+    open('See ![Alt](images/a.png "A title") here');
+    expect(inlineImages()[0].attrs).toMatchObject({ alt: 'Alt', title: 'A title' });
+    appendToLastBlock('!');
+    expect(save()).toBe('See ![Alt](images/a.png "A title") here!');
+  });
+
+  it('keeps a linked image with a title', () => {
+    open('[![Alt](images/a.png "T")](https://x.example) text');
+    expect(inlineImages()).toEqual([
+      {
+        attrs: expect.objectContaining({ src: 'images/a.png', alt: 'Alt', title: 'T' }),
+        href: 'https://x.example',
+      },
+    ]);
+    appendToLastBlock('!');
+    expect(save()).toBe('[![Alt](images/a.png "T")](https://x.example) text!');
+  });
+
+  it('writes an inline image the editor made new as Markdown', () => {
+    open('Start');
+    editor.commands.insertContentAt(editor.state.doc.content.size - 1, [
+      { type: 'text', text: ' ' },
+      {
+        type: 'inlineImage',
+        attrs: { src: 'images/new one.png', alt: 'a [b]', title: 'say "hi"' },
+      },
+    ]);
+    expect(save()).toBe('Start ![a \\[b\\]](<images/new one.png> "say \\"hi\\"")');
+    open(save());
+    expect(inlineImages()[0].attrs).toMatchObject({
+      src: 'images/new%20one.png',
+      title: 'say "hi"',
+    });
+  });
+});
+
+describe('a standalone image', () => {
+  it('stays a resizable block image and saves as before', () => {
     open('![Alt](images/a.png "A title")\n\nLast paragraph');
-    const [image] = nodes('image');
-    expect(image.attrs).toMatchObject({ alt: 'Alt', title: 'A title' });
+    expect(nodes('image')[0].attrs).toMatchObject({ alt: 'Alt', title: 'A title' });
+    expect(inlineImages()).toHaveLength(0);
+    appendToLastBlock('!');
+    expect(save()).toBe('![Alt](images/a.png "A title")\n\nLast paragraph!');
+
     editor.commands.setNodeSelection(0);
     editor.commands.updateAttributes('image', { width: '120' });
-    appendToLastBlock('!');
     open(save());
-
     expect(nodes('image')[0].attrs).toMatchObject({ alt: 'Alt', title: 'A title', width: 120 });
     expect(marks('link')).toHaveLength(0);
+  });
+
+  it('keeps a row of unlinked images as block images', () => {
+    open('![a](images/a.png)\n![b](images/b.png)\n\nLast');
+    expect(nodes('image')).toHaveLength(2);
+    expect(inlineImages()).toHaveLength(0);
+    appendToLastBlock('!');
+    open(save());
+    expect(nodes('image').map((image) => image.attrs.alt)).toEqual(['a', 'b']);
+    expect(inlineImages()).toHaveLength(0);
   });
 });

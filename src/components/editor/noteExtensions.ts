@@ -10,6 +10,7 @@ import TaskList from '@tiptap/extension-task-list';
 import TaskItem from '@tiptap/extension-task-item';
 import { NoteTables } from './extensions/NoteTables';
 import { ResizableImage } from './extensions/ResizableImage';
+import { InlineImage } from './extensions/InlineImage';
 import { WikiLink, type WikiLinkOptions } from './extensions/WikiLink';
 import { TagMark, type TagMarkOptions } from './extensions/TagMark';
 import {
@@ -163,6 +164,7 @@ export function createNoteExtensions(
       inline: false,
       allowBase64: true,
     }),
+    InlineImage,
     NoteLink.configure({
       // Tauri WebViews hand link clicks to the system browser in Editor.
       openOnClick: false,
