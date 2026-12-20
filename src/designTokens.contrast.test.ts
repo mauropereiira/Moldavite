@@ -11,6 +11,12 @@ const CSS = readFileSync(join(process.cwd(), 'src/index.css'), 'utf8');
 const PRESETS = ['sage', 'slate', 'clay', 'plum', 'graphite', 'autumn', 'winter'];
 const SURFACES = ['--bg-editor', '--bg-base', '--bg-sidebar', '--bg-inset'];
 
+const PICKER = readFileSync(join(process.cwd(), 'src/components/ui/NoteColorPicker.tsx'), 'utf8');
+const NOTE_TINTS = [...PICKER.matchAll(/id: '(\w+)', name: '\w+', tint: '(#[0-9a-f]{6})'/g)].map(
+  (m) => ({ id: m[1], tint: m[2] })
+);
+const TINT_STRENGTH = Number(/const TINT_STRENGTH = (\d+);/.exec(PICKER)?.[1]) / 100;
+
 function block(selector: string): Record<string, string> {
   const start = CSS.indexOf(`\n${selector} {`);
   expect(start, `missing block ${selector}`).toBeGreaterThanOrEqual(0);
@@ -105,6 +111,31 @@ describe.each(themes)('$name', ({ isDark, tokens }) => {
     for (const surface of SURFACES) {
       for (const name of ['--text-secondary', '--text-tertiary', '--text-muted']) {
         expect(on(name, surface), `${name} on ${surface}`).toBeGreaterThanOrEqual(4.5);
+      }
+    }
+  });
+
+  it('keeps text and status colours readable on the paper of a note in every colour', () => {
+    expect(NOTE_TINTS).toHaveLength(14);
+    expect(TINT_STRENGTH).toBeGreaterThan(0);
+    const paper = hex(tokens['--bg-editor']);
+    for (const { id, tint } of NOTE_TINTS) {
+      const ground = hex(tint).map((c, i) =>
+        Math.round(c * TINT_STRENGTH + paper[i] * (1 - TINT_STRENGTH))
+      ) as Rgb;
+      for (const name of [
+        '--text-secondary',
+        '--text-tertiary',
+        '--text-muted',
+        '--error',
+        '--status-error',
+        '--warning',
+        '--success',
+      ]) {
+        expect(
+          contrast(over(tokens[name], ground, tokens), ground),
+          `${name} on a ${id} note`
+        ).toBeGreaterThanOrEqual(4.5);
       }
     }
   });

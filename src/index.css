@@ -119,13 +119,13 @@
   --syntax-highlight: rgba(176, 138, 42, 0.22);
 
   /* SEMANTIC */
-  --success: #35704a;
+  --success: #326a46;
   --success-muted: #e0f0e6;
-  --error: #b03a1a;
+  --error: #ab3819;
   --error-muted: #fde8db;
-  --warning: #806000;
+  --warning: #7a5b00;
   --warning-muted: #f7f0d8;
-  --status-error: #b03a1a;
+  --status-error: #ab3819;
   --calendar-google: #4285f4;
   /* Pending-update dot. Defined once and never re-declared per theme so the
      badge reads as the same alert red in every theme. */
@@ -252,8 +252,8 @@
 
   --text-primary: #f9f6ed;
   --text-secondary: rgba(249, 246, 237, 0.62);
-  --text-tertiary: rgba(249, 246, 237, 0.52);
-  --text-muted: rgba(249, 246, 237, 0.47);
+  --text-tertiary: rgba(249, 246, 237, 0.56);
+  --text-muted: rgba(249, 246, 237, 0.51);
   --text-faint: rgba(249, 246, 237, 0.34);
   --welcome-star-opacity: 0.37;
   --welcome-background-star-opacity-min: 0.07;
@@ -278,13 +278,13 @@
   --syntax-highlight: rgba(176, 138, 42, 0.22);
 
   /* Semantic */
-  --success: #5a9970;
+  --success: #74a987;
   --success-muted: #152018;
-  --error: #e2694a;
+  --error: #e78167;
   --error-muted: #201510;
   --warning: #c9a227;
   --warning-muted: #201a10;
-  --status-error: #e2694a;
+  --status-error: #e78167;
 
   /* Interactive */
   --hover-overlay: rgba(249, 246, 237, 0.08);
@@ -378,9 +378,9 @@
   --border-muted: rgba(227, 237, 224, 0.08);
 
   --text-primary: #e3ede0;
-  --text-secondary: rgba(227, 237, 224, 0.64);
-  --text-tertiary: rgba(227, 237, 224, 0.57);
-  --text-muted: rgba(227, 237, 224, 0.52);
+  --text-secondary: rgba(227, 237, 224, 0.68);
+  --text-tertiary: rgba(227, 237, 224, 0.63);
+  --text-muted: rgba(227, 237, 224, 0.58);
   --text-faint: rgba(227, 237, 224, 0.34);
 
   --accent-primary: #acb880;
@@ -458,9 +458,9 @@
   --border-muted: rgba(224, 235, 245, 0.08);
 
   --text-primary: #e0ebf5;
-  --text-secondary: rgba(224, 235, 245, 0.65);
-  --text-tertiary: rgba(224, 235, 245, 0.58);
-  --text-muted: rgba(224, 235, 245, 0.53);
+  --text-secondary: rgba(224, 235, 245, 0.68);
+  --text-tertiary: rgba(224, 235, 245, 0.63);
+  --text-muted: rgba(224, 235, 245, 0.58);
   --text-faint: rgba(224, 235, 245, 0.34);
 
   --accent-primary: #87b6e6;
@@ -538,9 +538,9 @@
   --border-muted: rgba(246, 230, 222, 0.08);
 
   --text-primary: #f6e6de;
-  --text-secondary: rgba(246, 230, 222, 0.64);
-  --text-tertiary: rgba(246, 230, 222, 0.57);
-  --text-muted: rgba(246, 230, 222, 0.52);
+  --text-secondary: rgba(246, 230, 222, 0.68);
+  --text-tertiary: rgba(246, 230, 222, 0.63);
+  --text-muted: rgba(246, 230, 222, 0.58);
   --text-faint: rgba(246, 230, 222, 0.34);
 
   --accent-primary: #ea9a81;
@@ -618,9 +618,9 @@
   --border-muted: rgba(242, 229, 238, 0.08);
 
   --text-primary: #f2e5ee;
-  --text-secondary: rgba(242, 229, 238, 0.64);
-  --text-tertiary: rgba(242, 229, 238, 0.57);
-  --text-muted: rgba(242, 229, 238, 0.52);
+  --text-secondary: rgba(242, 229, 238, 0.68);
+  --text-tertiary: rgba(242, 229, 238, 0.63);
+  --text-muted: rgba(242, 229, 238, 0.58);
   --text-faint: rgba(242, 229, 238, 0.34);
 
   --accent-primary: #d79bc5;
@@ -698,9 +698,9 @@
   --border-muted: rgba(229, 234, 240, 0.08);
 
   --text-primary: #e5eaf0;
-  --text-secondary: rgba(229, 234, 240, 0.64);
-  --text-tertiary: rgba(229, 234, 240, 0.57);
-  --text-muted: rgba(229, 234, 240, 0.52);
+  --text-secondary: rgba(229, 234, 240, 0.68);
+  --text-tertiary: rgba(229, 234, 240, 0.63);
+  --text-muted: rgba(229, 234, 240, 0.58);
   --text-faint: rgba(229, 234, 240, 0.34);
 
   --accent-primary: #ccd1d8;
@@ -778,9 +778,9 @@
   --border-muted: rgba(243, 228, 203, 0.08);
 
   --text-primary: #f3e4cb;
-  --text-secondary: rgba(243, 228, 203, 0.64);
-  --text-tertiary: rgba(243, 228, 203, 0.57);
-  --text-muted: rgba(243, 228, 203, 0.52);
+  --text-secondary: rgba(243, 228, 203, 0.66);
+  --text-tertiary: rgba(243, 228, 203, 0.61);
+  --text-muted: rgba(243, 228, 203, 0.56);
   --text-faint: rgba(243, 228, 203, 0.34);
 
   --accent-primary: #ee9550;
@@ -858,9 +858,9 @@
   --border-muted: rgba(244, 234, 217, 0.08);
 
   --text-primary: #f4ead9;
-  --text-secondary: rgba(244, 234, 217, 0.63);
-  --text-tertiary: rgba(244, 234, 217, 0.56);
-  --text-muted: rgba(244, 234, 217, 0.51);
+  --text-secondary: rgba(244, 234, 217, 0.65);
+  --text-tertiary: rgba(244, 234, 217, 0.6);
+  --text-muted: rgba(244, 234, 217, 0.55);
   --text-faint: rgba(244, 234, 217, 0.34);
 
   --accent-primary: #f2b866;
