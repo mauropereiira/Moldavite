@@ -1902,6 +1902,9 @@ export async function takeAgentWrite(
  * @param isWeekly - Whether this is a weekly note
  * @param color - Optional color id to stamp into frontmatter. `null`/undefined
  *   leaves the existing color in place; pass `"default"` to clear it.
+ * @param snapshotHash - For a write that is not the editor's (a tag rename): the hash
+ *   of the body it was made from. It is the write's base and the editor's is left as
+ *   it was, so an open tab's next save keeps this write as a conflict copy.
  * @returns The write result with the new content hash and any conflict copy
  */
 export async function writeNote(
@@ -1909,7 +1912,8 @@ export async function writeNote(
   content: string,
   isDaily: boolean,
   isWeekly: boolean = false,
-  color?: string | null
+  color?: string | null,
+  snapshotHash?: string
 ): Promise<NoteWriteResult> {
   const key = noteHashKey(filename, isDaily, isWeekly);
   if (lockedNoteWrites.has(key)) {
@@ -1917,7 +1921,7 @@ export async function writeNote(
   }
   if (isCloudPlaceholder(filename, isDaily, isWeekly)) throw new CloudPlaceholderWriteError();
 
-  const generation = (noteWriteGenerations.get(key) ?? 0) + 1;
+  const generation = (noteWriteGenerations.get(key) ?? 0) + (snapshotHash === undefined ? 1 : 0);
   noteWriteGenerations.set(key, generation);
   const previous = noteWriteTails.get(key) ?? Promise.resolve();
   const write = previous.then(async () => {
@@ -1927,8 +1931,9 @@ export async function writeNote(
       isDaily,
       isWeekly,
       color: color ?? null,
-      baseHash: noteWriteChainHashes.get(key) ?? noteBaseHashes.get(key) ?? null,
+      baseHash: snapshotHash ?? noteWriteChainHashes.get(key) ?? noteBaseHashes.get(key) ?? null,
     });
+    if (snapshotHash !== undefined) return result;
     // Every completed generation feeds the next queued write, but only the
     // newest requested generation may become the public editor baseline.
     noteWriteChainHashes.set(key, result.contentHash);
@@ -2431,7 +2436,7 @@ export async function exportNoteAsPlaintext(
   isDaily: boolean,
   isWeekly: boolean = false
 ): Promise<string> {
-  const markdown = await readNote(filename, isDaily, isWeekly);
+  const { content: markdown } = await readNoteSnapshot(filename, isDaily, isWeekly);
   const plain = stripMarkdown(markdown);
 
   // Reuse the existing write_binary_file IPC so we don't need a new backend
@@ -2633,11 +2638,15 @@ export async function restoreNoteFromFolder(trashId: string, noteFilename: strin
  * Renames a tag across all notes in the system.
  * @param oldTag - The tag to rename (without #)
  * @param newTag - The new tag name (without #)
- * @returns Number of notes that were updated
+ * @returns How many notes were updated, and their paths: an open tab of one has to
+ *   be reconciled like an outside change, because the app's own writes raise no watcher event
  */
-export async function renameTagGlobally(oldTag: string, newTag: string): Promise<number> {
+export async function renameTagGlobally(
+  oldTag: string,
+  newTag: string
+): Promise<{ count: number; paths: string[] }> {
   const notes = await listNotes();
-  let updatedCount = 0;
+  const paths: string[] = [];
 
   for (const note of notes) {
     // Folder-relative address: `note.name` alone resolves to notes/<name>.md,
@@ -2645,7 +2654,8 @@ export async function renameTagGlobally(oldTag: string, newTag: string): Promise
     // that happens to share its basename at the vault root.
     const backendPath = noteFileBackendPath(note);
     try {
-      const content = await readNote(backendPath, note.isDaily, note.isWeekly);
+      const snapshot = await readNoteSnapshot(backendPath, note.isDaily, note.isWeekly);
+      const content = snapshot.content;
 
       if (!hasTag(content, oldTag)) {
         continue;
@@ -2654,8 +2664,15 @@ export async function renameTagGlobally(oldTag: string, newTag: string): Promise
       const updatedContent = renameTagInContent(content, oldTag, newTag);
 
       if (updatedContent !== content) {
-        await writeNote(backendPath, updatedContent, note.isDaily, note.isWeekly);
-        updatedCount++;
+        await writeNote(
+          backendPath,
+          updatedContent,
+          note.isDaily,
+          note.isWeekly,
+          null,
+          snapshot.contentHash
+        );
+        paths.push(note.path);
       }
     } catch (err) {
       console.error(`[renameTagGlobally] Failed to process note ${backendPath}:`, err);
@@ -2663,7 +2680,7 @@ export async function renameTagGlobally(oldTag: string, newTag: string): Promise
     }
   }
 
-  return updatedCount;
+  return { count: paths.length, paths };
 }
 
 /**

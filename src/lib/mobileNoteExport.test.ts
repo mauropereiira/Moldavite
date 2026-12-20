@@ -2,13 +2,13 @@ import { beforeEach, expect, it, vi } from 'vitest';
 import { exportMobileNote, exportMobileSelection, shareMobileNote } from './mobileNoteExport';
 
 const invoke = vi.hoisted(() => vi.fn());
-const readNote = vi.hoisted(() => vi.fn());
+const readNoteSnapshot = vi.hoisted(() => vi.fn());
 const flush = vi.hoisted(() => vi.fn());
 const pending = vi.hoisted(() => vi.fn());
 vi.mock('./ipc', () => ({ safeInvoke: (...args: unknown[]) => invoke(...args) }));
 vi.mock('./fileSystem', async () => {
   const actual = await vi.importActual<typeof import('./fileSystem')>('./fileSystem');
-  return { ...actual, readNote: (...args: unknown[]) => readNote(...args) };
+  return { ...actual, readNoteSnapshot: (...args: unknown[]) => readNoteSnapshot(...args) };
 });
 vi.mock('./autosaveFlush', () => ({
   flushPendingAutosave: flush,
@@ -31,9 +31,9 @@ it('exports Markdown by its full note path after flushing', async () => {
 });
 
 it('reads nested plaintext from the correct folder and strips Markdown', async () => {
-  readNote.mockResolvedValue('# Heading\n\n**Text**');
+  readNoteSnapshot.mockResolvedValue({ content: '# Heading\n\n**Text**', contentHash: 'h' });
   await exportMobileNote('notes/Project/same.md', 'plaintext');
-  expect(readNote).toHaveBeenCalledWith('Project/same.md', false, false);
+  expect(readNoteSnapshot).toHaveBeenCalledWith('Project/same.md', false, false);
   expect(invoke).toHaveBeenCalledWith('export_mobile_document', {
     request: {
       kind: 'text',

@@ -11,7 +11,7 @@
 import { useNoteStore } from '@/stores/noteStore';
 import { useToastStore } from '@/stores/toastStore';
 import { editorHandle } from '@/stores/editorHandleStore';
-import { listNotes, noteFileBackendPath, readNote } from '@/lib/fileSystem';
+import { listNotes, noteFileBackendPath, readNoteSnapshot } from '@/lib/fileSystem';
 import { safeInvoke } from '@/lib/ipc';
 import { isLooseNote } from '@/lib/looseId';
 import { usePluginStore } from '@/stores/pluginStore';
@@ -122,7 +122,12 @@ export async function dispatchPluginCall(
       const note = (await listNotes()).find((candidate) => candidate.path === path);
       if (!note) throw new Error(`notes.read: note not found: ${path}`);
       if (note.isLocked) throw new Error(`notes.read: locked notes cannot be read: ${path}`);
-      return await readNote(noteFileBackendPath(note), note.isDaily, note.isWeekly);
+      const snapshot = await readNoteSnapshot(
+        noteFileBackendPath(note),
+        note.isDaily,
+        note.isWeekly
+      );
+      return snapshot.content;
     }
     case 'net.fetch': {
       return await pluginFetch(args[0], args[1], allowedHosts, pluginId);
