@@ -1195,18 +1195,14 @@ pub(crate) fn rename_note(
 
     let new_path = rename_note_in(&dir, &old_filename, &new_filename, is_daily, is_weekly)?;
 
-    let content_after_rename = fs::read_to_string(&new_path).unwrap_or_default();
-    index.rename_note(
+    rewrite_inbound_links_in_roots(
+        &[get_daily_dir()?, get_weekly_dir()?, get_standalone_dir()?],
         &crate::semantic::note_rel_path(&old_filename, is_daily, is_weekly),
         &crate::semantic::note_rel_path(&new_filename, is_daily, is_weekly),
-        &content_after_rename,
+        &fs::read_to_string(&new_path).unwrap_or_default(),
+        &index,
+        None,
     );
-
-    // A rename must not break inbound [[links]]: rewrite targets that
-    // resolved to the old name in every other note.
-    let old_stem = note_ref_stem(&old_filename);
-    let new_stem = note_ref_stem(&new_filename);
-    rewrite_inbound_links(old_stem, new_stem, &index)?;
 
     crate::semantic::note_removed(&crate::semantic::note_rel_path(
         &old_filename,
@@ -1238,28 +1234,16 @@ pub(crate) fn rename_note(
 /// watcher event is what reloads, or prompts about, a rewritten note that is
 /// open in the editor. Suppressing it leaves the editor on the old link and
 /// the old base hash, and its next autosave writes a conflict copy.
-fn rewrite_inbound_links(
-    old_stem: &str,
-    new_stem: &str,
-    index: &Arc<BacklinksIndex>,
-) -> Result<(), String> {
-    rewrite_inbound_links_in_roots(
-        &[get_daily_dir()?, get_weekly_dir()?, get_standalone_dir()?],
-        old_stem,
-        new_stem,
-        index,
-        None,
-    );
-    Ok(())
-}
-
 fn rewrite_inbound_links_in_roots(
     roots: &[PathBuf],
-    old_stem: &str,
-    new_stem: &str,
+    old: &str,
+    new: &str,
+    content: &str,
     index: &Arc<BacklinksIndex>,
     resolver: Option<&crate::backlinks_index::Resolver>,
 ) {
+    let old_stem = note_ref_stem(old);
+    let new_stem = note_ref_stem(new);
     let (slug_shared, mut name_owners) = old_name_owners_in_roots(roots, old_stem);
     if crate::wiki::same_note_name(new_stem, old_stem) {
         name_owners = name_owners.saturating_sub(1);
@@ -1267,13 +1251,17 @@ fn rewrite_inbound_links_in_roots(
     // Another note still answers to the old name, so a link naming it may mean
     // that note, and rewriting it would repoint links the rename never owned.
     if name_owners > 0 {
+        index.remove_note(old);
+        index.update_note(new, content);
         return;
     }
+    index.rename_note(old, new, content);
     for root in roots {
         if !root.exists() {
             continue;
         }
         for entry in walkdir::WalkDir::new(root)
+            .follow_root_links(false)
             .into_iter()
             .filter_entry(|e| !e.file_name().to_string_lossy().starts_with('.'))
             .flatten()
@@ -1284,6 +1272,7 @@ fn rewrite_inbound_links_in_roots(
             if !entry.file_type().is_file()
                 || path.extension().and_then(|s| s.to_str()) != Some("md")
                 || crate::cloud_forge::is_evicted(path)
+                || has_locked_sibling(path)
             {
                 continue;
             }
@@ -1334,6 +1323,7 @@ fn old_name_owners_in_roots(roots: &[PathBuf], old_stem: &str) -> (bool, usize) 
     let mut name_owners = 0;
     for root in roots.iter().filter(|root| root.exists()) {
         for entry in walkdir::WalkDir::new(root)
+            .follow_root_links(false)
             .into_iter()
             .filter_entry(|e| !e.file_name().to_string_lossy().starts_with('.'))
             .flatten()
@@ -1572,6 +1562,30 @@ pub(crate) fn fix_note_permissions() -> Result<u32, String> {
 mod tests {
     use super::*;
     use std::path::PathBuf;
+
+    #[test]
+    fn safety_shared_name_keeps_incoming_backlinks() {
+        let tmp = TempDir::new("rename-shared");
+        let notes = tmp.path().join("notes");
+        fs::create_dir_all(notes.join("Home")).unwrap();
+        fs::write(notes.join("Home/plan.md"), "other").unwrap();
+        let index = Arc::new(BacklinksIndex::new());
+        index.update_note_with(
+            "notes/inbound.md",
+            "[[plan]]",
+            &crate::wiki::note_name_to_filename,
+        );
+        rewrite_inbound_links_in_roots(
+            &[notes],
+            "notes/Work/plan.md",
+            "notes/Work/renamed.md",
+            "body",
+            &index,
+            None,
+        );
+        assert!(index.get("renamed.md", "renamed").is_empty());
+        assert_eq!(index.get("plan.md", "plan").len(), 1);
+    }
 
     #[cfg(unix)]
     #[test]
@@ -2413,8 +2427,9 @@ mod tests {
         let index = Arc::new(BacklinksIndex::new());
         rewrite_inbound_links_in_roots(
             std::slice::from_ref(&notes),
-            note_ref_stem("Projects/meeting-notes.md"),
-            note_ref_stem("Projects/q3-planning.md"),
+            "notes/Projects/meeting-notes.md",
+            "notes/Projects/q3-planning.md",
+            "",
             &index,
             Some(&crate::wiki::note_name_to_filename),
         );
@@ -2441,8 +2456,9 @@ mod tests {
         rename_note_in(&notes, "Plan (copy).md", "Roadmap.md", false, false).unwrap();
         rewrite_inbound_links_in_roots(
             std::slice::from_ref(&notes),
-            note_ref_stem("Plan (copy).md"),
-            note_ref_stem("Roadmap.md"),
+            "notes/Plan (copy).md",
+            "notes/Roadmap.md",
+            "",
             &Arc::new(BacklinksIndex::new()),
             Some(&crate::wiki::note_name_to_filename),
         );
@@ -2466,8 +2482,9 @@ mod tests {
         rename_note_in(&notes, "Work/Plan.md", "Work/Roadmap.md", false, false).unwrap();
         rewrite_inbound_links_in_roots(
             std::slice::from_ref(&notes),
-            note_ref_stem("Work/Plan.md"),
-            note_ref_stem("Work/Roadmap.md"),
+            "notes/Work/Plan.md",
+            "notes/Work/Roadmap.md",
+            "",
             &Arc::new(BacklinksIndex::new()),
             Some(&crate::wiki::note_name_to_filename),
         );
@@ -2495,6 +2512,7 @@ mod tests {
             std::slice::from_ref(&notes),
             "old-name",
             "new-name",
+            "",
             &Arc::new(BacklinksIndex::new()),
             Some(&crate::wiki::note_name_to_filename),
         );
@@ -2941,6 +2959,7 @@ mod tests {
             &[daily, weekly, tmp.path().join("notes")],
             "café",
             "日本語ノート",
+            "",
             &index,
             Some(&crate::wiki::note_name_to_filename),
         );
