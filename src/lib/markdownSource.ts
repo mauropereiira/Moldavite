@@ -123,11 +123,11 @@ const footnoteReference: InlineRule = (state, silent) => {
 };
 
 /**
- * HTML the editor writes itself: its images and aligned paragraphs. Any other
- * HTML block (a `<div align>` wrapper, a `<table>`, an unknown tag) lost its
- * tags on the way through the editor, or vanished entirely.
+ * HTML the editor writes itself: its images and aligned paragraphs and headings.
+ * Any other HTML block (a `<div align>` wrapper, a `<table>`, an unknown tag)
+ * lost its tags on the way through the editor, or vanished entirely.
  */
-const EDITOR_HTML_BLOCK = /^(?:<img\s|<p style="text-align:)/i;
+const EDITOR_HTML_BLOCK = /^(?:<img\s|<(?:p|h[1-6]) style="text-align:)/i;
 
 /** Inline tags the editor has a mark or node for; any other inline HTML is kept as written. */
 const EDITOR_INLINE_TAG =
@@ -241,6 +241,27 @@ function recordListSpacing(tokens: Token[], src: string): void {
   });
 }
 
+/**
+ * Whether a paragraph has a Markdown image the editor cannot show where it is:
+ * inside a link, or among text. The editor's image is a block of its own, so it
+ * would drop the link or split the sentence around it.
+ */
+function hasImageOutOfPlace(inline: Token): boolean {
+  const children = inline.children ?? [];
+  if (!children.some((child) => child.type === 'image')) return false;
+  let linkDepth = 0;
+  for (const child of children) {
+    if (child.type === 'link_open') linkDepth++;
+    else if (child.type === 'link_close') linkDepth--;
+    else if (child.type === 'image' || /^<img\s/i.test(child.content)) {
+      if (linkDepth > 0) return true;
+    } else if (child.type !== 'softbreak' && child.content.trim() !== '') {
+      return true;
+    }
+  }
+  return false;
+}
+
 export function markdownSourcePlugin(md: MarkdownIt): void {
   md.block.ruler.before('reference', 'footnote_definition', footnoteDefinition, {
     alt: ['paragraph', 'reference'],
@@ -262,6 +283,26 @@ export function markdownSourcePlugin(md: MarkdownIt): void {
       token.block = true;
       return token;
     });
+  });
+  // Such a paragraph is kept as its Markdown source. Wiki links were already
+  // rewritten as HTML in the text markdown-it sees, so one with a link is left.
+  md.core.ruler.after('inline', 'raw_image_paragraphs', (state) => {
+    const lines = state.src.split('\n');
+    const tokens = state.tokens;
+    for (let i = 0; i + 2 < tokens.length; i++) {
+      const [open, inline] = [tokens[i], tokens[i + 1]];
+      if (open.type !== 'paragraph_open' || open.level !== 0 || !open.map) continue;
+      if (inline.type !== 'inline' || !hasImageOutOfPlace(inline)) continue;
+      let stop = open.map[1];
+      while (stop > open.map[0] && isBlank(lines[stop - 1])) stop--;
+      const source = lines.slice(open.map[0], stop).join('\n');
+      if (source.includes('<wiki-link')) continue;
+      const raw = new state.Token('raw_block', 'pre', 0);
+      raw.block = true;
+      raw.map = open.map;
+      raw.content = source;
+      tokens.splice(i, 3, raw);
+    }
   });
   md.core.ruler.push('raw_inline_html', (state) => {
     for (const token of state.tokens) {
@@ -292,7 +333,7 @@ export function markdownSourcePlugin(md: MarkdownIt): void {
   md.renderer.rules.html_block = (tokens, idx) => {
     const id = tokens[idx].attrGet('data-md-id');
     const html = tokens[idx].content;
-    return id ? html.replace(/^<(img|p)\b/gim, `<$1 data-md-id="${escape(id)}"`) : html;
+    return id ? html.replace(/^<(img|p|h[1-6])\b/gim, `<$1 data-md-id="${escape(id)}"`) : html;
   };
   md.renderer.rules.footnote_ref = (tokens, idx) => {
     const label = escape(tokens[idx].meta.label);

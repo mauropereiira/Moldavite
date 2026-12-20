@@ -84,7 +84,11 @@ turndownService.addRule('highlight', {
 turndownService.addRule('textAlign', {
   filter: function (node) {
     const element = node as HTMLElement;
-    return node.nodeName === 'P' && element.style && element.style.textAlign !== '';
+    const align = element.style?.textAlign ?? '';
+    return (
+      (node.nodeName === 'P' && align !== '') ||
+      (/^H[1-6]$/.test(node.nodeName) && align !== '' && align !== 'left')
+    );
   },
   replacement: function (content, node) {
     const element = node as HTMLElement;
@@ -96,7 +100,8 @@ turndownService.addRule('textAlign', {
       inner
         .querySelectorAll('wiki-link, [data-wiki-link="true"]')
         .forEach((link) => link.replaceWith(wikiLinkSource(link, link.textContent ?? '')));
-      return `<p style="text-align: ${align}">${inner.innerHTML}</p>\n\n`;
+      const tag = node.nodeName.toLowerCase();
+      return `<${tag} style="text-align: ${align}">${inner.innerHTML}</${tag}>\n\n`;
     }
     return content + '\n\n';
   },
@@ -332,11 +337,17 @@ const fencedCodeBlock = (turndownService.options as { rules: Record<string, Turn
 
 turndownService.addRule('fencedCodeBlock', {
   filter: fencedCodeBlock.filter,
-  replacement: (content, node, options) =>
-    blockMarkdown(
-      node,
-      (fencedCodeBlock.replacement?.(content, node, options) ?? '').replace(/^\n+|\n+$/g, '')
-    ),
+  replacement: (_content, node, options) => {
+    const code = node.firstChild as Element;
+    const language = /language-(\S+)/.exec(code.getAttribute('class') ?? '')?.[1] ?? '';
+    const text = code.textContent ?? '';
+    const fenceChar = (options.fence ?? '```').charAt(0);
+    // A run indented by up to three spaces closes a fence too, so the fence
+    // has to be longer than every such run in the code.
+    const runs = [...text.matchAll(new RegExp(`^ {0,3}(${fenceChar}{3,})`, 'gm'))];
+    const fence = fenceChar.repeat(Math.max(3, ...runs.map((run) => run[1].length + 1)));
+    return blockMarkdown(node, `${fence}${language}\n${text.replace(/\n$/, '')}\n${fence}`);
+  },
 });
 
 turndownService.addRule('rawMarkdown', {
@@ -450,10 +461,12 @@ turndownService.addRule('image', {
     const rawSrc = element.getAttribute('src') || '';
     const src = (forgeImagesEnabled ? toForgeImageSrc(rawSrc) : null) ?? rawSrc;
     const alt = element.getAttribute('alt') || '';
+    const title = element.getAttribute('title');
     const width = element.getAttribute('width');
     const alignment = element.getAttribute('data-alignment');
 
     let attrs = `src="${escapeHtmlAttribute(src)}" alt="${escapeHtmlAttribute(alt)}"`;
+    if (title) attrs += ` title="${escapeHtmlAttribute(title)}"`;
     if (width) attrs += ` width="${escapeHtmlAttribute(width)}"`;
     if (alignment) attrs += ` data-alignment="${escapeHtmlAttribute(alignment)}"`;
 
@@ -1584,6 +1597,14 @@ const MARKDOWN_BLOCK_MARKER = /^(?:#{1,6} |[-*+] |\d+\. |> |```|~~~|---\s*$)/m;
 /** A GFM delimiter row: a note whose table follows an aligned paragraph is still Markdown. */
 const TABLE_DELIMITER_LINE = new RegExp(`^${TABLE_DELIMITER_SOURCE}$`, 'm');
 
+/** A paragraph or heading as the `textAlign` rule writes it. */
+function isAlignedEditorBlock(block: Element): boolean {
+  return (
+    /^(?:P|H[1-6])$/.test(block.nodeName) &&
+    /^text-align: (?:center|right|justify)$/.test(block.getAttribute('style') ?? '')
+  );
+}
+
 /**
  * Detects if content is a legacy HTML-bodied note (pre-Markdown storage).
  *
@@ -1612,6 +1633,21 @@ export function isHtmlContent(content: string): boolean {
   )
     return false;
   const body = new DOMParser().parseFromString(trimmed, 'text/html').body;
+  // A note of only the editor's own aligned blocks and images is Markdown when
+  // one holds a `[[link]]` or text sits between them: markdown-it passes those
+  // blocks through unchanged, and links them.
+  const blocks = Array.from(body.children);
+  const editorBlocksOnly = blocks.every(
+    (block) => isAlignedEditorBlock(block) || block.nodeName === 'IMG'
+  );
+  const looseText = Array.from(body.childNodes).some(
+    (node) => node.nodeType === Node.TEXT_NODE && !!node.textContent?.trim()
+  );
+  const wikiLink = blocks.some(
+    (block) =>
+      isAlignedEditorBlock(block) && new RegExp(WIKI_LINK_SOURCE).test(block.textContent ?? '')
+  );
+  if (editorBlocksOnly && (wikiLink || looseText)) return false;
   return !Array.from(body.childNodes).some((node) => {
     if (node.nodeType !== Node.TEXT_NODE || !node.textContent?.trim()) return false;
     const text = node.textContent;
