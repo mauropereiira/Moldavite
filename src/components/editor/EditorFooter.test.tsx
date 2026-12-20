@@ -125,6 +125,64 @@ describe('EditorFooter folded Actions menu', () => {
   });
 });
 
+describe('EditorFooter folded Actions menu from the keyboard', () => {
+  const openActions = async (user: ReturnType<typeof userEvent.setup>) => {
+    footerWidth.current = 400;
+    renderFooter();
+    screen.getByRole('button', { name: 'Actions' }).focus();
+    await user.keyboard('{Enter}');
+  };
+
+  it('walks the rows that open menus of their own with the arrows, Home and End', async () => {
+    const user = userEvent.setup();
+    await openActions(user);
+    const color = screen.getByRole('button', { name: 'Change note background color' });
+    const share = screen.getByRole('button', { name: 'Share' });
+    const more = screen.getByRole('button', { name: 'More options' });
+
+    await user.keyboard('{ArrowDown}');
+    expect(color).toHaveFocus();
+    await user.keyboard('{ArrowDown}');
+    expect(share).toHaveFocus();
+    await user.keyboard('{End}');
+    expect(more).toHaveFocus();
+    await user.keyboard('{ArrowDown}');
+    expect(color).toHaveFocus();
+    await user.keyboard('{ArrowUp}');
+    expect(more).toHaveFocus();
+  });
+
+  it("moves into a row's menu, and Escape closes only that menu and returns to its row", async () => {
+    const user = userEvent.setup();
+    await openActions(user);
+    await user.keyboard('{ArrowDown}{End}{Enter}{ArrowDown}');
+    expect(screen.getByRole('menuitem', { name: 'Pin to the top bar' })).toHaveFocus();
+    await user.keyboard('{ArrowDown}');
+    expect(screen.getByRole('menuitem', { name: 'Pin to the top bar' })).not.toHaveFocus();
+    expect(screen.getAllByRole('menuitem')).toContain(document.activeElement);
+
+    await user.keyboard('{Escape}');
+    expect(screen.queryByRole('menuitem')).toBeNull();
+    expect(screen.getByRole('button', { name: 'More options' })).toHaveFocus();
+
+    await user.keyboard('{Escape}');
+    expect(screen.queryByRole('button', { name: 'More options' })).toBeNull();
+    expect(screen.getByRole('button', { name: 'Actions' })).toHaveFocus();
+  });
+
+  it('returns from the colour swatches to their row on Escape', async () => {
+    const user = userEvent.setup();
+    await openActions(user);
+    await user.keyboard('{ArrowDown}{Enter}');
+    screen.getByRole('button', { name: 'Honey' }).focus();
+
+    await user.keyboard('{Escape}');
+
+    expect(screen.queryByRole('button', { name: 'Honey' })).toBeNull();
+    expect(screen.getByRole('button', { name: 'Change note background color' })).toHaveFocus();
+  });
+});
+
 const menuItems = () => screen.getAllByRole('menuitem').map((item) => item.textContent);
 
 describe('EditorFooter menus after an action', () => {
