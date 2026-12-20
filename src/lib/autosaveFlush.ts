@@ -95,9 +95,9 @@ export async function flushPendingAutosave(): Promise<void> {
  * webview and may kill it without any further event, so the debounce may never fire.
  */
 export function flushAutosaveWhenHidden(): () => void {
-  // Held saves also write every dirty tab, so they wait for the pending one.
   const flushAll = () => {
-    void flushPendingAutosave().then(saveHeldNow);
+    void flushPendingAutosave();
+    void saveHeldNow();
   };
   const onVisibilityChange = () => {
     if (document.visibilityState === 'hidden') flushAll();

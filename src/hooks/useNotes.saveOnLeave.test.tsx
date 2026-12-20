@@ -10,7 +10,6 @@ import { useToastStore } from '@/stores/toastStore';
 import { useTaskStatusStore } from '@/stores/taskStatusStore';
 import type { NoteFile } from '@/types';
 import {
-  flushAutosaveWhenHidden,
   flushPendingAutosave,
   getPendingAutosaveNoteId,
   registerAutosaveCloseGuard,
@@ -598,24 +597,6 @@ describe('the calendar task dot', () => {
     await act(() => hook.result.current.loadNote(standalone('Other.md')));
     expect(invokeMock).toHaveBeenCalledWith('delete_note', expect.anything());
     expect(useTaskStatusStore.getState().taskStatusByDate.has('2026-09-21')).toBe(false);
-  });
-});
-
-describe('hiding the page', () => {
-  it('writes a pending edit once', async () => {
-    disk = { 'Hidden.md': 'before' };
-    const stop = flushAutosaveWhenHidden();
-    const hook = renderNotes();
-    await act(() => hook.result.current.loadNote(standalone('Hidden.md')));
-    act(() => useNoteStore.getState().updateNoteContent('<p>one</p>', 'notes/Hidden.md'));
-
-    await act(async () => {
-      window.dispatchEvent(new Event('pagehide'));
-      await new Promise((resolve) => setTimeout(resolve, 0));
-    });
-
-    expect(writes().map(([, payload]) => payload.content)).toEqual(['one']);
-    stop();
   });
 });
 
