@@ -1083,4 +1083,50 @@ describe('the warning on a note whose save failed', () => {
     expect(useNoteStore.getState().currentNote?.content).toContain('before');
     consoleError.mockRestore();
   });
+
+  it.each(['the copy', 'the reread of the note'])(
+    'keeps text typed while %s is in progress',
+    async (step) => {
+      autoSaveTiming.delayMs = 10;
+      const consoleError = vi.spyOn(console, 'error').mockImplementation(() => {});
+      disk = { 'Open.md': 'before' };
+      const hook = renderNotes();
+      await act(() => hook.result.current.loadNote(standalone('Open.md')));
+      writeError = new Error('disk full');
+      act(() => useNoteStore.getState().updateNoteContent('<p>copy me</p>', 'notes/Open.md'));
+      await settle();
+
+      let release!: () => void;
+      const gate = new Promise<void>((resolve) => (release = resolve));
+      invokeMock.mockImplementation(async (command: string) => {
+        if (command === 'preserve_buffer_copy') {
+          if (step === 'the copy') await gate;
+          return 'Open copy.md';
+        }
+        if (command === 'read_note') {
+          if (step !== 'the copy') await gate;
+          return { content: 'before', color: null, contentHash: 'b' };
+        }
+        if (command === 'write_note') throw new Error('disk full');
+        if (command === 'list_notes') return [];
+        return undefined;
+      });
+      let copying!: Promise<void>;
+      act(() => {
+        copying = saveFailedNoteAsCopy('notes/Open.md');
+      });
+      await act(async () => {});
+      act(() =>
+        useNoteStore.getState().updateNoteContent('<p>copy me plus newer text</p>', 'notes/Open.md')
+      );
+      await act(async () => {
+        release();
+        await copying;
+      });
+
+      expect(useNoteStore.getState().currentNote?.content).toBe('<p>copy me plus newer text</p>');
+      expect(hasUnsavedEdits('notes/Open.md')).toBe(true);
+      consoleError.mockRestore();
+    }
+  );
 });

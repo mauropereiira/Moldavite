@@ -26,9 +26,9 @@ import {
   htmlToMarkdown,
   listNotes,
   noteContentToEditorHtml,
+  adoptNoteSnapshot,
   preserveBufferCopy,
   readNoteSnapshot,
-  readNoteWithMeta,
   writeNote,
 } from './fileSystem';
 import { notifyConflictCopy } from './noteConflicts';
@@ -307,6 +307,7 @@ async function saveLeaveSaveAsCopy(noteId: string): Promise<void> {
     discardLeaveSave(noteId);
     return;
   }
+  const tabBefore = openTabContent(noteId);
   const markdown = htmlToMarkdown(note.content);
   try {
     let copy: string;
@@ -323,8 +324,11 @@ async function saveLeaveSaveAsCopy(noteId: string): Promise<void> {
       copy = await createNote(`${note.title} (unsaved copy)`);
       notifyConflictCopy(await writeNote(copy, markdown, false, false));
     }
-    discardLeaveSave(noteId);
-    await reloadFromDisk(note);
+    // Text typed while the copy was written is in neither the copy nor the file.
+    if (openTabContent(noteId) === tabBefore) {
+      discardLeaveSave(noteId);
+      await reloadFromDisk(note);
+    }
     listNotes()
       .then((notes) => useNoteStore.getState().setNotes(notes))
       .catch((error) => console.error('[leaveSave] Failed to refresh notes:', error));
@@ -361,18 +365,29 @@ export async function saveFailedNoteAsCopy(noteId: string): Promise<void> {
   await saveLeaveSaveAsCopy(noteId);
 }
 
-/** Show the file's own text in an open tab whose edits went to a copy instead. */
+function openTabContent(noteId: string): string | undefined {
+  return useNoteStore.getState().openTabs.find((tab) => tab.id === noteId)?.content;
+}
+
+/**
+ * Show the file's own text in an open tab whose edits went to a copy instead,
+ * unless the tab was edited again meanwhile.
+ */
 async function reloadFromDisk(note: Note): Promise<void> {
-  const store = useNoteStore.getState();
-  if (!store.openTabs.some((tab) => tab.id === note.id)) return;
+  const before = openTabContent(note.id);
+  if (before === undefined) return;
   try {
-    const disk = await readNoteWithMeta(noteDiskFilename(note), note.isDaily, note.isWeekly);
+    const filename = noteDiskFilename(note);
+    const disk = await readNoteSnapshot(filename, note.isDaily, note.isWeekly);
+    if (openTabContent(note.id) !== before) return;
+    adoptNoteSnapshot(filename, note.isDaily, note.isWeekly, disk);
     const html = noteContentToEditorHtml(disk.content);
     useNoteStore.getState().applyExternalContent(note.id, html);
     resetAutosaveBaseline(note.id, html);
   } catch (error) {
     console.error('[leaveSave] Could not reload the original after saving a copy:', error);
-    resetAutosaveBaseline(note.id, note.content);
+    if (openTabContent(note.id) !== before) return;
+    resetAutosaveBaseline(note.id, before);
     useNoteStore.getState().removeTabByPath(note.id);
   }
 }
