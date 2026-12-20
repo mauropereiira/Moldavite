@@ -15,6 +15,7 @@ import {
   type AgentWriteInfo,
   type NoteReadResult,
   adoptNoteSnapshot,
+  drainNoteWrites,
   getLastPersistedMarkdown,
   htmlToMarkdown,
   isPersistedNoteHash,
@@ -128,6 +129,11 @@ export async function reconcileExternalNoteChange(relPath: string): Promise<void
   const address = noteAddress(relPath);
   if (!address) return;
 
+  if (!matchingOpenTab(relPath, address, useNoteStore.getState().openTabs)) return;
+  // A save of this note still in flight would otherwise read back as an
+  // external change: the disk already has it, the baseline does not yet.
+  await drainNoteWrites(address.filename, address.isDaily, address.isWeekly).catch(() => {});
+
   const state = useNoteStore.getState();
   const tab = matchingOpenTab(relPath, address, state.openTabs);
   if (!tab) return;
@@ -175,10 +181,25 @@ export async function reconcileExternalNoteChange(relPath: string): Promise<void
         return;
       }
       client = attributedClient(await takeAgentWrite(relPath, incoming.contentHash));
-    } catch {
+      if (
+        isPersistedNoteHash(
+          address.filename,
+          address.isDaily,
+          address.isWeekly,
+          incoming.contentHash
+        ) ||
+        !matchingOpenTab(relPath, address, useNoteStore.getState().openTabs)
+      ) {
+        return;
+      }
+    } catch (error) {
+      if (isNotDownloadedError(error)) {
+        await requestCloudDownload(tab);
+        return;
+      }
       // A disk read or marker failure still presents the generic safe choice.
     }
-    state.markExternallyChanged(tab.id, client);
+    useNoteStore.getState().markExternallyChanged(tab.id, client);
     return;
   }
 
