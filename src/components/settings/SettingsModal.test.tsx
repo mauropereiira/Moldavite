@@ -1,5 +1,5 @@
 import { act, fireEvent, render, screen, within } from '@testing-library/react';
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { useSettingsStore, useThemeStore } from '@/stores';
 import { SEASON_MASCOT } from '@/lib/seasons';
 import { SettingsModal } from './SettingsModal';
@@ -90,6 +90,42 @@ describe('old tab ids', () => {
     render(<SettingsModal />);
     expect(screen.getByRole('heading', { level: 1, name: 'Layout' })).toBeInTheDocument();
     expect(screen.getByTestId('layout-section')).toBeInTheDocument();
+  });
+});
+
+describe('SettingsModal in a wide iPad window', () => {
+  beforeEach(() => {
+    platform.mobile = true;
+    useSettingsStore.setState({
+      isSettingsOpen: true,
+      indexMode: 'pinned',
+      activeSettingsTab: 'general',
+      settingsSection: null,
+    });
+  });
+  afterEach(() => useSettingsStore.setState({ indexMode: 'overlay' }));
+
+  it('shows the section list beside the open section, with no back control', () => {
+    render(<SettingsModal />);
+
+    expect(list()).toBeInTheDocument();
+    expect(screen.getByTestId('general-section')).toBeInTheDocument();
+    expect(backButton()).not.toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'General' })).toHaveAttribute('aria-current', 'page');
+
+    fireEvent.click(screen.getByRole('button', { name: 'Layout' }));
+
+    expect(list()).toBeInTheDocument();
+    expect(screen.getByTestId('layout-section')).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Layout' })).toHaveAttribute('aria-current', 'page');
+    // The rail's Settings button closes at once while no phone section is open.
+    expect(useSettingsStore.getState().settingsSection).toBeNull();
+  });
+
+  it('falls back to the first section when the remembered tab is desktop-only', () => {
+    useSettingsStore.setState({ activeSettingsTab: 'plugins' });
+    render(<SettingsModal />);
+    expect(screen.getByTestId('general-section')).toBeInTheDocument();
   });
 });
 

@@ -30,6 +30,7 @@ import {
 } from '@/stores';
 import { DialogSurface } from '@/components/ui/DialogSurface';
 import { isMobilePlatform } from '@/lib/platform';
+import { useEdgeSwipeBack } from '@/hooks/useEdgeSwipeBack';
 import {
   Bot,
   Calendar,
@@ -377,15 +378,27 @@ function MobileSettingsPage() {
   const [query, setQuery] = useState('');
   const bodyRef = useRef<HTMLDivElement>(null);
   const tabs = visibleTabs(true);
+  // An iPad window wide enough for the pinned Index shows the list and one
+  // section side by side. `Layout` pins the Index on exactly those windows.
+  const wide = useSettingsStore((state) => state.indexMode === 'pinned');
+  const activeTab = useSettingsStore((state) => state.activeSettingsTab);
+  const setActiveTab = useSettingsStore((state) => state.setActiveSettingsTab);
+  const shownId = wide ? activeTab : sectionId;
   const section =
-    sectionId === null
+    shownId === null
       ? null
-      : (tabs.find((tab) => tab.id === resolveSettingsTarget(sectionId).tab) ?? null);
+      : (tabs.find((tab) => tab.id === resolveSettingsTarget(shownId).tab) ??
+        (wide ? tabs[0] : null));
   useScrollToAnchor(bodyRef, section?.id ?? null);
+
+  useEdgeSwipeBack(true, () => (section && !wide ? setSection(null) : close()));
 
   const open = (target: SettingsTarget) => {
     setQuery('');
-    setSection(target);
+    if (wide) {
+      setActiveTab(target);
+      bodyRef.current?.scrollTo?.({ top: 0 });
+    } else setSection(target);
   };
 
   return (
@@ -414,12 +427,12 @@ function MobileSettingsPage() {
           className="flex items-center flex-shrink-0 gap-1"
           style={{
             minHeight: TOUCH_TARGET,
-            paddingLeft: `calc(${section ? '4px' : 'var(--mobile-page-inset)'} + var(--page-safe-left))`,
+            paddingLeft: `calc(${section && !wide ? '4px' : 'var(--mobile-page-inset)'} + var(--page-safe-left))`,
             paddingRight: 'calc(4px + var(--page-safe-right))',
             borderBottom: '1px solid var(--border-default)',
           }}
         >
-          {section && (
+          {section && !wide && (
             <button
               type="button"
               onClick={() => setSection(null)}
@@ -440,80 +453,84 @@ function MobileSettingsPage() {
             className="flex-1 min-w-0 truncate text-lg font-semibold"
             style={{ color: 'var(--text-primary)' }}
           >
-            {section ? section.label : 'Settings'}
+            {section && !wide ? section.label : 'Settings'}
           </h2>
           <CloseButton onClick={close} label="Close settings" />
         </header>
 
-        {section ? (
-          <div
-            ref={bodyRef}
-            id={`settings-panel-${section.id}`}
-            role="region"
-            aria-labelledby="settings-modal-title"
-            className="settings-body flex-1 min-h-0 min-w-0 overflow-y-auto"
-            style={{
-              padding:
-                '16px calc(16px + var(--page-safe-right)) 20px calc(16px + var(--page-safe-left))',
-            }}
-          >
-            <div key={section.id} className="tab-content-enter">
-              <TabContent tab={section.id} />
-            </div>
-          </div>
-        ) : (
-          <nav aria-label="Settings sections" className="flex-1 min-h-0 overflow-y-auto">
-            <div className="settings-phone-search">
-              <SearchBox
-                query={query}
-                onChange={setQuery}
-                onSubmit={() => {
-                  const [first] = searchSettings(query, true);
-                  if (first) open(`${first.tab.id}#${first.item.id}`);
-                }}
-              />
-            </div>
-            {query.trim() ? (
-              <SearchResults query={query} mobile onPick={open} />
-            ) : (
-              NAV_GROUPS.map((group) => (
-                <div key={group} role="group" aria-label={group}>
-                  <p aria-hidden="true" className="settings-nav-label settings-phone-label">
-                    {group}
-                  </p>
-                  {tabs
-                    .filter((tab) => tab.nav === group)
-                    .map((tab) => (
-                      <button
-                        key={tab.id}
-                        type="button"
-                        onClick={() => open(tab.id)}
-                        aria-label={navLabel(tab, hasPendingUpdate)}
-                        className="flex w-full items-center gap-3 text-left text-[15px] font-medium focus-ring"
-                        style={{
-                          minHeight: '48px',
-                          padding:
-                            '0 calc(16px + var(--page-safe-right)) 0 calc(16px + var(--page-safe-left))',
-                          borderBottom: '1px solid var(--border-muted)',
-                          color: 'var(--text-primary)',
-                        }}
-                      >
-                        {TAB_ICONS[tab.id]}
-                        <span className="flex-1 min-w-0 truncate">{tab.label}</span>
-                        {tab.id === 'about' && hasPendingUpdate && <UpdateDot />}
-                        <ChevronRight aria-hidden="true" className="w-4 h-4 flex-shrink-0" />
-                      </button>
-                    ))}
-                </div>
-              ))
-            )}
-            {season && !query.trim() && (
-              <div className="flex justify-center py-6" style={{ color: 'var(--text-muted)' }}>
-                {seasonMascot(season)}
+        <div className="settings-panes flex min-h-0 flex-1" data-wide={wide || undefined}>
+          {(wide || !section) && (
+            <nav aria-label="Settings sections" className="flex-1 min-h-0 overflow-y-auto">
+              <div className="settings-phone-search">
+                <SearchBox
+                  query={query}
+                  onChange={setQuery}
+                  onSubmit={() => {
+                    const [first] = searchSettings(query, true);
+                    if (first) open(`${first.tab.id}#${first.item.id}`);
+                  }}
+                />
               </div>
-            )}
-          </nav>
-        )}
+              {query.trim() ? (
+                <SearchResults query={query} mobile onPick={open} />
+              ) : (
+                NAV_GROUPS.map((group) => (
+                  <div key={group} role="group" aria-label={group}>
+                    <p aria-hidden="true" className="settings-nav-label settings-phone-label">
+                      {group}
+                    </p>
+                    {tabs
+                      .filter((tab) => tab.nav === group)
+                      .map((tab) => (
+                        <button
+                          key={tab.id}
+                          type="button"
+                          onClick={() => open(tab.id)}
+                          aria-current={wide && tab.id === section?.id ? 'page' : undefined}
+                          aria-label={navLabel(tab, hasPendingUpdate)}
+                          className="flex w-full items-center gap-3 text-left text-[15px] font-medium focus-ring"
+                          style={{
+                            minHeight: '48px',
+                            padding:
+                              '0 calc(16px + var(--page-safe-right)) 0 calc(16px + var(--page-safe-left))',
+                            borderBottom: '1px solid var(--border-muted)',
+                            color: 'var(--text-primary)',
+                          }}
+                        >
+                          {TAB_ICONS[tab.id]}
+                          <span className="flex-1 min-w-0 truncate">{tab.label}</span>
+                          {tab.id === 'about' && hasPendingUpdate && <UpdateDot />}
+                          <ChevronRight aria-hidden="true" className="w-4 h-4 flex-shrink-0" />
+                        </button>
+                      ))}
+                  </div>
+                ))
+              )}
+              {season && !query.trim() && (
+                <div className="flex justify-center py-6" style={{ color: 'var(--text-muted)' }}>
+                  {seasonMascot(season)}
+                </div>
+              )}
+            </nav>
+          )}
+          {section && (
+            <div
+              ref={bodyRef}
+              id={`settings-panel-${section.id}`}
+              role="region"
+              aria-labelledby="settings-modal-title"
+              className="settings-body flex-1 min-h-0 min-w-0 overflow-y-auto"
+              style={{
+                padding:
+                  '16px calc(16px + var(--page-safe-right)) 20px calc(16px + var(--page-safe-left))',
+              }}
+            >
+              <div key={section.id} className="tab-content-enter">
+                <TabContent tab={section.id} />
+              </div>
+            </div>
+          )}
+        </div>
       </DialogSurface>
     </div>
   );
