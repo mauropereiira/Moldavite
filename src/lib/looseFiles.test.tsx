@@ -9,7 +9,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { useNoteStore, isCurrentNoteViewOnly } from '@/stores/noteStore';
 import { useQuickSwitcherStore } from '@/stores/quickSwitcherStore';
 import { useToastStore } from '@/stores/toastStore';
-import { flushPendingAutosave } from './autosaveFlush';
+import { flushPendingAutosave, settleOwedWritesFor } from './autosaveFlush';
 import { namespacedKey } from './forgeStorage';
 import type { LooseNoteInfo, Note, NoteFile } from '@/types';
 
@@ -562,6 +562,42 @@ describe('pins and closing', () => {
       const loose = useNoteStore.getState().openTabs.find((tab) => tab.id === NOTE_ID);
       expect(loose?.content).toBe('<p>mine</p>');
       expect(calls('close_loose_file')).toHaveLength(0);
+    }
+  );
+
+  it.each([false, true])(
+    'closes a moved file once its text is saved as a copy (typed during the copy: %s)',
+    async (typedDuringCopy) => {
+      renderEditing();
+      await openAndEdit('<p>mine</p>');
+      writeError = 'Moved';
+      await act(() => flushPendingAutosave());
+      const backend = invokeMock.getMockImplementation()!;
+      invokeMock.mockImplementation(async (command: string, payload?: Record<string, unknown>) => {
+        if (command === 'save_loose_copy_dialog') {
+          if (typedDuringCopy) {
+            useNoteStore.getState().updateNoteContent('<p>mine and more</p>', NOTE_ID);
+          }
+          return 'recovered.md';
+        }
+        return backend(command, payload);
+      });
+      render(<LooseFileBanner />);
+
+      await act(async () => {
+        fireEvent.click(screen.getByRole('button', { name: 'Save a copy and close…' }));
+      });
+      await act(() => new Promise((resolve) => setTimeout(resolve, 0)));
+
+      expect(calls('save_loose_copy_dialog')[0][1]).toMatchObject({ body: 'mine' });
+      if (typedDuringCopy) {
+        expect(activeNote().content).toBe('<p>mine and more</p>');
+        expect(calls('close_loose_file')).toHaveLength(0);
+      } else {
+        expect(useNoteStore.getState().openTabs).toHaveLength(0);
+        expect(calls('close_loose_file')).toHaveLength(1);
+        await expect(settleOwedWritesFor('Forge change')).resolves.toBeUndefined();
+      }
     }
   );
 

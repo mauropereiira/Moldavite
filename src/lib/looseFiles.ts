@@ -307,6 +307,22 @@ export async function saveLooseCopy(note: Note): Promise<string | null> {
   });
 }
 
+/**
+ * For a file that was moved or deleted: once its text is in a copy, close the
+ * tab. A tab edited while the copy was written keeps that newer text open.
+ */
+export async function saveLooseCopyAndClose(note: Note): Promise<string | null> {
+  const copied = useNoteStore.getState().openTabs.find((tab) => tab.id === note.id) ?? note;
+  const name = await saveLooseCopy(copied);
+  if (!name) return null;
+  const store = useNoteStore.getState();
+  if (store.openTabs.find((tab) => tab.id === note.id)?.content !== copied.content) return name;
+  resetAutosaveBaseline(note.id, copied.content);
+  store.markNoteSaved(note.id, copied.content);
+  await store.closeTab(note.id);
+  return name;
+}
+
 export async function revealLooseFile(note: Note): Promise<void> {
   await invoke('reveal_loose_file', { id: looseIdOf(note) });
 }
