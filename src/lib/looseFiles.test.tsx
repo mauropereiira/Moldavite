@@ -572,7 +572,8 @@ describe('pins and closing', () => {
       await openAndEdit('<p>mine</p>');
       writeError = 'Moved';
       await act(() => flushPendingAutosave());
-      const backend = invokeMock.getMockImplementation()!;
+      const backend = invokeMock.getMockImplementation();
+      if (!backend) throw new Error('No IPC mock');
       invokeMock.mockImplementation(async (command: string, payload?: Record<string, unknown>) => {
         if (command === 'save_loose_copy_dialog') {
           if (typedDuringCopy) {

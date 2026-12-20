@@ -583,9 +583,10 @@ describe('the calendar task dot', () => {
     await act(() => hook.result.current.loadNote(day));
     expect(useTaskStatusStore.getState().hasIncompleteTasks('2026-09-21')).toBe(true);
 
-    const checked = useNoteStore
-      .getState()
-      .currentNote!.content.replace('data-checked="false"', 'data-checked="true"');
+    const checked = (useNoteStore.getState().currentNote?.content ?? '').replace(
+      'data-checked="false"',
+      'data-checked="true"'
+    );
     act(() => useNoteStore.getState().updateNoteContent(checked, day.path));
     await act(() => hook.result.current.loadNote(standalone('Other.md')));
     expect(lastWrite()).toMatchObject({ content: '- [x] buy' });
@@ -657,12 +658,13 @@ describe('undoing back to the saved text', () => {
 
   it('saves an undo made while the leave write is in flight', async () => {
     disk = { 'A.md': 'start', 'B.md': 'b' };
-    const backend = invokeMock.getMockImplementation()!;
-    let finishWrite: (() => void) | null = null;
+    const backend = invokeMock.getMockImplementation();
+    if (!backend) throw new Error('No IPC mock');
+    const write = { finish: () => {} };
     invokeMock.mockImplementation(
       async (command: string, payload?: { filename?: string; content?: string }) => {
         if (command === 'write_note') {
-          if (payload?.content === 'Xa1') await new Promise<void>((r) => (finishWrite = r));
+          if (payload?.content === 'Xa1') await new Promise<void>((r) => (write.finish = r));
           disk[payload?.filename ?? ''] = payload?.content ?? '';
         }
         return backend(command, payload);
@@ -680,7 +682,7 @@ describe('undoing back to the saved text', () => {
     });
     act(() => useNoteStore.getState().updateNoteContent('<p>a1</p>', 'notes/A.md'));
     await act(async () => {
-      finishWrite!();
+      write.finish();
       await leaving;
     });
     await settle();
@@ -888,7 +890,8 @@ describe('closing a tab whose autosave fails', () => {
       await act(() => hook.result.current.loadNote(standalone('Other.md')));
       await act(() => hook.result.current.loadNote(standalone('Draft.md'), true));
       act(() => useNoteStore.getState().updateNoteContent('<p>important</p>', 'notes/Draft.md'));
-      const backend = invokeMock.getMockImplementation()!;
+      const backend = invokeMock.getMockImplementation();
+      if (!backend) throw new Error('No IPC mock');
       let failDraft!: () => void;
       invokeMock.mockImplementation(async (command: string, payload?: { filename?: string }) => {
         if (command === 'write_note' && payload?.filename === 'Draft.md') {

@@ -102,7 +102,8 @@ describe('renaming a tag while its note is open', () => {
 
     await renameOldToNew();
     expect(disk['Project.md']).toBe('project #new');
-    const tab = useNoteStore.getState().currentNote!;
+    const tab = useNoteStore.getState().currentNote;
+    if (!tab) throw new Error('No note is open');
     expect(tab.content).toContain('#new');
 
     act(() => useNoteStore.getState().updateNoteContent(`${tab.content}<p>more</p>`, tab.id));

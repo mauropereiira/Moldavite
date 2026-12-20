@@ -116,7 +116,7 @@ describe('images when another paragraph is edited', () => {
     open(saved);
 
     expect(saved).toContain('[![Logo](images/a.png)](https://example.org)');
-    expect(nodes('paragraph').at(-1)?.textContent).toBe('Last paragraph!');
+    expect(nodes('paragraph').slice(-1)[0]?.textContent).toBe('Last paragraph!');
   });
 
   it('keeps a linked image and a wiki link beside it as written', () => {
