@@ -24,18 +24,26 @@
         "decorations": true,
         "transparent": false,
         "dragDropEnabled": false,
+        "zoomHotkeysEnabled": true,
         "disableInputAccessoryView": true
       }
     ],
     "security": {
+      "capabilities": [
+        "default",
+        "mobile",
+        {
+          "identifier": "desktop-zoom",
+          "platforms": ["macOS", "linux"],
+          "windows": ["main"],
+          "permissions": ["core:webview:allow-set-webview-zoom"]
+        }
+      ],
       "csp": "default-src 'self'; script-src 'self' blob:; worker-src 'self' blob:; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob: asset: http://asset.localhost; font-src 'self' data:; connect-src 'self' https://github.com https://objects.githubusercontent.com https://raw.githubusercontent.com; frame-src 'none'; object-src 'none'; base-uri 'self'; form-action 'none'",
       "assetProtocol": {
         "enable": true,
         "scope": {
-          "allow": [
-            "$DOCUMENT/Moldavite/*/images/**",
-            "$DOCUMENT/Moldavite/images/**"
-          ],
+          "allow": ["$DOCUMENT/Moldavite/*/images/**", "$DOCUMENT/Moldavite/images/**"],
           "deny": [
             "$DOCUMENT/Moldavite/**/.plugins/**",
             "$DOCUMENT/Moldavite/**/.trash/**",
@@ -54,9 +62,7 @@
     },
     "deep-link": {
       "desktop": {
-        "schemes": [
-          "moldavite"
-        ]
+        "schemes": ["moldavite"]
       }
     },
     "updater": {
@@ -68,24 +74,12 @@
   },
   "bundle": {
     "active": true,
-    "targets": [
-      "dmg",
-      "app",
-      "msi",
-      "nsis"
-    ],
+    "targets": ["dmg", "app", "msi", "nsis"],
     "createUpdaterArtifacts": true,
     "fileAssociations": [
       {
-        "ext": [
-          "md",
-          "markdown",
-          "mdown",
-          "mkd"
-        ],
-        "contentTypes": [
-          "net.daringfireball.markdown"
-        ],
+        "ext": ["md", "markdown", "mdown", "mkd"],
+        "contentTypes": ["net.daringfireball.markdown"],
         "name": "Markdown document",
         "description": "Markdown document",
         "mimeType": "text/markdown",
@@ -93,9 +87,7 @@
         "rank": "Alternate"
       }
     ],
-    "resources": [
-      "example-plugin/moldavite-wordpress/**/*"
-    ],
+    "resources": ["example-plugin/moldavite-wordpress/**/*"],
     "icon": [
       "icons/32x32.png",
       "icons/128x128.png",
@@ -132,16 +124,11 @@
     "linux": {
       "deb": {
         "desktopTemplate": "linux/moldavite.desktop",
-        "depends": [
-          "libc6 (>= 2.38)"
-        ]
+        "depends": ["libc6 (>= 2.38)"]
       },
       "rpm": {
         "desktopTemplate": "linux/moldavite.desktop",
-        "depends": [
-          "webkit2gtk4.1",
-          "gtk3"
-        ]
+        "depends": ["webkit2gtk4.1", "gtk3"]
       }
     }
   }

@@ -708,6 +708,21 @@ mod tests {
     }
 
     #[test]
+    fn main_window_allows_desktop_zoom() {
+        let config: serde_json::Value =
+            serde_json::from_str(include_str!("../tauri.conf.json")).unwrap();
+        let app = &config["app"];
+        assert_eq!(app["windows"][0]["zoomHotkeysEnabled"], true);
+        let caps = app["security"]["capabilities"].as_array().unwrap();
+        assert!(caps
+            .iter()
+            .any(|cap| cap["windows"] == serde_json::json!(["main"])
+                && cap["platforms"] == serde_json::json!(["macOS", "linux"])
+                && cap["permissions"]
+                    == serde_json::json!(["core:webview:allow-set-webview-zoom"])));
+    }
+
+    #[test]
     fn navigation_stays_on_the_app_origin() {
         use super::is_app_navigation_url;
         let url = |value: &str| tauri::Url::parse(value).unwrap();
