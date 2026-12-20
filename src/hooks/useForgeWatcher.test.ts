@@ -495,7 +495,7 @@ describe('iCloud live sync', () => {
     const { unmount } = renderHook(() => useForgeWatcher());
     await waitFor(() => expect(eventHandlers.has('forge:changed')).toBe(true));
     invokeMock.mockImplementation(async (command: string) =>
-      command === 'get_all_note_colors' ? { 'notes/plan.md': 'blue' } : []
+      command === 'get_all_note_colors' ? { 'notes/plan.md': 'honey' } : []
     );
 
     eventHandlers.get('forge:changed')?.({
@@ -508,7 +508,7 @@ describe('iCloud live sync', () => {
       )
     );
     await waitFor(() =>
-      expect(useNoteColorsStore.getState().colors).toEqual({ 'notes/plan.md': 'blue' })
+      expect(useNoteColorsStore.getState().colors).toEqual({ 'notes/plan.md': 'honey' })
     );
     unmount();
   });
