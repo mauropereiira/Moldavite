@@ -444,7 +444,7 @@ export function SettingsData() {
                   )}
                   {preview.legacy && <p>Older ZIP. It may contain only part of a Forge.</p>}
                   {confirming ? (
-                    <p role="alert" style={{ color: 'var(--danger)' }}>
+                    <p role="alert" style={{ color: 'var(--error)' }}>
                       This removes all {preview.currentNotes} existing note files and{' '}
                       {preview.currentImages} images, then installs the archive. Matching templates
                       will be overwritten. You can’t undo this.
