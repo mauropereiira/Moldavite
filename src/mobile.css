@@ -1737,9 +1737,10 @@ html[data-platform='mobile'] .app-onboarding-footer > div:last-child button:last
     border-right: 1px solid var(--border-default);
   }
 
+  /* index.css clears every Settings button's fill and shadow with !important. */
   html[data-platform='mobile'] .settings-panes[data-wide] > nav button[aria-current='page'] {
-    background: var(--hover-overlay);
-    box-shadow: inset 3px 0 0 var(--text-primary);
+    background-color: var(--hover-overlay) !important;
+    box-shadow: inset 3px 0 0 var(--text-primary) !important;
   }
 
   html[data-platform='mobile'] .settings-panes[data-wide] > .settings-body > div {

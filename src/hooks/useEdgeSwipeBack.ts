@@ -30,7 +30,7 @@ export function useEdgeSwipeBack(enabled: boolean, onBack: () => void): void {
     pages.push(page);
     let start: { x: number; y: number; at: number } | null = null;
 
-    const begin = (event: TouchEvent) => {
+    const begin = (event: globalThis.TouchEvent) => {
       start = null;
       if (event.touches.length !== 1) return;
       const touch = event.touches[0];
@@ -45,7 +45,7 @@ export function useEdgeSwipeBack(enabled: boolean, onBack: () => void): void {
     const cancel = () => {
       start = null;
     };
-    const end = (event: TouchEvent) => {
+    const end = (event: globalThis.TouchEvent) => {
       const from = start;
       start = null;
       const touch = event.changedTouches[0];
