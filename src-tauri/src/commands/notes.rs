@@ -1347,28 +1347,33 @@ fn old_name_owners_in_roots(roots: &[PathBuf], old_stem: &str) -> (bool, usize) 
 
 #[tauri::command]
 pub(crate) fn clear_all_notes(index: State<'_, Arc<BacklinksIndex>>) -> Result<(), String> {
-    let roots = [get_daily_dir()?, get_weekly_dir()?, get_standalone_dir()?];
-    visit_note_files(&roots, |path| {
+    let forge = get_notes_dir()?;
+    visit_note_files(&forge, |path| {
         fs::remove_file(path).map_err(|e| e.to_string())
     })?;
 
     index.remove_all();
     crate::semantic::all_notes_removed();
-    crate::search_index::all_notes_removed_in(get_notes_dir()?);
+    crate::search_index::all_notes_removed_in(forge);
 
     Ok(())
 }
 
 fn visit_note_files(
-    roots: &[PathBuf],
+    forge: &Path,
     mut operation: impl FnMut(&Path) -> Result<(), String>,
 ) -> Result<u32, String> {
+    let roots = ["daily", "weekly", "notes"].map(|name| forge.join(name));
+    for root in &roots {
+        validate_path_within_base(root, forge)?;
+    }
     let mut count = 0;
     for root in roots {
-        if !root.exists() {
+        if !root.try_exists().map_err(|e| e.to_string())? {
             continue;
         }
         for entry in walkdir::WalkDir::new(root)
+            .follow_root_links(false)
             .follow_links(false)
             .into_iter()
             .filter_entry(|entry| {
@@ -1526,20 +1531,27 @@ fn move_note_in(
     Ok((filename, final_filename, new_relative_path, dest_path))
 }
 
+#[cfg(unix)]
+fn repair_permissions(forge: &Path) -> Result<u32, String> {
+    use std::os::unix::fs::PermissionsExt;
+    let mut fixed = 0;
+    visit_note_files(forge, |path| {
+        let metadata = fs::symlink_metadata(path).map_err(|e| e.to_string())?;
+        if metadata.is_file() && metadata.permissions().mode() & 0o7777 != 0o600 {
+            fs::set_permissions(path, fs::Permissions::from_mode(0o600))
+                .map_err(|e| e.to_string())?;
+            fixed += 1;
+        }
+        Ok(())
+    })?;
+    Ok(fixed)
+}
+
 #[tauri::command]
 pub(crate) fn fix_note_permissions() -> Result<u32, String> {
     #[cfg(unix)]
     {
-        use std::os::unix::fs::PermissionsExt;
-        let mut fixed_count = 0u32;
-
-        let roots = [get_daily_dir()?, get_weekly_dir()?, get_standalone_dir()?];
-        fixed_count += visit_note_files(&roots, |path| {
-            let permissions = fs::Permissions::from_mode(0o600);
-            fs::set_permissions(path, permissions).map_err(|e| e.to_string())
-        })?;
-
-        Ok(fixed_count)
+        repair_permissions(&get_notes_dir()?)
     }
 
     #[cfg(not(unix))]
@@ -1550,6 +1562,39 @@ pub(crate) fn fix_note_permissions() -> Result<u32, String> {
 mod tests {
     use super::*;
     use std::path::PathBuf;
+
+    #[cfg(unix)]
+    #[test]
+    fn safety_bulk_checks_every_root_before_visiting_any_file() {
+        let tmp = TempDir::new("bulk-link");
+        let daily = tmp.path().join("daily");
+        let outside = TempDir::new("outside");
+        fs::create_dir(&daily).unwrap();
+        fs::write(daily.join("today.md"), "inside").unwrap();
+        fs::write(outside.path().join("other.md"), "outside").unwrap();
+        let notes = tmp.path().join("notes");
+        std::os::unix::fs::symlink(outside.path(), &notes).unwrap();
+        let mut visited = Vec::new();
+        let result = visit_note_files(tmp.path(), |path| {
+            visited.push(path.to_owned());
+            Ok(())
+        });
+        assert!(visited.is_empty(), "{visited:?}");
+        assert!(result.is_err());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn safety_permission_repair_counts_only_changes() {
+        use std::os::unix::fs::PermissionsExt;
+        let tmp = TempDir::new("permissions-skip");
+        fs::create_dir(tmp.path().join("notes")).unwrap();
+        let note = tmp.path().join("notes/note.md");
+        fs::write(&note, "note").unwrap();
+        fs::set_permissions(&note, fs::Permissions::from_mode(0o644)).unwrap();
+        assert_eq!(repair_permissions(tmp.path()), Ok(1));
+        assert_eq!(repair_permissions(tmp.path()), Ok(0));
+    }
 
     struct TempDir(PathBuf);
     impl TempDir {
@@ -2730,7 +2775,7 @@ mod tests {
         fs::write(notes.join("Projects/Deep/keep.txt"), "keep").unwrap();
         fs::write(notes.join(".hidden/keep.md"), "hidden").unwrap();
 
-        let removed = visit_note_files(&[daily, weekly, notes.clone()], |path| {
+        let removed = visit_note_files(tmp.path(), |path| {
             fs::remove_file(path).map_err(|e| e.to_string())
         })
         .unwrap();
@@ -2762,18 +2807,7 @@ mod tests {
             fs::set_permissions(path, fs::Permissions::from_mode(0o644)).unwrap();
         }
 
-        let fixed = visit_note_files(
-            &[
-                tmp.path().join("daily"),
-                tmp.path().join("weekly"),
-                tmp.path().join("notes"),
-            ],
-            |path| {
-                fs::set_permissions(path, fs::Permissions::from_mode(0o600))
-                    .map_err(|e| e.to_string())
-            },
-        )
-        .unwrap();
+        let fixed = repair_permissions(tmp.path()).unwrap();
         assert_eq!(fixed, files.len() as u32);
         for path in files {
             assert_eq!(
