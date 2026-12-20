@@ -40,6 +40,32 @@ function appendPlainToLastBlock(text: string): void {
   editor.view.dispatch(editor.state.tr.insert(end, editor.schema.text(text)));
 }
 
+/** Typing at `pos`: the editor's text-input handlers first, then ProseMirror's own insert. */
+function typeAt(pos: number, text: string): void {
+  const { view } = editor;
+  const insert = () => view.state.tr.insertText(text, pos);
+  const handled = view.someProp('handleTextInput', (handle) =>
+    handle(view, pos, pos, text, insert)
+  );
+  if (!handled) view.dispatch(insert());
+}
+
+function endOfLastBlock(): number {
+  let end = -1;
+  editor.state.doc.descendants((node, pos) => {
+    if (node.isTextblock) end = pos + node.nodeSize - 1;
+  });
+  return end;
+}
+
+function afterFirstInlineImage(): number {
+  let after = -1;
+  editor.state.doc.descendants((node, pos) => {
+    if (after < 0 && node.type.name === 'inlineImage') after = pos + node.nodeSize;
+  });
+  return after;
+}
+
 function nodes(type: string): ProseMirrorNode[] {
   const found: ProseMirrorNode[] = [];
   editor.state.doc.descendants((node) => {
@@ -242,5 +268,25 @@ describe('a standalone image', () => {
     open(save());
     expect(nodes('image').map((image) => image.attrs.alt)).toEqual(['a', 'b']);
     expect(inlineImages()).toHaveLength(0);
+  });
+});
+
+describe('typing next to a link', () => {
+  it('types plain text right after a linked badge at the end of a paragraph', () => {
+    open('[![CI](ci.svg)](https://ci.example/run)');
+    typeAt(endOfLastBlock(), ' passing');
+    expect(save()).toBe('[![CI](ci.svg)](https://ci.example/run) passing');
+  });
+
+  it('types plain text right after a linked badge followed by text', () => {
+    open('[![A](a.svg)](https://a.example) tail');
+    typeAt(afterFirstInlineImage(), 'X');
+    expect(save()).toBe('[![A](a.svg)](https://a.example)X tail');
+  });
+
+  it('still carries a text link on as it is typed after', () => {
+    open('[text](https://t.example)');
+    typeAt(endOfLastBlock(), '!');
+    expect(save()).toBe('[text!](https://t.example)');
   });
 });
