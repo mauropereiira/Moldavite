@@ -569,7 +569,7 @@ fn convert_attachments(
                 } else if let Some(source) =
                     context
                         .attachment_index
-                        .resolve(reference, &note.source.relative, false)
+                        .resolve(reference, &note.source.relative, true)
                 {
                     let name = context.copy_attachment(&source)?;
                     let relative = relative_image_link(&note.destination, &name);
@@ -1573,5 +1573,17 @@ mod tests {
         assert!(validate_source_against_forge_roots(&forge, &root).is_err());
         assert!(validate_source_against_forge_roots(&forge.join("nested"), &root).is_err());
         assert!(validate_source_against_forge_roots(&root, &root).is_err());
+    }
+
+    #[test]
+    fn markdown_image_prefers_note_directory() {
+        let tmp = TempDir::new("relative");
+        let source = tmp.path().join("source");
+        let forge = tmp.path().join("forge");
+        write_fixture(&source.join("pic.png"), b"root");
+        write_fixture(&source.join("A/pic.png"), b"local");
+        write_fixture(&source.join("A/page.md"), b"![pic](./pic.png)");
+        import_fixture(&source, &forge).unwrap();
+        assert_eq!(fs::read(forge.join("images/pic.png")).unwrap(), b"local");
     }
 }
