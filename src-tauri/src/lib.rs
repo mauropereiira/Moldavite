@@ -337,10 +337,7 @@ pub fn run() {
         if plugin_safety::has_safe_mode_flag(&argv) {
             plugin_safety::restart_in_safe_mode(app);
         }
-        deep_link::route_paths(
-            app,
-            loose_files::file_args(&argv, std::path::Path::new(&cwd)),
-        );
+        deep_link::route_second_launch(app, &argv, std::path::Path::new(&cwd));
     }));
 
     let builder = builder
