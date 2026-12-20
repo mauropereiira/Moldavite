@@ -6,7 +6,7 @@
 
 import { Node, mergeAttributes } from '@tiptap/core';
 import { NodeViewWrapper, ReactNodeViewRenderer, type NodeViewProps } from '@tiptap/react';
-import { useEffect, useState } from 'react';
+import { useState } from 'react';
 import { useForgeImageSrc } from '@/lib/forgeImages';
 import { isInlineImage } from '@/lib/inlineImages';
 import { isLooseId } from '@/lib/looseId';
@@ -16,8 +16,8 @@ function InlineImageView({ node, selected }: NodeViewProps) {
   const { src, alt, title, width } = node.attrs;
   const inForge = useNoteStore((state) => !isLooseId(state.activeTabId));
   const displaySrc = useForgeImageSrc(src ?? '', inForge);
-  const [failed, setFailed] = useState(false);
-  useEffect(() => setFailed(false), [displaySrc]);
+  const [failedSrc, setFailedSrc] = useState<string | null>(null);
+  const failed = failedSrc === displaySrc;
   const outline = selected ? '2px solid var(--text-primary)' : undefined;
 
   return (
@@ -36,7 +36,7 @@ function InlineImageView({ node, selected }: NodeViewProps) {
           title={title ?? undefined}
           width={width ?? undefined}
           draggable={false}
-          onError={() => setFailed(true)}
+          onError={() => setFailedSrc(displaySrc)}
           style={{
             maxWidth: '100%',
             height: 'auto',
