@@ -4,19 +4,12 @@
  */
 
 import { useState, useEffect } from 'react';
-import { FolderOpen, RefreshCw, ExternalLink } from 'lucide-react';
-import { open } from '@tauri-apps/plugin-dialog';
+import { RefreshCw, ExternalLink } from 'lucide-react';
+import { ForgeFolderPicker } from '../ForgeFolderPicker';
 import { DotLoader } from '@/components/ui/DotLoader';
 import { useSettingsStore, useNoteStore } from '@/stores';
 import type { AutoLockTimeout } from '@/stores';
-import {
-  getNotesDirectory,
-  getForgesRoot,
-  setForgesRoot,
-  rescanForge,
-  openForgeInFinder,
-  listNotes,
-} from '@/lib';
+import { getNotesDirectory, getForgesRoot, rescanForge, openForgeInFinder, listNotes } from '@/lib';
 import { CURRENT_PLATFORM } from '@/lib/shortcuts';
 import { isMobilePlatform } from '@/lib/platform';
 import { Group, Row, SegmentedControl, label } from '../common';
@@ -38,7 +31,6 @@ export function GeneralSection() {
   const mobile = isMobilePlatform();
   const [notesDirectory, setNotesDirectoryState] = useState('');
   const [forgesRoot, setForgesRootState] = useState('');
-  const [isChangingDir, setIsChangingDir] = useState(false);
   const [isRescanning, setIsRescanning] = useState(false);
   const [statusMessage, setStatusMessage] = useState<{
     type: 'success' | 'error';
@@ -83,40 +75,6 @@ export function GeneralSection() {
     }
   };
 
-  /**
-   * Repoint Moldavite at a different Forges root. It does not move files, and
-   * the row's (i) says so.
-   *
-   * This used to call `set_notes_directory`, which promised to move the Forge
-   * and instead destroyed part of it: it copied only the immediate files of
-   * `daily/`, `notes/` and `templates/` (skipping `weekly/`, `images/`,
-   * `.trash/`, `.plugins/` and every nested folder), then deleted the
-   * originals, and wrote a config field that `get_notes_dir` no longer reads.
-   * The app reopened the same Forge with those notes gone, under a toast
-   * reading "Forge moved successfully!".
-   */
-  const handleChangeDirectory = async () => {
-    try {
-      setIsChangingDir(true);
-      const selected = await open({
-        directory: true,
-        title: 'Select Forges Folder',
-      });
-
-      if (selected && typeof selected === 'string') {
-        const resolved = await setForgesRoot(selected);
-        setForgesRootState(resolved);
-        setStatusMessage({ type: 'success', text: `Now looking for Forges in ${resolved}` });
-        window.location.reload();
-      }
-    } catch (error) {
-      console.error('[Settings] Failed to change Forges folder:', error);
-      setStatusMessage({ type: 'error', text: String(error) });
-    } finally {
-      setIsChangingDir(false);
-    }
-  };
-
   return (
     <div className="settings-tab">
       {statusMessage && (
@@ -133,19 +91,18 @@ export function GeneralSection() {
           <Row
             id="forges-folder"
             note={
-              <span className="truncate max-w-full font-mono" title={forgesRoot}>
-                {forgesRoot}
-              </span>
+              <>
+                <span className="block truncate max-w-full font-mono" title={forgesRoot}>
+                  {forgesRoot}
+                </span>
+                To sync, quit Moldavite and copy each Forge into a folder in Dropbox, OneDrive,
+                Google Drive, Syncthing or iCloud Drive. Choose that parent folder on each computer.
+                Keep files available offline. Avoid editing the same note on two devices at once.
+                Deletions sync too.
+              </>
             }
           >
-            <button
-              onClick={handleChangeDirectory}
-              disabled={isChangingDir}
-              className="settings-btn"
-            >
-              <FolderOpen aria-hidden="true" className="w-4 h-4" />
-              {isChangingDir ? 'Switching...' : 'Change'}
-            </button>
+            <ForgeFolderPicker label="Change" />
           </Row>
         )}
         <Row
@@ -160,7 +117,13 @@ export function GeneralSection() {
           {!mobile && (
             <button onClick={handleOpenInFinder} className="settings-btn">
               <ExternalLink aria-hidden="true" className="w-4 h-4" />
-              {CURRENT_PLATFORM === 'windows' ? 'Show in Explorer' : 'Open in Finder'}
+              {
+                {
+                  windows: 'Open in File Explorer',
+                  macos: 'Open in Finder',
+                  linux: 'Open in file manager',
+                }[CURRENT_PLATFORM]
+              }
             </button>
           )}
           <button onClick={handleRescan} disabled={isRescanning} className="settings-btn">
