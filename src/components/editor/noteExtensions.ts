@@ -175,7 +175,14 @@ export function createNoteExtensions(
       validate: (href) => /^(https?:|mailto:)/i.test(href),
     }),
     Underline,
-    TextAlign.configure({
+    TextAlign.extend({
+      // ⌘⇧L is the app's theme toggle; it must not also left-align the paragraph.
+      addKeyboardShortcuts() {
+        const shortcuts = { ...this.parent?.() };
+        delete shortcuts['Mod-Shift-l'];
+        return shortcuts;
+      },
+    }).configure({
       types: ['heading', 'paragraph'],
     }),
     NoteHighlight,
