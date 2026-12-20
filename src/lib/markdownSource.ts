@@ -284,8 +284,8 @@ export function markdownSourcePlugin(md: MarkdownIt): void {
       return token;
     });
   });
-  // Such a paragraph is kept as its Markdown source. Wiki links were already
-  // rewritten as HTML in the text markdown-it sees, so one with a link is left.
+  // Such a paragraph is kept as its Markdown source. `wikiLinksToHtml` parses
+  // with this rule too, so a `[[link]]` in it stays as written.
   md.core.ruler.after('inline', 'raw_image_paragraphs', (state) => {
     const lines = state.src.split('\n');
     const tokens = state.tokens;
@@ -296,7 +296,6 @@ export function markdownSourcePlugin(md: MarkdownIt): void {
       let stop = open.map[1];
       while (stop > open.map[0] && isBlank(lines[stop - 1])) stop--;
       const source = lines.slice(open.map[0], stop).join('\n');
-      if (source.includes('<wiki-link')) continue;
       const raw = new state.Token('raw_block', 'pre', 0);
       raw.block = true;
       raw.map = open.map;

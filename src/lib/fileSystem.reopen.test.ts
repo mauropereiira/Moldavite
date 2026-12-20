@@ -119,6 +119,12 @@ describe('images when another paragraph is edited', () => {
     expect(nodes('paragraph').at(-1)?.textContent).toBe('Last paragraph!');
   });
 
+  it('keeps a linked image and a wiki link beside it as written', () => {
+    open('[![L](images/a.png)](https://x.org) and [[Note]]\n\nLast paragraph');
+    appendToLastBlock('!');
+    expect(save()).toBe('[![L](images/a.png)](https://x.org) and [[Note]]\n\nLast paragraph!');
+  });
+
   it('keeps the title of an inline image and its sentence in one block', () => {
     open('Before ![Alt](images/a.png "A title") after\n\nLast paragraph');
     appendToLastBlock('!');
