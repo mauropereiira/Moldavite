@@ -640,6 +640,40 @@ describe('undoing back to the saved text', () => {
 
   const settle = () => act(() => new Promise((resolve) => setTimeout(resolve, 40)));
 
+  it('saves an undo made while the leave write is in flight', async () => {
+    disk = { 'A.md': 'start', 'B.md': 'b' };
+    const backend = invokeMock.getMockImplementation()!;
+    let finishWrite: (() => void) | null = null;
+    invokeMock.mockImplementation(
+      async (command: string, payload?: { filename?: string; content?: string }) => {
+        if (command === 'write_note') {
+          if (payload?.content === 'Xa1') await new Promise<void>((r) => (finishWrite = r));
+          disk[payload?.filename ?? ''] = payload?.content ?? '';
+        }
+        return backend(command, payload);
+      }
+    );
+    const hook = renderNotes();
+    await act(() => hook.result.current.loadNote(standalone('A.md')));
+    act(() => useNoteStore.getState().updateNoteContent('<p>a1</p>', 'notes/A.md'));
+    await act(() => flushPendingAutosave());
+    act(() => useNoteStore.getState().updateNoteContent('<p>Xa1</p>', 'notes/A.md'));
+
+    let leaving!: Promise<void>;
+    await act(async () => {
+      leaving = hook.result.current.loadNote(standalone('B.md'));
+    });
+    act(() => useNoteStore.getState().updateNoteContent('<p>a1</p>', 'notes/A.md'));
+    await act(async () => {
+      finishWrite!();
+      await leaving;
+    });
+    await settle();
+
+    expect(disk['A.md']).toBe('a1');
+    expect(writes().map(([, payload]) => payload.content)).toEqual(['a1', 'Xa1', 'a1']);
+  });
+
   it('writes nothing more when the user leaves after undoing to what autosave wrote', async () => {
     autoSaveTiming.delayMs = 10;
     disk = { 'Edited.md': 'start', 'Other.md': 'other' };

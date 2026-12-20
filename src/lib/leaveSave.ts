@@ -409,6 +409,9 @@ export async function saveNoteOnLeave(note: Note, owed = false): Promise<boolean
     await writeNoteToDisk(note);
     resetAutosaveBaseline(note.id, note.content, true);
     discardLeaveSave(note.id);
+    // An undo or edit made during the write is newer than what reached disk.
+    const live = useNoteStore.getState().openTabs.find((tab) => tab.id === note.id);
+    if (live && live.content !== note.content) return saveNoteOnLeave(live);
     return true;
   } catch (error) {
     if (error instanceof LockedNoteWriteError || isPlaceholderRefusal(error, note.id)) {
