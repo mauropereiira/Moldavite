@@ -400,7 +400,7 @@ impl Inventory {
     ) -> Result<(), String> {
         let marker = serde_json::json!({
             "version": 1, "kind": kind, "appVersion": env!("CARGO_PKG_VERSION"),
-            "created": chrono::Utc::now().to_rfc3339(), "counts": self.counts, "entries": self.entries
+            "created": chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Secs, true), "counts": self.counts, "entries": self.entries
         });
         zip.set_comment(format!("{MARKER}{marker}"))
             .map_err(|e| e.to_string())
