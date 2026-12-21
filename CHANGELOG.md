@@ -2,6 +2,90 @@
 
 All notable changes to Moldavite are documented here.
 
+## [Unreleased]
+
+### Added
+
+- **Move a Forge between devices without iCloud.** Settings → Data → **Export Forge** saves the whole Forge as one ZIP: notes, daily and weekly notes, templates, images and empty folders, with locked notes still encrypted. **Import Forge** shows what the archive holds before anything is written and adds it as a new Forge unless you choose to merge or replace. On iPhone and iPad, Export Forge saves to Files, **Share Forge** opens the share sheet, and Import Forge opens Files.
+- **iPad layouts.** In a wide iPad window, Search opens as a centred palette, the Agenda shows the calendar beside the day, Settings shows its section list beside the open section, onboarding is a centred card, and notes keep a readable line length. A narrow window, such as Slide Over, uses the phone layout.
+- On iPhone and iPad, swipe from the left edge to go back from Settings, the Index and the Agenda.
+- Zoom the whole window with ⌘+, ⌘- and ⌘0 (Ctrl on Windows and Linux). The shortcut help lists them.
+- Geist is available as an editor font in Settings → Appearance.
+- Choosing a Forges folder shows the Forges found there before switching, and offers the parent folder if you picked a Forge itself.
+
+### Changed
+
+- **Easier to read in every theme.** Labels, hints and secondary text are darker in light themes and brighter in dark ones, and error, warning and success colours stay readable on the page, on their own fill and on coloured notes.
+- Checkboxes, switches, inputs and task boxes have a visible edge, a finished task is shown by colour and a strike instead of fading, keyboard focus has a thicker ring, and scrollbars are wider and easier to see.
+- Note colours follow the current theme instead of staying cream, and the control is spelled Color.
+- Headings and code blocks follow the font size setting.
+- The Wide editor width is 110 characters, and it is no longer narrower than Narrow in a small window.
+- Moldavite follows Windows High Contrast and the system's increase contrast setting, and native menus and scrollbars match dark themes.
+- The System Sans font uses the platform's own face on Windows and Linux.
+- Messages stay up while the pointer or keyboard focus is on them, and errors stay for 8 seconds.
+- In a window too narrow for them, a pinned Index or Agenda opens over the note instead of squeezing the editor out.
+- Exported PDFs use the app's ink and link colours.
+- On iPhone, the Index scrolls as one page with full-height lists, and long note titles wrap instead of being cut off.
+- On iPhone and iPad, the launch screen matches the app's background in light and dark, pages share one header, and small text and touch targets meet Apple's minimums.
+- On iPad, tooltips appear with a trackpad, and ⌘F focuses the Index search.
+- Saving a note and reopening the Index are much faster in large Forges, and folded Notes and Daily sections skip their hidden rows.
+- Moving or trashing a selection refreshes each list once and shows one summary.
+- Large Forges use less memory for backlinks, the graph and search indexing, do less work when a folder changes, and stay responsive while colours and permissions are checked at startup. Large synced Forges refresh their note list faster.
+
+### Fixed
+
+- A note open on one device updates in place when you change it on another iPhone, iPad or Mac, keeping your place, and says "Updated from another device".
+- Moldavite checks the open note again when you come back to the app, without mistaking your own last save for a change made elsewhere.
+- iCloud notes changed elsewhere, or out of date when the app opened, are fetched as soon as iCloud has them instead of when you next open them.
+- On iPhone and iPad, backlinks and search pick up notes changed on another device.
+- Note colours changed outside Moldavite or on another device show without a restart, and a colour you just picked is never undone by a slower refresh.
+- A folder renamed or added outside Moldavite appears in the sidebar right away.
+- Daily and weekly "(copy)" notes pick up changes made outside Moldavite, and resolving a conflict on one keeps the right file.
+- A note you were leaving keeps your edit when its save fails after you have started typing in another note, and the window won't close until it is saved or kept.
+- Undoing while Moldavite is still saving the note you are leaving saves the undone text.
+- Saving a failed note as a copy no longer erases what you typed while the copy was being written.
+- Opening New or a pinned note no longer closes a file from outside the Forge whose changes haven't been saved, and a file that was moved or deleted while open offers **Save a copy and close…**.
+- Plugins, plaintext exports and tag renames that read an open note no longer stop your next save from keeping a conflict copy of changes made elsewhere.
+- Renaming a tag updates notes you have open, so editing them no longer brings the old tag back, and it leaves code blocks, code spans and wiki link headings alone.
+- Centred and right-aligned headings keep their alignment, and a centred paragraph keeps its wiki links when it is the whole note.
+- A code block holding an indented run of backticks no longer ends early when saved.
+- Linked images, images inside a sentence and image titles survive edits elsewhere in the note.
+- The calendar's task dot updates when you leave a daily note straight after ticking off a task.
+- ⌘⇧L switches the theme without also left-aligning the paragraph.
+- Renaming a note leaves code examples, YAML and escaped examples alone, updates links in nested lists and after unmatched backticks, and leaves links alone when another note has the same name. Backlinks follow the rename only once the linking note has been updated.
+- Saving keeps trailing blank lines in multiline YAML values.
+- Locking a note waits for saves from Moldavite and MCP agents on the same device, and stops if a note is edited while it is being encrypted.
+- Backlinks, Linked mentions, the graph and the Trash keep a locked note private when a lock was interrupted or sync left a plaintext copy beside it.
+- Notes and folders stay where they are if the Trash cannot record their details.
+- Delete All and Repair Permissions stop if a note folder is a symbolic link, and Repair Permissions skips files that are already private.
+- Startup leaves other Forges in place, and a change in the capitalisation of the active Forge's name can no longer expose it to deletion.
+- Importing a ZIP that holds only part of a Forge, or only templates, can no longer replace your notes, and a merge that reaches a damaged file adds none of the notes before it.
+- Export Forge, merging an import and loading a settings file save your latest edits first, and stop if one of them cannot be saved.
+- Exporting selected notes gives same-named notes distinct file names, never overwrites an existing file, and refuses locked notes before reading them.
+- Replacing a Forge checks again for edits made while the archive was unpacking, and keeps a recovery copy of anything that changed instead of deleting it.
+- Imports refuse archives with duplicate entries, folder names that differ only in capitalisation or accents, and daily or weekly notes inside subfolders.
+- Merging an import works on drives without hard links, such as exFAT USB drives, and lists the files it added if it stops partway.
+- An import that finished but couldn't clean up after itself says so, instead of reporting a failure.
+- On Windows, exporting and restoring keep existing file names such as `Reports..md` and long names.
+- Import previews run in the background, and encrypted backups use far less memory to make and open, so large ones work on iPhone and iPad.
+- The Replace confirmation opens with keyboard focus on Back.
+- Backlinks include links written as `[[note.md]]` and older HTML wiki links.
+- Switching Forges no longer shows backlinks from the previous Forge.
+- The Obsidian importer finds images stored beside their notes.
+- The command palette keeps the highlighted result in view as you arrow through it, and screen readers announce it.
+- Sidebar, dropdown and the editor footer's folded Actions menus work from the keyboard: arrows, Home, End and Escape, one menu at a time, with focus returned to where you were.
+- Delete confirmations keep focus on Cancel, and the Delete button stays red under the pointer.
+- The Index and Agenda can be resized with the arrow keys, Home and End, a double-click on the handle resets the width, and resizing stops before the editor gets too narrow.
+- Linux starts even when its desktop registration tools are missing, and links work from AppImage paths with spaces.
+- On Linux, Settings → General opens the Forge in your file manager.
+- Debian and RPM installs point to the matching package on the releases page, and Linux checks which package it is before offering an update.
+- Windows keeps Firefox and Chromium clipper connections working together, even if upgrading the browser pairing fails.
+- Timed Agenda details stay visible near the window's edges, events without a link open in a dialog, and long descriptions scroll while Close stays in view.
+- Relaunching Moldavite or following a note or plugin link restores a minimized window.
+- On iPhone, Format and Insert no longer dismiss the keyboard, and the caret stays visible above the keyboard and formatting row.
+- On iPhone, Search results end at the keyboard, and Done on the keyboard no longer closes Search.
+- On iPhone and iPad, the iCloud waiting screen no longer sits under the status bar, and Larger Text no longer overflows the Index, Search or Home.
+
 ## [2.12.0] - 2026-11-26
 
 ### Added

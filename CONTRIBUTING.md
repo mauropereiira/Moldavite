@@ -11,7 +11,7 @@ Prerequisites:
 - Node.js 20 (the version in `.nvmrc`; `package.json` accepts `^20 || ^22`, and
   CI runs 20). On newer Node, vitest fails to give jsdom's globals to the test
   context and a couple of hundred tests fail for reasons unrelated to the code.
-- Rust 1.88 or newer
+- Rust 1.89 or newer
 - Xcode Command Line Tools on macOS; on Linux, the apt packages listed in the
   `build-linux` job of `.github/workflows/ci.yml`
 - For the iPhone and iPad build: full Xcode, the iOS Rust targets, CocoaPods and

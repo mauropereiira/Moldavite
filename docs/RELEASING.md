@@ -92,8 +92,12 @@ instead.
   `moldavite-clipper-chrome.zip` and `moldavite-clipper-chrome-store.zip`. `publish-release` already enforces exactly
   this list, so a release that went public passed it; check anyway if something
   looks off.
-- Open an older install → it should detect the update after about 15s (or via
+- Open an older install of a bundle that updates in the app (macOS, Windows or
+  the Linux AppImage). It should detect the update after about 15s (or via
   Settings → About → Check for updates), download, install, and relaunch.
+- On a deb or rpm install, Settings → About offers no in-app update. Check that
+  it names the matching package and that View releases on GitHub opens the
+  release.
 - On relaunch, the "What's New" popup shows this version's notes.
 - Confirm the tap commit landed, then
   `brew update && brew info --cask mauropereiira/moldavite/moldavite` reports the

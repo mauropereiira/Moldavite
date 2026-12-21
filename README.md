@@ -49,7 +49,10 @@ updated by installing the next one.
 
 **iPhone and iPad.** Get Moldavite: Notes & Ideas from the
 [App Store](https://apps.apple.com/app/id6809157286) (iOS and iPadOS 17 or
-later). The MCP server, plugins and the browser clipper stay on the desktop.
+later). On an iPad, Search opens as a palette, the Agenda shows the calendar
+beside the day and Settings shows its list beside the open section; Slide Over
+keeps the phone layout. The MCP server, plugins and the browser clipper stay on
+the desktop.
 
 ## Connect your AI
 
@@ -129,7 +132,8 @@ create a separate iCloud Forge on your Mac. Write notes there or use **Open
 synced folder in Finder** to copy Markdown files into `notes/`. Your local
 Forges stay separate. You can start on Mac before installing the iOS app.
 Notes that are only in iCloud show a small cloud and download when you open
-them and tap **Download**.
+them and tap **Download**. A note you have open updates in place when you change
+it on another Mac, iPhone or iPad.
 
 See [the Mac iCloud guide](docs/MAC_ICLOUD.md) for setup, adding existing notes,
 and troubleshooting. The full iOS guide will follow separately.
@@ -146,7 +150,9 @@ field for Autumn, and the season's snow falls on every theme (Seasonal touches t
 Wiki-links with vault-wide rename, backlinks, a graph view, tags, templates,
 Markdown tables you edit in place, daily and weekly notes, an Agenda with Apple and Google Calendar events on an hourly timeline (Apple on a Mac,
 iPhone and iPad; Google everywhere), a Timeline of what happened to your notes, note locking with AES-256-GCM, export to Markdown, PDF, a ZIP archive or
-an encrypted archive, a one-time Obsidian importer that copies rather than
+an encrypted archive, Export Forge and Import Forge to move a whole Forge to
+another device without iCloud (previewed first, and added as a new Forge unless
+you choose otherwise), a one-time Obsidian importer that copies rather than
 moves, and sandboxed plugins that run in a Worker with no network unless you
 grant it. Plugins come from a community directory the maintainer reviews, or
 from a file you pick, and a safe mode starts Moldavite without them if one

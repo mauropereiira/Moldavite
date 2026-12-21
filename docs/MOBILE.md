@@ -63,8 +63,11 @@ Gated in `Cargo.toml` target sections and behind `cfg(desktop)`:
   Android), and `semantic.rs` gates on that cfg. Keyword search stays.
 - The browser clipper bridge (`commands/browser_bridge.rs`), the clipper
   manifest refresh, and the Forge file watcher. `notify` has no FSEvents on
-  iOS and polls, which reported the app's own writes as external edits;
-  the iCloud work brings a proper watcher.
+  iOS and polls, which reported the app's own writes as external edits.
+  There is still no file watcher on iOS: changes from other devices arrive
+  through the iCloud metadata query instead (see
+  [Notes stay on demand](#notes-stay-on-demand)), and a local Forge picks up
+  outside changes on Rescan, the next launch or a Forge switch.
 - `build.rs` links the Swift packages (the EventKit bridge and
   `MoldaviteCloud`) only when the build target is macOS (it checks
   `CARGO_CFG_TARGET_OS`; the `cfg` attribute alone tests the host). On iOS
@@ -183,7 +186,19 @@ get trapped underneath Index.
 - Settings (`SettingsModal.tsx`) is a two-level page on the phone: the
   section list, then one section with a back control. The section lives in
   `settingsStore.settingsSection` so the rail's Settings button can walk
-  back: a section returns to the list, the list closes Settings.
+  back: a section returns to the list, the list closes Settings. While the
+  Index is pinned (an iPad window at least 700px wide), Settings shows the
+  list beside the open section instead, with no back control.
+- An iPad window at least 700 by 500px (the `IPAD` block at the end of
+  `mobile.css`) also gets the Search palette as a centred box that stops at
+  the keyboard, the Agenda's calendar beside the day, a bounded note width and
+  onboarding as a card. The phone-only rules stay off such a window: the
+  layout follows the window, not the device, so Slide Over and a narrow Split
+  View get the phone layout, top bar included. With a trackpad, tooltips
+  appear; ⌘F on a hardware keyboard focuses the Index search.
+- A swipe from the left edge (`useEdgeSwipeBack`) goes back from Settings,
+  the Index and the Agenda. It ignores a swipe that starts in a table, a
+  field, the note, the formatting strip or an active selection.
 - The Index footer keeps Today and New; Timeline, Graph, Settings and Trash
   are the rail's, and the version is in About. The footer hides while the
   keyboard is up. Press and hold a note or folder for its Options menu
@@ -220,7 +235,8 @@ get trapped underneath Index.
 - The top bar is the first row of the note column, under the status bar. On
   the phone it shows the note you are reading, its pin, and a Tabs button
   whose list (pinned and open notes, each with pin and close) opens as a
-  sheet across the note column. An iPad lays the bar out like the desktop.
+  sheet across the note column. An iPad window wide enough for the pinned
+  Index lays the bar out like the desktop; a narrower one keeps the phone bar.
 - Focus traps focus the page container on a phone rather than the first
   button, so no close control wears a focus ring after a tap. The global
   `!important` hover fill in `index.css` sticks after a tap on a touch
@@ -423,13 +439,27 @@ error reaches the frontend; upload progress does not. Because the content date
 can move before the new bytes land, and the update in which they land may change
 none of those fields, each metadata update also compares a listed note's local
 size and modification time (`lstat`, never a download) with the last update that
-listed it, and a difference asks for a read. A local note iCloud marks stale
-(`downloaded`) gets `startDownloadingUbiquitousItem` for its newest version, and
-an open tab whose note was evicted asks for it back the same way, as does a
-reload that finds an open, unedited note not downloaded. The app re-reads the
-active note when it returns to the foreground or regains focus, at most once a
-second. A clean tab reloads in place with "Updated from another device"; an
-edited one gets the usual external-change choice. Container and metadata paths
+listed it, and a difference asks for a read. A note first seen without local
+bytes is remembered that way, so the update in which its bytes arrive also asks
+for a read. A local note iCloud marks stale (`downloaded`) gets
+`startDownloadingUbiquitousItem` for its newest version, both when it turns
+stale and when the initial snapshot already lists it stale, and a download
+request for a stale note with local bytes still goes to iCloud. An open tab
+whose note was evicted asks for it back the same way, as does a reload that
+finds an open note not downloaded, edited or not. The app re-reads the active
+note when it returns to the foreground or regains focus, at most once a second,
+after any save of that note in flight has finished, so its own save is never
+taken for an outside change. A clean tab reloads in place with "Updated from
+another device"; an edited one gets the usual external-change choice, which
+addresses daily and weekly copies by their own file.
+
+With no file watcher on iOS, the same changes update the keyword search and
+backlinks indexes (`index_cloud_changes` in `cloud_forge.rs`) before they reach
+the frontend, with a rebuild's guards: a symlink, an evicted file or a note
+with a locked copy beside it is removed from both indexes instead. Note colours
+refresh only for the notes that changed (`get_note_colors`), with one full scan
+after a folder event, and a colour picked while a read is in flight keeps the
+newer value. Container and metadata paths
 are compared with any leading `/private` removed, since iOS can report the
 container either way. A rename reported as a
 changed item with a new path also reports the old path removed. Metadata trails

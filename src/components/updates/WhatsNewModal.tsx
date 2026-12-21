@@ -12,7 +12,7 @@ import { open as shellOpen } from '@tauri-apps/plugin-shell';
 import { SignatureMark } from '@/components/ui/SignatureMark';
 import { useFocusTrap } from '@/hooks/useFocusTrap';
 import { shouldShowWhatsNew } from '@/lib/changelog';
-import { getReleaseNotes } from '@/lib/releaseNotes';
+import { loadReleaseNotes } from '@/lib/loadReleaseNotes';
 import { useWhatsNewStore } from '@/stores/whatsNewStore';
 import { useSettingsStore } from '@/stores/settingsStore';
 import { useSettingsHydration } from '@/hooks/useSettingsHydration';
@@ -48,20 +48,16 @@ export function WhatsNewModal() {
     (async () => {
       try {
         const current = await getVersion();
-        const releaseEntry = getReleaseNotes(current);
         const lastSeen = useWhatsNewStore.getState().lastSeenVersion;
-        if (
-          !cancelled &&
+        const eligible =
           !hasUpdatePages &&
           shouldShowWhatsNew({
             lastSeenVersion: lastSeen,
             currentVersion: current,
-            hasEntry: !!releaseEntry,
-          }) &&
-          releaseEntry
-        ) {
-          open(releaseEntry);
-        }
+            hasEntry: true,
+          });
+        const releaseEntry = eligible ? await loadReleaseNotes(current) : null;
+        if (!cancelled && releaseEntry) open(releaseEntry);
         if (!cancelled) markSeen(current);
       } catch (err) {
         console.error('[whatsNew] launch check failed:', err);

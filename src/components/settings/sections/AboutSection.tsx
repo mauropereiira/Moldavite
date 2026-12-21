@@ -5,7 +5,7 @@ import { Download, ExternalLink, Keyboard, RefreshCw, Sparkles } from 'lucide-re
 import { getVersion } from '@tauri-apps/api/app';
 import { open as shellOpen } from '@tauri-apps/plugin-shell';
 import { useUpdateStore, useSettingsStore, useWhatsNewStore } from '@/stores';
-import { getReleaseNotes } from '@/lib/releaseNotes';
+import { loadReleaseNotes } from '@/lib/loadReleaseNotes';
 import { formatShortcut } from '@/lib/shortcuts';
 import { isMobilePlatform } from '@/lib/platform';
 import { Group, Row, ToggleRow } from '../common';
@@ -118,8 +118,8 @@ export function AboutSection() {
       .catch(() => setAppVersion('0.0.0'));
   }, []);
 
-  const handleShowWhatsNew = () => {
-    const entry = getReleaseNotes(appVersion);
+  const handleShowWhatsNew = async () => {
+    const entry = await loadReleaseNotes(appVersion);
     if (entry) {
       setIsSettingsOpen(false); // close settings so the popup is visible
       openWhatsNew(entry);
@@ -145,7 +145,11 @@ export function AboutSection() {
           detail="Moldavite is a tektite: natural glass formed by a meteorite impact, found in Bohemia."
         >
           {!mobile && (
-            <button type="button" onClick={handleShowWhatsNew} className="settings-btn">
+            <button
+              type="button"
+              onClick={() => void handleShowWhatsNew()}
+              className="settings-btn"
+            >
               What&apos;s new
             </button>
           )}
