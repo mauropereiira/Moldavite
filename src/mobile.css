@@ -1640,12 +1640,12 @@ html[data-platform='mobile'] :is(.welcome-reveal-date, .welcome-reveal-stats) {
 }
 
 /* A field shows its caret and its own rule; the global ring drew a second box
-   round it. A hardware keyboard and trackpad keep the ring. */
-@media (hover: none) {
-  html[data-platform='mobile']
-    :is(input:not([type='checkbox'], [type='radio'], [type='range']), textarea):focus-visible {
-    outline: none;
-  }
+   round it. Only while the software keyboard is up: a hardware keyboard, with
+   or without a trackpad, keeps the ring, and `hover: none` cannot tell an iPad
+   with keys and no trackpad from one being typed on by touch. */
+html[data-platform='mobile'][data-keyboard='open']
+  :is(input:not([type='checkbox'], [type='radio'], [type='range']), textarea):focus-visible {
+  outline: none;
 }
 
 /* With the title or a dialog field on the keyboard, the footer and Linked

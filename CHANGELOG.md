@@ -37,7 +37,7 @@ All notable changes to Moldavite are documented here.
 - A note open on one device updates in place when you change it on another iPhone, iPad or Mac, keeping your place, and says "Updated from another device".
 - Moldavite checks the open note again when you come back to the app, without mistaking your own last save for a change made elsewhere.
 - iCloud notes changed elsewhere, or out of date when the app opened, are fetched as soon as iCloud has them instead of when you next open them.
-- On iPhone and iPad, backlinks and search pick up notes changed on another device.
+- On iPhone and iPad, the note list, backlinks and search pick up notes added or changed on another device, and opening the synced Forge after using a local one fetches what changed in the meantime.
 - Note colours changed outside Moldavite or on another device show without a restart, and a colour you just picked is never undone by a slower refresh.
 - A folder renamed or added outside Moldavite appears in the sidebar right away.
 - Daily and weekly "(copy)" notes pick up changes made outside Moldavite, and resolving a conflict on one keeps the right file.
@@ -50,12 +50,15 @@ All notable changes to Moldavite are documented here.
 - Centred and right-aligned headings keep their alignment, and a centred paragraph keeps its wiki links when it is the whole note.
 - A code block holding an indented run of backticks no longer ends early when saved.
 - Linked images, images inside a sentence and image titles survive edits elsewhere in the note.
+- An image on its own in a table cell is no longer deleted when the note is saved.
 - The calendar's task dot updates when you leave a daily note straight after ticking off a task.
 - ⌘⇧L switches the theme without also left-aligning the paragraph.
-- Renaming a note leaves code examples, YAML and escaped examples alone, updates links in nested lists and after unmatched backticks, and leaves links alone when another note has the same name. Backlinks follow the rename only once the linking note has been updated.
+- Renaming a note leaves code examples, YAML and escaped examples alone, updates links in nested lists and after unmatched backticks, keeps code inside lists and quotes intact, and leaves links alone when another note has the same name. Backlinks follow the rename only once the linking note has been updated.
 - Saving keeps trailing blank lines in multiline YAML values.
-- Locking a note waits for saves from Moldavite and MCP agents on the same device, and stops if a note is edited while it is being encrypted.
+- Locking a note waits for saves from Moldavite and MCP agents on the same device, stops if a note is edited while it is being encrypted, and keeps an edit another app saves at the same moment.
+- Deleting a note you cleared no longer erases text an MCP agent added to it a moment earlier, and a note you create never replaces one an agent created with the same name.
 - Backlinks, Linked mentions, the graph and the Trash keep a locked note private when a lock was interrupted or sync left a plaintext copy beside it.
+- On a Mac, notes and folders with accented names, such as Café, can be locked, unlocked, moved and deleted again instead of failing with "A file moved during this operation".
 - Notes and folders stay where they are if the Trash cannot record their details.
 - Delete All and Repair Permissions stop if a note folder is a symbolic link, and Repair Permissions skips files that are already private.
 - Startup leaves other Forges in place, and a change in the capitalisation of the active Forge's name can no longer expose it to deletion.
@@ -63,13 +66,14 @@ All notable changes to Moldavite are documented here.
 - Export Forge, merging an import and loading a settings file save your latest edits first, and stop if one of them cannot be saved.
 - Exporting selected notes gives same-named notes distinct file names, never overwrites an existing file, and refuses locked notes before reading them.
 - Replacing a Forge checks again for edits made while the archive was unpacking, and keeps a recovery copy of anything that changed instead of deleting it.
-- Imports refuse archives with duplicate entries, folder names that differ only in capitalisation or accents, and daily or weekly notes inside subfolders.
-- Merging an import works on drives without hard links, such as exFAT USB drives, and lists the files it added if it stops partway.
+- Imports refuse archives with duplicate entries or daily and weekly notes inside subfolders, and refuse folder names that this drive would merge into one, such as `Work` and `work` on a Mac or Windows PC. Linux exports keep both folders.
+- Merging an import works on drives without hard links, such as exFAT USB drives, never leaves a half-written note behind, waits for saves from MCP agents, and lists the files it added if it stops partway.
 - An import that finished but couldn't clean up after itself says so, instead of reporting a failure.
 - On Windows, exporting and restoring keep existing file names such as `Reports..md` and long names.
 - Import previews run in the background, and encrypted backups use far less memory to make and open, so large ones work on iPhone and iPad.
+- Exports and backups run off the main thread, so the window stays responsive while they work.
 - The Replace confirmation opens with keyboard focus on Back.
-- Backlinks include links written as `[[note.md]]` and older HTML wiki links.
+- Backlinks and the graph include links written as `[[note.md]]` and older HTML wiki links, and renaming another note no longer redirects them.
 - Switching Forges no longer shows backlinks from the previous Forge.
 - The Obsidian importer finds images stored beside their notes.
 - The command palette keeps the highlighted result in view as you arrow through it, and screen readers announce it.

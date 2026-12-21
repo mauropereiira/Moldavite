@@ -108,6 +108,19 @@ describe('index.css', () => {
     expect(CSS).not.toMatch(/font-size: 9px/);
   });
 
+  it('paints a coloured note from plain hex, and mixes it into the theme only where color-mix exists', () => {
+    expect(rule('.note-tinted')).toMatch(/background-color: var\(--note-fallback-light\)/);
+    expect(rule('.dark .note-tinted')).toMatch(/background-color: var\(--note-fallback-dark\)/);
+    expect(rule('.note-tinted')).not.toContain('color-mix');
+
+    const supported =
+      /@supports \(color: color-mix\(in srgb, red, blue\)\) \{ ([^{}]*) \{([^{}]*)\} \}/.exec(CSS);
+    expect(supported?.[1]).toBe('.note-tinted, .dark .note-tinted');
+    expect(supported?.[2]).toMatch(
+      /background-color: color-mix\(in srgb, var\(--note-tint\) 14%, var\(--bg-editor\)\)/
+    );
+  });
+
   it('shows a link underline at rest strongly enough to be seen', () => {
     expect(rule('.tiptap a::after, .tiptap wiki-link::after')).toContain('opacity: 0.7');
   });

@@ -99,13 +99,45 @@ fn locked_sibling(path: &Path) -> PathBuf {
 }
 
 pub(crate) fn has_locked_sibling(path: &Path) -> bool {
-    let locked = locked_sibling(path);
-    match fs::symlink_metadata(&locked) {
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-            crate::cloud_forge::is_remote_name(&locked)
+    locked_file_exists(&locked_sibling(path)).unwrap_or(true)
+}
+
+pub(super) fn locked_file_exists(locked: &Path) -> Result<bool, String> {
+    match fs::symlink_metadata(locked) {
+        Ok(_) => return Ok(true),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+        Err(error) => {
+            #[cfg(unix)]
+            let too_long = error.raw_os_error() == Some(libc::ENAMETOOLONG);
+            // NTFS caps a name at 255 UTF-16 units. Past that, a long path
+            // (which std opens with the \\?\ prefix) reports an invalid name
+            // rather than a long one, so the name's length decides.
+            #[cfg(windows)]
+            let too_long = matches!(error.raw_os_error(), Some(123) | Some(206))
+                && locked.file_name().is_some_and(|name| {
+                    use std::os::windows::ffi::OsStrExt;
+                    name.encode_wide().count() > 255
+                });
+            if !too_long {
+                return Err(error.to_string());
+            }
+            let parent = locked.parent().ok_or("Missing note directory")?;
+            let wanted = locked.file_name().ok_or("Missing note name")?;
+            for entry in fs::read_dir(parent).map_err(|e| e.to_string())? {
+                let name = entry.map_err(|e| e.to_string())?.file_name();
+                // NTFS matches names without regard to case, as the lookup above did.
+                #[cfg(windows)]
+                let same = name.to_string_lossy().to_lowercase()
+                    == wanted.to_string_lossy().to_lowercase();
+                #[cfg(not(windows))]
+                let same = name == wanted;
+                if same {
+                    return Ok(true);
+                }
+            }
         }
-        _ => true,
     }
+    Ok(crate::cloud_forge::is_remote_name(locked))
 }
 
 /// A name iCloud lists in the synced Forge is taken even before its contents
@@ -128,6 +160,36 @@ fn unique_unlocked_filename(dir: &Path, base_name: &str) -> String {
         counter += 1;
     }
     name
+}
+
+/// MCP can claim the chosen name before this publishes; step to the next one
+/// instead of replacing its note.
+fn publish_new_note(
+    base: &Path,
+    dir: &Path,
+    base_name: &str,
+    contents: &[u8],
+) -> Result<String, String> {
+    publish_new_note_with(base, dir, base_name, |path| {
+        crate::persist::write_new(path, contents, Some(0o600))
+    })
+}
+
+fn publish_new_note_with(
+    base: &Path,
+    dir: &Path,
+    base_name: &str,
+    mut publish: impl FnMut(&Path) -> Result<bool, String>,
+) -> Result<String, String> {
+    for _ in 0..32 {
+        let filename = unique_unlocked_filename(dir, base_name);
+        let path = dir.join(&filename);
+        validate_path_within_base(&path, base).map_err(|_| "Invalid note path".to_string())?;
+        if publish(&path)? {
+            return Ok(filename);
+        }
+    }
+    Err("Cannot find a free name for the note".to_string())
 }
 
 /// SHA-256 hex digest of a note body. The frontend keeps the hash from its
@@ -297,6 +359,13 @@ pub(crate) fn preserve_conflict_bytes(note: &Path, bytes: &[u8]) -> Result<Strin
     let _guard = conflict_copy_lock()
         .lock()
         .map_err(|_| "Conflict-copy lock poisoned".to_string())?;
+    preserve_conflict_bytes_unlocked(note, bytes)
+}
+
+pub(crate) fn preserve_conflict_bytes_unlocked(
+    note: &Path,
+    bytes: &[u8],
+) -> Result<String, String> {
     let stamp = chrono::Local::now().format("%Y-%m-%d %H%M").to_string();
     let (path, name) = conflict_copy_destination(note, &stamp)?;
     write_atomic(&path, bytes, Some(0o600))?;
@@ -324,8 +393,13 @@ fn delete_note_within_base(
     base_hash: Option<&str>,
 ) -> Result<bool, String> {
     validate_path_within_base(path, base).map_err(|_| "Invalid note path".to_string())?;
+    let forge_root = base.parent().ok_or("Invalid note directory")?;
     note_file_access::transaction(&[Access::deleting(path)], || {
+        let _forge = crate::persist::lock_forge(forge_root)?;
         validate_path_within_base(path, base)?;
+        let _guard = conflict_copy_lock()
+            .lock()
+            .map_err(|_| "Conflict-copy lock poisoned".to_string())?;
         delete_note_at(path, base_hash)
     })
 }
@@ -1004,11 +1078,7 @@ fn create_note_in(
         return Err("Folder does not exist".to_string());
     }
 
-    let filename = unique_unlocked_filename(&dir, title);
-    let path = dir.join(&filename);
-    validate_path_within_base(&path, base_dir).map_err(|_| "Invalid note path".to_string())?;
-
-    write_atomic(&path, b"", Some(0o600))?;
+    let filename = publish_new_note(base_dir, &dir, title, b"")?;
 
     match folder_path {
         Some(folder) => Ok((filename.clone(), format!("{}/{}", folder, filename))),
@@ -1025,10 +1095,12 @@ pub(crate) fn create_note_with_content(
 ) -> Result<String, String> {
     let dir = get_standalone_dir()?;
     fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
-    let filename = unique_unlocked_filename(&dir, &sanitize_note_name(title, "Untitled"));
-    let path = dir.join(&filename);
-    validate_path_within_base(&path, &dir).map_err(|_| "Invalid note path".to_string())?;
-    write_atomic(&path, content.as_bytes(), Some(0o600))?;
+    let filename = publish_new_note(
+        &dir,
+        &dir,
+        &sanitize_note_name(title, "Untitled"),
+        content.as_bytes(),
+    )?;
 
     let rel = crate::semantic::note_rel_path(&filename, false, false);
     index.update_note(&rel, &frontmatter::parse_note(content).body);
@@ -1338,7 +1410,7 @@ fn rewrite_inbound_links_in_roots(
 /// the renamed note counts only when its new name keeps the slug, and then the
 /// slug-only links still reach it.
 fn old_name_owners_in_roots(roots: &[PathBuf], old_stem: &str) -> (bool, usize) {
-    let old_slug = crate::wiki::note_name_to_filename(old_stem);
+    let old_slug = crate::wiki::stem_to_filename(old_stem);
     let mut slug_shared = false;
     let mut name_owners = 0;
     for root in roots.iter().filter(|root| root.exists()) {
@@ -1356,7 +1428,7 @@ fn old_name_owners_in_roots(roots: &[PathBuf], old_stem: &str) -> (bool, usize) 
             else {
                 continue;
             };
-            slug_shared |= crate::wiki::note_name_to_filename(stem) == old_slug;
+            slug_shared |= crate::wiki::stem_to_filename(stem) == old_slug;
             if crate::wiki::same_note_name(stem, old_stem) {
                 name_owners += 1;
             }
@@ -2246,6 +2318,29 @@ mod tests {
     }
 
     #[test]
+    fn guarded_delete_waits_for_a_writer_holding_the_forge_lock() {
+        let tmp = TempDir::new("guarded-delete-forge-lock");
+        let daily = tmp.path().join("daily");
+        fs::create_dir_all(&daily).unwrap();
+        let path = daily.join("2026-01-01.md");
+        fs::write(&path, "A").unwrap();
+
+        let forge = crate::persist::lock_forge(tmp.path()).unwrap();
+        let deleting = {
+            let (daily, path) = (daily.clone(), path.clone());
+            std::thread::spawn(move || {
+                delete_note_within_base(&daily, &path, Some(&sha256_hex("A")))
+            })
+        };
+        std::thread::sleep(std::time::Duration::from_millis(300));
+        fs::write(&path, "A\nB").unwrap();
+        drop(forge);
+
+        assert!(deleting.join().unwrap().is_err());
+        assert_eq!(fs::read_to_string(&path).unwrap(), "A\nB");
+    }
+
+    #[test]
     fn unguarded_delete_keeps_legacy_behavior() {
         let tmp = TempDir::new("unguarded-delete");
         let path = tmp.path().join("note.md");
@@ -2512,6 +2607,35 @@ mod tests {
     }
 
     #[test]
+    fn wiki_rename_keeps_explicit_links_to_a_different_note() {
+        let tmp = TempDir::new("rename-extension");
+        let notes = tmp.path().join("notes");
+        fs::create_dir_all(&notes).unwrap();
+        fs::write(notes.join("target.md"), "original").unwrap();
+        fs::write(notes.join("targetmd.md"), "other").unwrap();
+        let source = notes.join("source.md");
+        fs::write(&source, "[[target.md]] [[Label| target.MD ]] [[targetmd]]").unwrap();
+
+        rename_note_in(&notes, "targetmd.md", "elsewhere.md", false, false).unwrap();
+        let index = Arc::new(BacklinksIndex::new());
+        rewrite_inbound_links_in_roots(
+            &[notes],
+            "notes/targetmd.md",
+            "notes/elsewhere.md",
+            "",
+            &index,
+            Some(&crate::wiki::note_name_to_filename),
+        );
+
+        assert_eq!(
+            fs::read_to_string(source).unwrap(),
+            "[[target.md]] [[Label| target.MD ]] [[elsewhere]]"
+        );
+        assert_eq!(index.get("target.md", "target").len(), 1);
+        assert_eq!(index.get("elsewhere.md", "elsewhere").len(), 1);
+    }
+
+    #[test]
     fn rename_leaves_links_to_another_note_with_the_same_slug() {
         let tmp = TempDir::new("rename-shared-slug");
         let notes = tmp.path().join("notes");
@@ -2655,6 +2779,26 @@ mod tests {
 
         assert_eq!(result, Err("Invalid filename".to_string()));
         assert!(tmp.path().join("current-name.md").exists());
+    }
+
+    #[test]
+    fn create_steps_past_a_name_another_writer_claims_first() {
+        let tmp = TempDir::new("create-claimed");
+        let notes = tmp.path().join("notes");
+        fs::create_dir_all(&notes).unwrap();
+        let mut first = true;
+
+        let filename = publish_new_note_with(&notes, &notes, "Plan", |path| {
+            if std::mem::take(&mut first) {
+                fs::write(path, "agent").unwrap();
+            }
+            crate::persist::write_new(path, b"", Some(0o600))
+        })
+        .unwrap();
+
+        assert_eq!(filename, "Plan (2).md");
+        assert_eq!(fs::read_to_string(notes.join("Plan.md")).unwrap(), "agent");
+        assert_eq!(fs::read_to_string(notes.join("Plan (2).md")).unwrap(), "");
     }
 
     #[test]

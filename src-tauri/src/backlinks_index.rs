@@ -35,6 +35,10 @@ struct State {
     generation: u64,
     pending_root: Option<PathBuf>,
     ready: bool,
+    /// Between a build's file listing and its publication, writes are queued
+    /// as paths and replayed from disk, so the build cannot erase or outrun them.
+    building: bool,
+    queued: HashSet<String>,
     last_failure: Option<Instant>,
     /// Keyed by resolved target filename (e.g. "meeting-notes.md").
     by_target: HashMap<String, Vec<Entry>>,
@@ -58,6 +62,42 @@ pub(crate) struct BacklinksIndex {
 /// into a concrete filename. The real implementation uses `wiki::note_exists_in`
 /// which hits disk; tests may inject a pure resolver.
 pub(crate) type Resolver = dyn Fn(&str) -> String + Send + Sync;
+
+#[cfg(test)]
+thread_local! {
+    static AFTER_COLLECT: std::cell::RefCell<Option<Box<dyn FnOnce()>>> =
+        const { std::cell::RefCell::new(None) };
+}
+
+/// Writes from a watcher or iCloud batch, which apply only while the index
+/// still serves the Forge that was active when the batch began.
+#[derive(Clone, Copy)]
+pub(crate) struct ForgeBacklinks<'a> {
+    index: &'a BacklinksIndex,
+    generation: u64,
+}
+
+impl ForgeBacklinks<'_> {
+    pub(crate) fn update_note(&self, path: &str, content: &str) {
+        let entries = entries_for(path, content, &default_resolver);
+        self.index
+            .write_source(Some(self.generation), false, path, Some(entries));
+    }
+
+    pub(crate) fn remove_note(&self, path: &str) {
+        self.index
+            .write_source(Some(self.generation), false, path, None);
+    }
+
+    pub(crate) fn is_ready(&self) -> bool {
+        let state = self.index.read();
+        state.ready && state.generation == self.generation
+    }
+
+    pub(crate) fn sources_under(&self, dir: &str) -> Vec<String> {
+        self.index.sources_under(dir)
+    }
+}
 
 fn default_resolver(name: &str) -> String {
     match crate::paths::get_notes_dir() {
@@ -129,6 +169,23 @@ impl BacklinksIndex {
         self.inner.read().unwrap_or_else(PoisonError::into_inner)
     }
 
+    pub(crate) fn generation(&self) -> u64 {
+        self.read().generation
+    }
+
+    pub(crate) fn for_generation(&self, generation: u64) -> ForgeBacklinks<'_> {
+        ForgeBacklinks {
+            index: self,
+            generation,
+        }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn current(&self) -> ForgeBacklinks<'_> {
+        self.for_generation(self.generation())
+    }
+
+    #[cfg(test)]
     pub(crate) fn is_ready(&self) -> bool {
         self.read().ready
     }
@@ -144,6 +201,8 @@ impl BacklinksIndex {
             state.generation += 1;
             state.pending_root = Some(target);
             state.ready = false;
+            state.building = false;
+            state.queued.clear();
             state.last_failure = None;
             state.generation
         };
@@ -165,7 +224,7 @@ impl BacklinksIndex {
 
     pub(crate) fn query(&self, filename: &str) -> Vec<BacklinkInfo> {
         self.ensure_built_from(crate::paths::get_notes_dir)
-            .get(filename, filename.trim_end_matches(".md"))
+            .get(filename, crate::wiki::link_stem(filename))
     }
 
     fn ensure_built_from(
@@ -191,6 +250,7 @@ impl BacklinksIndex {
         let (generation, pending_root) = {
             let mut state = self.inner.write().unwrap_or_else(PoisonError::into_inner);
             state.ready = false;
+            state.building = true;
             (state.generation, state.pending_root.clone())
         };
         let root = match pending_root.map_or_else(notes_dir, Ok) {
@@ -200,6 +260,8 @@ impl BacklinksIndex {
                 let mut state = self.inner.write().unwrap_or_else(PoisonError::into_inner);
                 if state.generation == generation {
                     state.last_failure = Some(Instant::now());
+                    state.building = false;
+                    state.queued.clear();
                 }
                 return;
             }
@@ -208,6 +270,10 @@ impl BacklinksIndex {
         collect_md_files(&root.join("daily"), "daily", false, &mut files);
         collect_md_files(&root.join("weekly"), "weekly", false, &mut files);
         collect_md_files(&root.join("notes"), "notes", true, &mut files);
+        #[cfg(test)]
+        if let Some(hook) = AFTER_COLLECT.with(|hook| hook.borrow_mut().take()) {
+            hook();
+        }
 
         {
             let mut state = match self.inner.write() {
@@ -226,7 +292,8 @@ impl BacklinksIndex {
 
         // Resolved against the root found above: `default_resolver` reads
         // config.json twice per link.
-        let resolver = move |name: &str| resolve_in(&root, name);
+        let resolve_root = root.clone();
+        let resolver = move |name: &str| resolve_in(&resolve_root, name);
         for (relative, path) in files {
             if self.read().generation != generation {
                 return;
@@ -239,18 +306,69 @@ impl BacklinksIndex {
             match fs::read_to_string(&path) {
                 Ok(content) => {
                     let body = crate::frontmatter::parse_note(&content).body;
-                    self.update_note_with(&relative, &body, &resolver);
+                    let entries = entries_for(&relative, &body, &resolver);
+                    self.write_source(Some(generation), true, &relative, Some(entries));
                 }
                 Err(err) => log::warn!("backlinks index: failed to read {:?}: {}", path, err),
             }
         }
 
-        let mut state = self.inner.write().unwrap_or_else(PoisonError::into_inner);
-        if state.generation == generation {
-            state.last_failure = None;
-            state.pending_root = None;
-            state.ready = true;
+        loop {
+            let queued = {
+                let mut state = self.inner.write().unwrap_or_else(PoisonError::into_inner);
+                if state.generation != generation {
+                    return;
+                }
+                if state.queued.is_empty() {
+                    state.last_failure = None;
+                    state.pending_root = None;
+                    state.building = false;
+                    state.ready = true;
+                    return;
+                }
+                std::mem::take(&mut state.queued)
+            };
+            for relative in queued {
+                let body = read_indexable(&root, &relative);
+                let entries = body.map(|body| entries_for(&relative, &body, &resolver));
+                self.write_source(Some(generation), true, &relative, entries);
+            }
         }
+    }
+
+    /// `None` entries remove the source. A write from an older Forge is dropped;
+    /// one made while a build runs is queued for its replay.
+    fn write_source(
+        &self,
+        generation: Option<u64>,
+        from_build: bool,
+        path: &str,
+        entries: Option<Vec<(String, Entry)>>,
+    ) {
+        let mut state = match self.inner.write() {
+            Ok(g) => g,
+            Err(poisoned) => {
+                log::warn!("backlinks index lock poisoned during update; recovering");
+                poisoned.into_inner()
+            }
+        };
+        if generation.is_some_and(|generation| generation != state.generation) {
+            return;
+        }
+        if state.building && !from_build {
+            state.queued.insert(path.to_string());
+            return;
+        }
+        remove_source(&mut state, path);
+        let Some(entries) = entries else {
+            return;
+        };
+        let mut keys = HashSet::new();
+        for (key, entry) in entries {
+            keys.insert(key.clone());
+            state.by_target.entry(key).or_default().push(entry);
+        }
+        state.outbound.insert(path.to_string(), keys);
     }
 
     /// `path` is Forge-relative, e.g. `notes/A/plan.md`. Uses the real on-disk resolver.
@@ -260,70 +378,12 @@ impl BacklinksIndex {
 
     /// Same as `update_note` but allows injecting a resolver for tests.
     pub(crate) fn update_note_with(&self, path: &str, content: &str, resolver: &Resolver) {
-        let filename = leaf(path);
-        let title = extract_title(content, filename);
-        let link_names = parse_wiki_links(content);
-
-        // Resolve targets and compute contexts (both slug-style and raw-name keys).
-        let mut new_entries: Vec<(String, Entry)> = Vec::new();
-
-        for raw in &link_names {
-            let target = raw.trim();
-            let stem = match target.rsplit_once('.') {
-                Some((stem, ext)) if ext.eq_ignore_ascii_case("md") => stem.trim_end(),
-                _ => target,
-            };
-            if stem.is_empty() {
-                continue;
-            }
-            let resolved = resolver(stem);
-            let context = get_link_context(content, raw);
-
-            let entry = Entry {
-                from_path: path.to_string(),
-                from_note: filename.to_string(),
-                from_title: title.clone(),
-                context,
-            };
-
-            if !resolved.is_empty() {
-                new_entries.push((resolved, entry.clone()));
-            }
-
-            // Also key by the raw name stem (e.g. "Meeting Notes") so that
-            // consumers searching by bare note-name stem can find entries
-            // even when the target isn't resolvable on disk yet.
-            let stem_key = format!("__stem__:{stem}");
-            new_entries.push((stem_key, entry));
-        }
-
-        let mut state = match self.inner.write() {
-            Ok(g) => g,
-            Err(poisoned) => {
-                log::warn!("backlinks index lock poisoned during update; recovering");
-                poisoned.into_inner()
-            }
-        };
-
-        remove_source(&mut state, path);
-
-        let mut keys = HashSet::new();
-        for (key, entry) in new_entries {
-            keys.insert(key.clone());
-            state.by_target.entry(key).or_default().push(entry);
-        }
-        state.outbound.insert(path.to_string(), keys);
+        let entries = entries_for(path, content, resolver);
+        self.write_source(None, false, path, Some(entries));
     }
 
     pub(crate) fn remove_note(&self, path: &str) {
-        let mut state = match self.inner.write() {
-            Ok(g) => g,
-            Err(poisoned) => {
-                log::warn!("backlinks index lock poisoned during remove; recovering");
-                poisoned.into_inner()
-            }
-        };
-        remove_source(&mut state, path);
+        self.write_source(None, false, path, None);
     }
 
     /// `old` and `new` are Forge-relative paths.
@@ -448,6 +508,59 @@ fn remove_source(state: &mut State, from_path: &str) {
     }
 }
 
+/// The `by_target` keys and entries one source contributes: resolved targets
+/// and raw `__stem__:` names both.
+fn entries_for(path: &str, content: &str, resolver: &Resolver) -> Vec<(String, Entry)> {
+    let filename = leaf(path);
+    let title = extract_title(content, filename);
+    let link_names = parse_wiki_links(content);
+
+    // Resolve targets and compute contexts (both slug-style and raw-name keys).
+    let mut new_entries: Vec<(String, Entry)> = Vec::new();
+
+    for raw in &link_names {
+        let stem = crate::wiki::link_stem(raw);
+        if stem.is_empty() {
+            continue;
+        }
+        let resolved = resolver(raw);
+        let context = get_link_context(content, raw);
+
+        let entry = Entry {
+            from_path: path.to_string(),
+            from_note: filename.to_string(),
+            from_title: title.clone(),
+            context,
+        };
+
+        if !resolved.is_empty() {
+            new_entries.push((resolved, entry.clone()));
+        }
+
+        // Also key by the raw name stem (e.g. "Meeting Notes") so that
+        // consumers searching by bare note-name stem can find entries
+        // even when the target isn't resolvable on disk yet.
+        let stem_key = format!("__stem__:{stem}");
+        new_entries.push((stem_key, entry));
+    }
+    new_entries
+}
+
+/// A rebuild's guards for one Forge-relative path: the body to index, or
+/// `None` when a rebuild would skip it.
+fn read_indexable(root: &Path, relative: &str) -> Option<String> {
+    let path = root.join(relative);
+    let readable = is_indexed_path(relative)
+        && fs::symlink_metadata(&path).is_ok_and(|meta| meta.is_file())
+        && crate::validation::validate_path_within_base(&path, root).is_ok()
+        && !crate::commands::notes::has_locked_sibling(&path)
+        && crate::cloud_forge::has_local_bytes(&path);
+    readable
+        .then(|| fs::read_to_string(&path).ok())
+        .flatten()
+        .map(|raw| crate::frontmatter::parse_note(&raw).body)
+}
+
 fn collect_md_files(dir: &Path, rel_dir: &str, recursive: bool, out: &mut Vec<(String, PathBuf)>) {
     if !fs::symlink_metadata(dir).is_ok_and(|m| m.is_dir()) {
         return;
@@ -506,6 +619,21 @@ mod tests {
         assert!(rows[1].context.contains("Label"));
         assert!(rows[2].context.contains("[[target.md]]"));
         assert!(index.get("targetmd.md", "targetmd").is_empty());
+    }
+
+    #[test]
+    fn wiki_index_keeps_literal_md_in_file_stems() {
+        let index = BacklinksIndex::new();
+        index.mark_ready_for_test();
+        index.update_note_with("notes/source.md", "[[target.md]]", &note_name_to_filename);
+        assert!(index.query("target.md.md").is_empty());
+        index.update_note_with(
+            "notes/source.md",
+            "[[target.md.md]]",
+            &note_name_to_filename,
+        );
+        assert_eq!(index.query("targetmd.md").len(), 1);
+        assert!(index.query("target.md").is_empty());
     }
 
     #[test]
@@ -1158,5 +1286,62 @@ mod tests {
         idx.update_note_with("a.md", "# A\n[[Target]]", &slug_resolver);
         idx.remove_all();
         assert_eq!(idx.get("target.md", "Target").len(), 0);
+    }
+
+    fn contexts(idx: &BacklinksIndex) -> Vec<String> {
+        idx.get("target.md", "Target")
+            .into_iter()
+            .map(|link| link.context)
+            .collect()
+    }
+
+    #[test]
+    fn a_retired_forges_late_write_never_reaches_the_next_forge() {
+        let root =
+            std::env::temp_dir().join(format!("moldavite-retired-{}", rand::random::<u64>()));
+        fs::create_dir_all(root.join("notes")).unwrap();
+        fs::write(root.join("notes/source.md"), "next Forge [[Target]]").unwrap();
+        let index = Arc::new(BacklinksIndex::new());
+        let retired = index.generation();
+
+        index.clone().prepare_rebuild(root.clone())();
+        index
+            .for_generation(retired)
+            .update_note("notes/source.md", "private snippet [[Target]]");
+        index.for_generation(retired).remove_note("notes/source.md");
+        index
+            .for_generation(retired)
+            .update_note("notes/other.md", "private snippet [[Target]]");
+
+        fs::remove_dir_all(&root).unwrap();
+        assert_eq!(sources(&index), ["notes/source.md"]);
+        assert!(contexts(&index)
+            .iter()
+            .all(|context| !context.contains("private")));
+    }
+
+    #[test]
+    fn a_note_saved_while_the_index_builds_survives_the_build() {
+        let root =
+            std::env::temp_dir().join(format!("moldavite-mid-build-{}", rand::random::<u64>()));
+        fs::create_dir_all(root.join("notes")).unwrap();
+        fs::write(root.join("notes/old.md"), "old [[Target]]").unwrap();
+        let index = Arc::new(BacklinksIndex::new());
+        let during = index.clone();
+        let notes = root.join("notes");
+        AFTER_COLLECT.with(|hook| {
+            *hook.borrow_mut() = Some(Box::new(move || {
+                fs::write(notes.join("new.md"), "new [[Target]]").unwrap();
+                during.update_note("notes/new.md", "new [[Target]]");
+                fs::remove_file(notes.join("old.md")).unwrap();
+                during.remove_note("notes/old.md");
+            }));
+        });
+
+        index.rebuild_from(|| Ok(root.clone()));
+
+        fs::remove_dir_all(&root).unwrap();
+        assert!(index.is_ready());
+        assert_eq!(sources(&index), ["notes/new.md"]);
     }
 }

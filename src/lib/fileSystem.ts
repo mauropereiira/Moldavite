@@ -454,6 +454,8 @@ function escapeHtmlAttribute(value: string): string {
     .replace(/>/g, '&gt;');
 }
 
+const IMAGE_BESIDE_BLOCK = /^(?:P|H[1-6]|BLOCKQUOTE|DIV|PRE|UL|OL|TABLE|HR)$/;
+
 // Add rule to preserve images as HTML with all attributes (width, alignment)
 turndownService.addRule('image', {
   filter: 'img',
@@ -473,7 +475,13 @@ turndownService.addRule('image', {
     if (width) attrs += ` width="${escapeHtmlAttribute(width)}"`;
     if (alignment) attrs += ` data-alignment="${escapeHtmlAttribute(alignment)}"`;
 
-    return `<img ${attrs}>`;
+    if (inline) return `<img ${attrs}>`;
+    // A tight list step takes its image on the next line, as 2.12 wrote it;
+    // a blank line there would make the whole list loose.
+    const separator = inTightListItem(element) ? '\n' : '\n\n';
+    const gap = (sibling: Element | null) =>
+      sibling && IMAGE_BESIDE_BLOCK.test(sibling.nodeName) ? separator : '';
+    return `${gap(element.previousElementSibling)}<img ${attrs}>${gap(element.nextElementSibling)}`;
   },
 });
 
@@ -864,10 +872,11 @@ DOMPurify.addHook('afterSanitizeAttributes', (node) => {
  */
 export function slugifyNoteName(name: string): string {
   const slug = name
-    .normalize('NFC')
-    .replace(/\.md$/, '')
-    .toLowerCase()
     .trim()
+    .replace(/\.md$/i, '')
+    .trimEnd()
+    .normalize('NFC')
+    .toLowerCase()
     .replace(/\s+/g, '-')
     .replace(/[^\p{Alphabetic}\p{N}-]/gu, '');
   return slug === '' ? 'untitled' : slug;
@@ -1351,7 +1360,7 @@ const INLINE_MARK = /\[\[|\\[\\`]|`+|<!--/g;
  */
 function wikiLinkHtml(text: string, target: string | undefined): string {
   const displayText = text.trim();
-  const filename = noteNameToFilename((target || text).trim());
+  const filename = noteNameToFilename(target || text);
   const attribute = (value: string) => escapeHtmlAttribute(value).replace(/\|/g, '&#124;');
   const rawTarget = target === undefined ? '' : ` data-raw-target="${attribute(target)}"`;
 
@@ -1481,13 +1490,67 @@ function renderToBody(markdown: string, lines?: string[], references?: unknown):
   const body = DOMPurify.sanitize(html, { ...DOMPURIFY_CONFIG, RETURN_DOM: true }) as HTMLElement;
   // The editor centres an image that names no alignment; saying so here makes
   // the image save the same before and after it passes through the editor.
-  for (const image of Array.from(body.querySelectorAll('img:not([data-alignment])'))) {
-    if (!isInlineImage(image)) image.setAttribute('data-alignment', 'center');
+  for (const image of Array.from(body.querySelectorAll('img'))) {
+    if (isInlineImage(image)) continue;
+    if (!image.hasAttribute('data-alignment')) image.setAttribute('data-alignment', 'center');
+    const parent = image.parentElement;
+    if (parent?.nodeName === 'LI') wrapStepText(parent);
+    else if (parent?.nodeName === 'P' && parent.parentElement?.nodeName === 'LI')
+      splitStepParagraph(parent);
   }
   const blocks = env.sourceBlocks;
   if (lines && blocks)
     withEscapes(markdown, () => attachSources(body, lines, blocks, env.references));
   return body;
+}
+
+/**
+ * A tight list step with an image on the line under it renders as
+ * `<li>step\n<img></li>`. The editor holds that as the step's paragraph and
+ * the image, so the text runs are given their paragraphs here: the Markdown
+ * worked out on load is then the Markdown the editor writes.
+ */
+function wrapStepText(item: Element): void {
+  const runs: Node[][] = [[]];
+  for (const child of Array.from(item.childNodes)) {
+    const standsAlone =
+      child.nodeType === Node.ELEMENT_NODE &&
+      (IMAGE_BESIDE_BLOCK.test(child.nodeName) ||
+        (child.nodeName === 'IMG' && !isInlineImage(child as Element)));
+    if (standsAlone) runs.push([]);
+    else runs[runs.length - 1].push(child);
+  }
+  for (const run of runs) {
+    if (!run.some((node) => node.nodeType === Node.ELEMENT_NODE || node.textContent?.trim())) {
+      for (const node of run) node.parentNode?.removeChild(node);
+      continue;
+    }
+    const paragraph = item.ownerDocument.createElement('p');
+    run[0].parentNode?.insertBefore(paragraph, run[0]);
+    for (const node of run) paragraph.appendChild(node);
+  }
+}
+
+/** The same for a loose list, whose step text sits in a paragraph: `<li><p>step\n<img></p></li>`. */
+function splitStepParagraph(paragraph: Element): void {
+  let run = paragraph.cloneNode(false) as Element;
+  const flush = () => {
+    if (run.childNodes.length && (run.children.length || run.textContent?.trim()))
+      paragraph.before(run);
+    run = paragraph.cloneNode(false) as Element;
+  };
+  const children = Array.from(paragraph.childNodes);
+  const alone = new Set(
+    children.filter((child) => child.nodeName === 'IMG' && !isInlineImage(child as Element))
+  );
+  for (const child of children) {
+    if (alone.has(child)) {
+      flush();
+      paragraph.before(child);
+    } else run.appendChild(child);
+  }
+  flush();
+  paragraph.remove();
 }
 
 const LEGACY_ASSET_URL = /(?:asset:\/\/|https?:\/\/asset\.localhost\/)/;

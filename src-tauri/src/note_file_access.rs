@@ -77,11 +77,14 @@ pub(crate) fn transaction<T: Send>(
     {
         let json = serde_json::to_string(requests).map_err(|error| error.to_string())?;
         native::transaction(&json, false, |paths| {
+            use unicode_normalization::UnicodeNormalization;
+            // Foundation returns decomposed paths, so compare canonically.
+            let nfc = |path: &Path| path.to_string_lossy().nfc().collect::<String>();
             if paths.len() != requests.len()
                 || paths
                     .iter()
                     .zip(requests)
-                    .any(|(path, request)| path != request.path)
+                    .any(|(path, request)| nfc(path) != nfc(request.path))
             {
                 return Err(
                     "A file moved during this operation. Refresh the Forge and try again.".into(),

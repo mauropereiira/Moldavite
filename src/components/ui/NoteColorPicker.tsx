@@ -7,30 +7,30 @@ import { useCloseMenus } from './Dropdown';
  * Each colour is a hue, not a finished background: the page is that hue washed
  * into the current theme's paper, so a tinted note belongs to whichever preset
  * and mode is showing instead of staying a cream page inside a blue app.
+ *
+ * `light` and `dark` are that wash over the Cream paper, worked out ahead of
+ * time for a WebKit without `color-mix()` (macOS 10.15), which would otherwise
+ * drop the colour altogether.
  */
 export const NOTE_COLORS = [
   { id: 'default', name: 'Default', tint: null },
-  { id: 'crystal', name: 'Crystal', tint: '#459a99' },
-  { id: 'moss', name: 'Moss', tint: '#459a80' },
-  { id: 'fern', name: 'Fern', tint: '#459d87' },
-  { id: 'forest', name: 'Forest', tint: '#328b80' },
-  { id: 'amber', name: 'Amber', tint: '#9c8e61' },
-  { id: 'gold', name: 'Gold', tint: '#a99a6e' },
-  { id: 'honey', name: 'Honey', tint: '#ac9a67' },
-  { id: 'bronze', name: 'Bronze', tint: '#968174' },
-  { id: 'earth', name: 'Earth', tint: '#907e87' },
-  { id: 'stone', name: 'Stone', tint: '#837e93' },
-  { id: 'clay', name: 'Clay', tint: '#967b87' },
-  { id: 'cosmos', name: 'Cosmos', tint: '#5168b9' },
-  { id: 'nebula', name: 'Nebula', tint: '#6462bf' },
-  { id: 'midnight', name: 'Midnight', tint: '#3e5599' },
+  { id: 'crystal', name: 'Crystal', tint: '#459a99', light: '#e5efe9', dark: '#202a24' },
+  { id: 'moss', name: 'Moss', tint: '#459a80', light: '#e5efe5', dark: '#202a21' },
+  { id: 'fern', name: 'Fern', tint: '#459d87', light: '#e5f0e6', dark: '#202b22' },
+  { id: 'forest', name: 'Forest', tint: '#328b80', light: '#e2ede5', dark: '#1d2821' },
+  { id: 'amber', name: 'Amber', tint: '#9c8e61', light: '#f1ede1', dark: '#2c291c' },
+  { id: 'gold', name: 'Gold', tint: '#a99a6e', light: '#f3efe3', dark: '#2e2a1e' },
+  { id: 'honey', name: 'Honey', tint: '#ac9a67', light: '#f3efe2', dark: '#2e2a1d' },
+  { id: 'bronze', name: 'Bronze', tint: '#968174', light: '#f0ece4', dark: '#2b271f' },
+  { id: 'earth', name: 'Earth', tint: '#907e87', light: '#efebe6', dark: '#2b2622' },
+  { id: 'stone', name: 'Stone', tint: '#837e93', light: '#eeebe8', dark: '#292623' },
+  { id: 'clay', name: 'Clay', tint: '#967b87', light: '#f0ebe6', dark: '#2b2622' },
+  { id: 'cosmos', name: 'Cosmos', tint: '#5168b9', light: '#e7e8ed', dark: '#222329' },
+  { id: 'nebula', name: 'Nebula', tint: '#6462bf', light: '#e9e7ee', dark: '#242229' },
+  { id: 'midnight', name: 'Midnight', tint: '#3e5599', light: '#e4e5e9', dark: '#1f2124' },
 ] as const;
 
-const TINT_STRENGTH = 14;
-
-function tinted(tint: string): string {
-  return `color-mix(in srgb, ${tint} ${TINT_STRENGTH}%, var(--bg-editor))`;
-}
+const NOTE_TINT_CLASS = 'note-tinted';
 
 export type NoteColorId = (typeof NOTE_COLORS)[number]['id'];
 
@@ -116,6 +116,7 @@ export function NoteColorPicker({
             {NOTE_COLORS.map((color) => {
               const isSelected = currentColorId === color.id;
               const isDefault = color.tint === null;
+              const swatch = getNoteTint(color.id);
 
               return (
                 <button
@@ -125,13 +126,13 @@ export function NoteColorPicker({
                     setIsOpen(false);
                     closeMenus?.();
                   }}
-                  className="relative w-9 h-9 transition-all"
+                  className={`relative w-9 h-9 transition-all ${swatch?.className ?? ''}`}
                   style={{
                     borderRadius: 'var(--radius-sm)',
                     border: isSelected
                       ? '2px solid var(--accent-primary)'
                       : '1px solid var(--border-default)',
-                    backgroundColor: isDefault ? 'var(--bg-inset)' : tinted(color.tint),
+                    ...(swatch?.style ?? { backgroundColor: 'var(--bg-inset)' }),
                   }}
                   title={color.name}
                   aria-label={color.name}
@@ -166,10 +167,22 @@ export function NoteColorPicker({
   );
 }
 
-export function getNoteBackgroundColor(
-  colorId: NoteColorId,
-  _isDark?: boolean
-): string | undefined {
+/**
+ * The class and custom properties that colour a surface. The background itself
+ * is set by `.note-tinted` in index.css, because an inline style cannot carry
+ * a fallback for a WebKit without `color-mix()`.
+ */
+export function getNoteTint(
+  colorId: NoteColorId
+): { className: string; style: React.CSSProperties } | undefined {
   const color = NOTE_COLORS.find((c) => c.id === colorId);
-  return color?.tint ? tinted(color.tint) : undefined;
+  if (!color || color.tint === null) return undefined;
+  return {
+    className: NOTE_TINT_CLASS,
+    style: {
+      '--note-tint': color.tint,
+      '--note-fallback-light': color.light,
+      '--note-fallback-dark': color.dark,
+    } as React.CSSProperties,
+  };
 }

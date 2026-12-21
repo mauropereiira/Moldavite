@@ -41,18 +41,37 @@ fn note_dir(forge_root: &Path, is_daily: bool, is_weekly: bool) -> PathBuf {
     }
 }
 
+fn note_kind(is_daily: bool, is_weekly: bool) -> &'static str {
+    if is_weekly {
+        "weekly"
+    } else if is_daily {
+        "daily"
+    } else {
+        "standalone"
+    }
+}
+
+/// The identity a note is locked under, in NFC. HFS+ lists names decomposed
+/// and other volumes keep whichever form was written, so the listed spelling
+/// of one note can differ in normalization between Forges.
 fn note_id(filename: &str, is_daily: bool, is_weekly: bool) -> String {
-    format!(
-        "{}:{}:",
-        if is_weekly {
-            "weekly"
-        } else if is_daily {
-            "daily"
-        } else {
-            "standalone"
-        },
-        filename
-    )
+    use unicode_normalization::UnicodeNormalization;
+    format!("{}:{}:", note_kind(is_daily, is_weekly), filename.nfc())
+}
+
+/// Identities a locked note may carry: the NFC form, then the listed and
+/// decomposed spellings, which notes locked before identities were
+/// normalized used.
+fn unlock_ids(filename: &str, is_daily: bool, is_weekly: bool) -> Vec<String> {
+    use unicode_normalization::UnicodeNormalization;
+    let mut ids = vec![note_id(filename, is_daily, is_weekly)];
+    for spelling in [filename.to_string(), filename.nfd().collect()] {
+        let id = format!("{}:{spelling}:", note_kind(is_daily, is_weekly));
+        if !ids.contains(&id) {
+            ids.push(id);
+        }
+    }
+    ids
 }
 
 fn locked_path(dir: &Path, filename: &str) -> PathBuf {
@@ -91,13 +110,147 @@ fn publish_locked(
     encrypted: &str,
 ) -> Result<(), String> {
     publish_replacement(original, locked, encrypted, "locked", |original, _| {
-        if fs::read(original)? != expected.as_bytes() {
-            return Err(std::io::Error::other(
-                "The note changed while locking. Try again.",
-            ));
+        let aside = move_aside(original)?;
+        match fs::read(&aside) {
+            Ok(captured) if captured == expected.as_bytes() => fs::remove_file(&aside),
+            Ok(captured) => {
+                put_back(&aside, original, &captured).map_err(std::io::Error::other)?;
+                Err(std::io::Error::other(
+                    "The note changed while locking. Try again.",
+                ))
+            }
+            Err(error) => {
+                restore(&aside, original);
+                Err(error)
+            }
         }
-        fs::remove_file(original)
     })
+}
+
+/// Take whatever file `path` names right now under a fresh hidden name. An
+/// outside write that lands after this gets a new file at `path`, which stays
+/// beside the locked form as a twin, instead of being removed unread.
+fn move_aside(path: &Path) -> std::io::Result<PathBuf> {
+    let name = path.file_name().unwrap_or_default().to_string_lossy();
+    let aside = path.with_file_name(format!(".{name}.{:016x}.aside", rand::random::<u64>()));
+    fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(&aside)?;
+    if let Err(error) = fs::rename(path, &aside) {
+        let _ = fs::remove_file(&aside);
+        return Err(error);
+    }
+    #[cfg(test)]
+    tests::AFTER_MOVE_ASIDE.with(|hook| hook.take().map(|hook| hook(path)));
+    Ok(aside)
+}
+
+/// Return a captured plaintext to its name, or keep it as a conflict copy when
+/// something new already took that name. Runs under the save lock.
+fn put_back(aside: &Path, original: &Path, bytes: &[u8]) -> Result<(), String> {
+    let moved = crate::persist::move_new(aside, original)
+        .map_err(|e| format!("Cannot put {} back: {e}", aside.display()))?;
+    if !moved {
+        crate::commands::notes::preserve_conflict_bytes_unlocked(original, bytes)?;
+        fs::remove_file(aside).map_err(|e| format!("Failed to remove unlocked copy: {e}"))?;
+    }
+    Ok(())
+}
+
+/// Best effort: whatever stays aside is recovered before the next lock or
+/// unlock of this note and when the Forge next opens.
+fn restore(aside: &Path, original: &Path) {
+    if !matches!(crate::persist::move_new(aside, original), Ok(true)) {
+        log::warn!("[locking] plaintext kept at {}", aside.display());
+    }
+}
+
+/// The note name an aside file was taken from: `.<name>.<16 hex>.aside`.
+fn aside_target(file_name: &str) -> Option<&str> {
+    let (name, id) = file_name
+        .strip_prefix('.')?
+        .strip_suffix(".aside")?
+        .rsplit_once('.')?;
+    (id.len() == 16 && id.bytes().all(|b| b.is_ascii_hexdigit()) && name.ends_with(".md"))
+        .then_some(name)
+}
+
+/// A crash between moving a plaintext aside and settling it leaves the aside
+/// file. Moving it back under its name gives the interrupted-lock twin every
+/// unlock already settles. If the name now holds other content it is kept as
+/// a conflict copy; it is only removed when identical to what is there.
+fn recover_aside(aside: &Path, original: &Path) -> Result<(), String> {
+    if !fs::symlink_metadata(aside).is_ok_and(|meta| meta.is_file()) {
+        return Ok(());
+    }
+    let fail = |e: std::io::Error| format!("Cannot recover {}: {e}", aside.display());
+    if crate::persist::move_new(aside, original).map_err(fail)? {
+        return Ok(());
+    }
+    let captured = fs::read(aside).map_err(fail)?;
+    if fs::read(original).ok().as_deref() != Some(&captured[..]) {
+        crate::commands::notes::preserve_conflict_bytes(original, &captured)?;
+    }
+    fs::remove_file(aside).map_err(fail)
+}
+
+/// Recover the aside files of one note. Runs under the Forge lock and before
+/// the save lock.
+fn recover_asides_of(original: &Path) {
+    let (Some(dir), Some(name)) = (original.parent(), original.file_name()) else {
+        return;
+    };
+    let Ok(entries) = fs::read_dir(dir) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let file_name = entry.file_name();
+        if aside_target(&file_name.to_string_lossy()) == Some(&*name.to_string_lossy()) {
+            if let Err(error) = recover_aside(&entry.path(), original) {
+                log::warn!("[locking] {error}");
+            }
+        }
+    }
+}
+
+/// Recover every aside file a crash left in the Forge. Returns how many.
+pub(crate) fn recover_asides(forge_root: &Path) -> usize {
+    let mut found = Vec::new();
+    for folder in ["daily", "weekly", "notes"] {
+        let walk = walkdir::WalkDir::new(forge_root.join(folder))
+            .follow_links(false)
+            .into_iter()
+            .filter_entry(|entry| {
+                entry.depth() == 0
+                    || !entry.file_type().is_dir()
+                    || !entry.file_name().to_string_lossy().starts_with('.')
+            });
+        for entry in walk.flatten() {
+            if !entry.file_type().is_file() {
+                continue;
+            }
+            if let Some(name) = aside_target(&entry.file_name().to_string_lossy()) {
+                found.push((
+                    entry.path().to_path_buf(),
+                    entry.path().with_file_name(name),
+                ));
+            }
+        }
+    }
+    for (aside, original) in &found {
+        let recovered = note_file_access::transaction(
+            &[Access::moving(aside, 1), Access::write(original)],
+            || {
+                let _forge = crate::persist::lock_forge(forge_root)?;
+                recover_aside(aside, original)
+            },
+        );
+        if let Err(error) = recovered {
+            log::warn!("[locking] {error}");
+        }
+    }
+    found.len()
 }
 
 /// What an unlock found beside the locked file.
@@ -118,20 +271,33 @@ fn settle_twin(original: &Path, filename: &str, decrypted: &str) -> Result<Twin,
     if !original.is_file() {
         return Ok(Twin::None);
     }
-    let bytes = fs::read(original).map_err(|e| format!("Failed to read unlocked copy: {e}"))?;
-    let twin = if bytes == decrypted.as_bytes() {
-        Twin::Removed
-    } else {
-        let name = crate::commands::notes::preserve_conflict_bytes(original, &bytes)?;
-        let rel = match filename.rsplit_once('/') {
-            Some((folder, _)) => format!("{folder}/{name}"),
-            None => name,
-        };
-        let body = crate::frontmatter::parse_note(&String::from_utf8_lossy(&bytes)).body;
-        Twin::Kept(rel, body)
+    let aside = match move_aside(original) {
+        Ok(aside) => aside,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(Twin::None),
+        Err(error) => return Err(format!("Failed to move unlocked copy aside: {error}")),
     };
-    fs::remove_file(original).map_err(|e| format!("Failed to remove unlocked copy: {e}"))?;
-    Ok(twin)
+    let bytes = match fs::read(&aside) {
+        Ok(bytes) => bytes,
+        Err(error) => {
+            restore(&aside, original);
+            return Err(format!("Failed to read unlocked copy: {error}"));
+        }
+    };
+    if bytes == decrypted.as_bytes() {
+        fs::remove_file(&aside).map_err(|e| format!("Failed to remove unlocked copy: {e}"))?;
+        return Ok(Twin::Removed);
+    }
+    let name =
+        crate::commands::notes::preserve_conflict_bytes(original, &bytes).inspect_err(|_| {
+            restore(&aside, original);
+        })?;
+    fs::remove_file(&aside).map_err(|e| format!("Failed to remove unlocked copy: {e}"))?;
+    let rel = match filename.rsplit_once('/') {
+        Some((folder, _)) => format!("{folder}/{name}"),
+        None => name,
+    };
+    let body = crate::frontmatter::parse_note(&String::from_utf8_lossy(&bytes)).body;
+    Ok(Twin::Kept(rel, body))
 }
 
 fn index_kept_twin(twin: &Twin, is_daily: bool, is_weekly: bool, index: &BacklinksIndex) {
@@ -189,6 +355,7 @@ pub(crate) fn lock_note_in(
         ],
         || {
             let _forge = crate::persist::lock_forge(forge_root)?;
+            recover_asides_of(&original_path);
             let _guard = crate::commands::notes::conflict_copy_lock()
                 .lock()
                 .map_err(|_| "Conflict-copy lock poisoned".to_string())?;
@@ -267,6 +434,8 @@ pub(crate) fn unlock_note_in(
     }
     let password = Zeroizing::new(password);
     let note_id = note_id(&filename, is_daily, is_weekly);
+    let ids = unlock_ids(&filename, is_daily, is_weekly);
+    let ids: Vec<&str> = ids.iter().map(String::as_str).collect();
 
     let rate_check = security::check_rate_limit(&note_id);
     if !rate_check.allowed {
@@ -284,6 +453,7 @@ pub(crate) fn unlock_note_in(
     let access = [Access::read(&locked_path), Access::deleting(&original_path)];
     let (content, twin) = note_file_access::transaction(&access, || {
         let _forge = crate::persist::lock_forge(forge_root)?;
+        recover_asides_of(&original_path);
         if !locked_path.exists() {
             return Err("Locked note not found".to_string());
         }
@@ -292,7 +462,7 @@ pub(crate) fn unlock_note_in(
         let encrypted = fs::read_to_string(&locked_path)
             .map_err(|e| format!("Failed to read locked note: {e}"))?;
 
-        match encryption::decrypt_note_content(&encrypted, &password, &note_id) {
+        match encryption::decrypt_note_content(&encrypted, &password, &ids) {
             Ok(content) => {
                 security::record_successful_attempt(&note_id);
                 validate_path_within_base(&original_path, &dir)
@@ -377,6 +547,8 @@ fn permanently_unlock_note_in(
     }
     let password = Zeroizing::new(password);
     let note_id = note_id(&filename, is_daily, is_weekly);
+    let ids = unlock_ids(&filename, is_daily, is_weekly);
+    let ids: Vec<&str> = ids.iter().map(String::as_str).collect();
 
     let rate_check = security::check_rate_limit(&note_id);
     if !rate_check.allowed {
@@ -398,6 +570,7 @@ fn permanently_unlock_note_in(
         ],
         || {
             let _forge = crate::persist::lock_forge(forge_root)?;
+            recover_asides_of(&original_path);
             if !locked_path.exists() {
                 return Err("Locked note not found".to_string());
             }
@@ -405,8 +578,7 @@ fn permanently_unlock_note_in(
                 .map_err(|_| "Invalid note path".to_string())?;
             let encrypted = fs::read_to_string(&locked_path)
                 .map_err(|e| format!("Failed to read locked note: {e}"))?;
-            let decrypted = match encryption::decrypt_note_content(&encrypted, &password, &note_id)
-            {
+            let decrypted = match encryption::decrypt_note_content(&encrypted, &password, &ids) {
                 Ok(content) => {
                     security::record_successful_attempt(&note_id);
                     content
@@ -508,6 +680,201 @@ pub(crate) fn is_note_locked(
 mod tests {
     use super::*;
     use std::time::{SystemTime, UNIX_EPOCH};
+
+    type AsideHook = Box<dyn FnOnce(&Path)>;
+    thread_local! {
+        pub(super) static AFTER_MOVE_ASIDE: std::cell::Cell<Option<AsideHook>> =
+            const { std::cell::Cell::new(None) };
+    }
+
+    fn write_after_move_aside(text: &'static str) {
+        AFTER_MOVE_ASIDE.with(|hook| {
+            hook.set(Some(Box::new(move |path: &Path| {
+                fs::write(path, text).unwrap()
+            })))
+        });
+    }
+
+    fn names_in(dir: &Path) -> Vec<String> {
+        let mut names: Vec<_> = fs::read_dir(dir)
+            .unwrap()
+            .flatten()
+            .map(|entry| entry.file_name().to_string_lossy().into_owned())
+            .collect();
+        names.sort();
+        names
+    }
+
+    #[cfg(unix)]
+    struct NoHardLinks;
+    #[cfg(unix)]
+    impl NoHardLinks {
+        fn on() -> Self {
+            crate::persist::NO_HARD_LINKS.set(true);
+            Self
+        }
+    }
+    #[cfg(unix)]
+    impl Drop for NoHardLinks {
+        fn drop(&mut self) {
+            crate::persist::NO_HARD_LINKS.set(false);
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn without_hard_links_a_lock_that_finds_an_edit_leaves_the_note_in_place() {
+        let root = temp_forge("aside-no-links-lock");
+        let dir = root.join("notes");
+        let original = dir.join("plan.md");
+        let locked = dir.join("plan.md.locked");
+        fs::write(&original, "B").unwrap();
+        let _links = NoHardLinks::on();
+        let result = publish_locked(&original, &locked, "A", "encrypted A");
+        let kept = fs::read_to_string(&original).ok();
+        let names = names_in(&dir);
+        fs::remove_dir_all(root).unwrap();
+        assert!(result.is_err());
+        assert_eq!(kept.as_deref(), Some("B"));
+        assert_eq!(names, ["Projects", "plan.md"]);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn without_hard_links_a_restore_returns_the_note_to_its_name() {
+        let root = temp_forge("aside-no-links-restore");
+        let dir = root.join("notes");
+        let original = dir.join("plan.md");
+        fs::write(&original, "B").unwrap();
+        let aside = move_aside(&original).unwrap();
+        let _links = NoHardLinks::on();
+        restore(&aside, &original);
+        let kept = fs::read_to_string(&original).ok();
+        let names = names_in(&dir);
+        fs::remove_dir_all(root).unwrap();
+        assert_eq!(kept.as_deref(), Some("B"));
+        assert_eq!(names, ["Projects", "plan.md"]);
+    }
+
+    #[test]
+    fn unlock_recovers_plaintext_a_crash_left_aside() {
+        let root = temp_forge("aside-crash");
+        let dir = root.join("notes");
+        fs::write(dir.join("plan.md"), "secret").unwrap();
+        let index = BacklinksIndex::new();
+        lock_note_in(&root, "plan.md".into(), "pw".into(), false, false, &index).unwrap();
+        fs::write(dir.join(".plan.md.0123456789abcdef.aside"), "edited").unwrap();
+        let unlocked =
+            unlock_note_in(&root, "plan.md".into(), "pw".into(), false, false, &index).unwrap();
+        let names = names_in(&dir);
+        let copy = unlocked
+            .conflict_copy
+            .as_deref()
+            .map(|name| fs::read_to_string(dir.join(name)).unwrap());
+        fs::remove_dir_all(root).unwrap();
+        assert_eq!(unlocked.content, "secret");
+        assert_eq!(copy.as_deref(), Some("edited"));
+        assert_eq!(names.len(), 3, "{names:?}");
+        assert!(
+            names.iter().all(|name| !name.ends_with(".aside")),
+            "{names:?}"
+        );
+    }
+
+    #[test]
+    fn opening_the_forge_recovers_every_aside_and_never_drops_a_different_copy() {
+        let root = temp_forge("aside-sweep");
+        let notes = root.join("notes");
+        let nested = notes.join("Projects");
+        fs::write(notes.join("free.md.locked"), "ciphertext").unwrap();
+        fs::write(notes.join(".free.md.00000000000000aa.aside"), "only copy").unwrap();
+        fs::write(nested.join("same.md"), "same").unwrap();
+        fs::write(nested.join(".same.md.00000000000000bb.aside"), "same").unwrap();
+        fs::write(root.join("daily/2026-01-01.md"), "newer").unwrap();
+        fs::write(
+            root.join("daily/.2026-01-01.md.00000000000000cc.aside"),
+            "older",
+        )
+        .unwrap();
+        fs::write(notes.join(".keep.txt.00000000000000dd.aside"), "not a note").unwrap();
+
+        let found = recover_asides(&root);
+        let read = |path: &str| fs::read_to_string(root.join(path)).ok();
+        let free = read("notes/free.md");
+        let same = read("notes/Projects/same.md");
+        let daily = names_in(&root.join("daily"));
+        let copies: Vec<_> = daily
+            .iter()
+            .filter(|name| name.contains("(conflict "))
+            .map(|name| read(&format!("daily/{name}")).unwrap())
+            .collect();
+        let leftovers = [names_in(&notes), names_in(&nested), daily.clone()].concat();
+        fs::remove_dir_all(&root).unwrap();
+
+        assert_eq!(found, 3);
+        assert_eq!(free.as_deref(), Some("only copy"));
+        assert_eq!(same.as_deref(), Some("same"));
+        assert_eq!(copies, ["older"]);
+        assert_eq!(daily.len(), 2, "{daily:?}");
+        let asides: Vec<_> = leftovers.iter().filter(|n| n.ends_with(".aside")).collect();
+        assert_eq!(asides, [".keep.txt.00000000000000dd.aside"]);
+    }
+
+    #[test]
+    fn lock_keeps_an_outside_write_that_lands_after_the_check() {
+        let root = temp_forge("aside-lock");
+        let dir = root.join("notes");
+        let original = dir.join("plan.md");
+        let locked = dir.join("plan.md.locked");
+        fs::write(&original, "A").unwrap();
+        write_after_move_aside("B");
+        let result = publish_locked(&original, &locked, "A", "encrypted A");
+        let kept = fs::read_to_string(&original).ok();
+        let names = names_in(&dir);
+        fs::remove_dir_all(root).unwrap();
+        assert_eq!(result, Ok(()));
+        assert_eq!(kept.as_deref(), Some("B"));
+        assert_eq!(names, ["Projects", "plan.md", "plan.md.locked"]);
+    }
+
+    #[test]
+    fn lock_keeps_both_a_changed_capture_and_a_newer_outside_write() {
+        let root = temp_forge("aside-lock-changed");
+        let dir = root.join("notes");
+        let original = dir.join("plan.md");
+        let locked = dir.join("plan.md.locked");
+        fs::write(&original, "B").unwrap();
+        write_after_move_aside("C");
+        let result = publish_locked(&original, &locked, "A", "encrypted A");
+        let kept = fs::read_to_string(&original).ok();
+        let names = names_in(&dir);
+        let copies: Vec<_> = names
+            .iter()
+            .filter(|name| name.contains("(conflict "))
+            .map(|name| fs::read_to_string(dir.join(name)).unwrap())
+            .collect();
+        fs::remove_dir_all(root).unwrap();
+        assert!(result.is_err());
+        assert_eq!(kept.as_deref(), Some("C"));
+        assert_eq!(copies, ["B"]);
+        assert_eq!(names.len(), 3, "{names:?}");
+    }
+
+    #[test]
+    fn unlock_keeps_an_outside_write_that_lands_after_the_twin_check() {
+        let root = temp_forge("aside-unlock");
+        let dir = root.join("notes");
+        let original = dir.join("plan.md");
+        fs::write(&original, "secret").unwrap();
+        write_after_move_aside("outside");
+        let twin = settle_twin(&original, "plan.md", "secret");
+        let kept = fs::read_to_string(&original).ok();
+        let names = names_in(&dir);
+        fs::remove_dir_all(root).unwrap();
+        assert_eq!(twin, Ok(Twin::Removed));
+        assert_eq!(kept.as_deref(), Some("outside"));
+        assert_eq!(names, ["Projects", "plan.md"]);
+    }
 
     #[test]
     fn safety_process_lock_waits_for_mcp_publication() {

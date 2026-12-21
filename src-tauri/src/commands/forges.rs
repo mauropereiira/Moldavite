@@ -92,12 +92,22 @@ fn ensure_forge_at(path: &Path) -> Result<PathBuf, String> {
 }
 
 pub(crate) fn ensure_active_forge() -> Result<PathBuf, String> {
-    if read_config().active_synced_forge {
-        return crate::cloud_forge::root();
-    }
-    let root = get_forges_root();
-    let name = get_active_forge_name();
-    ensure_forge_at(&root.join(name))
+    let forge = if read_config().active_synced_forge {
+        crate::cloud_forge::root()?
+    } else {
+        ensure_forge_at(&get_forges_root().join(get_active_forge_name()))?
+    };
+    recover_asides_soon(forge.clone());
+    Ok(forge)
+}
+
+fn recover_asides_soon(forge: PathBuf) {
+    tauri::async_runtime::spawn_blocking(move || {
+        let found = crate::commands::locking::recover_asides(&forge);
+        if found > 0 {
+            log::info!("[forge] recovered {found} note copies an interrupted lock left aside");
+        }
+    });
 }
 
 #[tauri::command]
@@ -195,6 +205,7 @@ pub(crate) async fn set_active_forge(
         cfg.active_synced_forge = true;
         write_config(&cfg)?;
         refresh_active_forge(&app, recent.inner().clone(), index.inner().clone(), target);
+        crate::cloud_forge::activated(&app);
         return Ok(name);
     }
     if !is_valid_forge_name(&name) {
@@ -242,6 +253,9 @@ pub(crate) fn refresh_active_forge(
         slot.replace(None);
     }
     recent.clear();
+    // Bump the index generation first: the new watcher's writes carry it, and
+    // a batch still in flight from the old one carries the previous one.
+    let rebuild = index.prepare_rebuild(target.clone());
     #[cfg(desktop)]
     match forge_watcher::spawn(app.clone(), recent.clone()) {
         Ok(handle) => {
@@ -252,13 +266,14 @@ pub(crate) fn refresh_active_forge(
         Err(e) => log::warn!("[forge] watcher respawn failed: {}", e),
     }
     // Rebuild the backlinks index off-thread so the UI doesn't block.
-    tauri::async_runtime::spawn_blocking(index.prepare_rebuild(target.clone()));
+    tauri::async_runtime::spawn_blocking(rebuild);
     // Swap the semantic index over to the new Forge (async, no-op if the
     // feature is disabled).
     crate::commands::semantic::on_forge_switched(app.clone());
     // The keyword index is per-Forge and lives outside the vault; reconcile
     // the incoming one off-thread. Search falls back to the scan until it lands.
     crate::activity_log::spawn_catch_up(target.clone());
+    recover_asides_soon(target.clone());
     crate::search_index::spawn_reconcile(target);
 }
 

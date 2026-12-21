@@ -3,6 +3,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   getLastPersistedMarkdown,
   markdownToHtml,
+  deleteNote,
   readNoteWithMeta,
   writeNote,
 } from '@/lib/fileSystem';
@@ -574,6 +575,47 @@ describe('focus re-check and the app’s own saves', () => {
     registerAutosavePendingProbe(() => null);
     useForgeStore.setState({ forges: [] });
   });
+
+  it.each([
+    ['daily/2026-07-31.md', '2026-07-31.md', true, false],
+    ['weekly/2026-W31.md', '2026-W31.md', false, true],
+  ])(
+    'stays quiet on return after %s was emptied, which deletes it',
+    async (id, filename, isDaily, isWeekly) => {
+      invokeMock.mockResolvedValueOnce({ content: 'A', color: null, contentHash: 'a' });
+      await readNoteWithMeta(filename, isDaily, isWeekly);
+      const emptied: Note = {
+        ...dailyTab(''),
+        id,
+        isDaily,
+        isWeekly,
+        date: isDaily ? '2026-07-31' : undefined,
+        week: isWeekly ? '2026-W31' : undefined,
+      };
+      useNoteStore.setState({ openTabs: [emptied], activeTabId: id, currentNote: emptied });
+      invokeMock.mockResolvedValueOnce(undefined);
+      await deleteNote(filename, isDaily, isWeekly, { guarded: true });
+
+      invokeMock.mockImplementation(async (command: string) => {
+        if (command === 'read_note') return { content: '', color: null, contentHash: 'empty' };
+        if (command === 'list_notes') return [];
+        return null;
+      });
+      const { unmount } = renderHook(() => useForgeWatcher());
+      await waitFor(() => expect(eventHandlers.has('icloud:changed')).toBe(true));
+      Object.defineProperty(document, 'visibilityState', { value: 'visible', configurable: true });
+      window.dispatchEvent(new Event('focus'));
+      await waitFor(() =>
+        expect(invokeMock.mock.calls.some(([command]) => command === 'list_notes')).toBe(true)
+      );
+      await new Promise((resolve) => setTimeout(resolve, 20));
+
+      expect(useToastStore.getState().toasts).toEqual([]);
+      expect(useNoteStore.getState().externallyChanged.size).toBe(0);
+      expect(useNoteStore.getState().openTabs.map((open) => open.id)).toEqual([id]);
+      unmount();
+    }
+  );
 
   async function openEdited() {
     invokeMock.mockResolvedValueOnce({ content: 'A', color: null, contentHash: 'a' });

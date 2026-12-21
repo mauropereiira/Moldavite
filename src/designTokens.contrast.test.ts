@@ -15,7 +15,7 @@ const PICKER = readFileSync(join(process.cwd(), 'src/components/ui/NoteColorPick
 const NOTE_TINTS = [...PICKER.matchAll(/id: '(\w+)', name: '\w+', tint: '(#[0-9a-f]{6})'/g)].map(
   (m) => ({ id: m[1], tint: m[2] })
 );
-const TINT_STRENGTH = Number(/const TINT_STRENGTH = (\d+);/.exec(PICKER)?.[1]) / 100;
+const TINT_STRENGTH = Number(/var\(--note-tint\) (\d+)%, var\(--bg-editor\)/.exec(CSS)?.[1]) / 100;
 
 function block(selector: string): Record<string, string> {
   const start = CSS.indexOf(`\n${selector} {`);
@@ -135,6 +135,21 @@ describe.each(themes)('$name', ({ isDark, tokens }) => {
         expect(
           contrast(over(tokens[name], ground, tokens), ground),
           `${name} on a ${id} note`
+        ).toBeGreaterThanOrEqual(4.5);
+      }
+    }
+  });
+
+  it('keeps them readable on the plain hex page an older WebKit paints instead', () => {
+    const pages = [...PICKER.matchAll(/light: '(#[0-9a-f]{6})', dark: '(#[0-9a-f]{6})'/g)].map(
+      (m) => hex(m[isDark ? 2 : 1])
+    );
+    expect(pages).toHaveLength(14);
+    for (const ground of pages) {
+      for (const name of ['--text-secondary', '--text-tertiary', '--text-muted', '--error']) {
+        expect(
+          contrast(over(tokens[name], ground, tokens), ground),
+          `${name} on a fallback page`
         ).toBeGreaterThanOrEqual(4.5);
       }
     }

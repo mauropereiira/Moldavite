@@ -4,7 +4,8 @@
 use std::collections::HashMap;
 use std::path::Path;
 
-const MAX_PATHS: usize = 1000;
+/// Each call runs synchronously; the frontend sends larger sets in batches.
+const MAX_PATHS: usize = 200;
 
 /// `None` for a note that is gone or has no color. A note whose contents are
 /// still in iCloud, or that is not a regular file, is left out rather than
@@ -14,13 +15,18 @@ pub(crate) fn get_note_colors(
     paths: Vec<String>,
 ) -> Result<HashMap<String, Option<String>>, String> {
     let root = crate::paths::get_notes_dir()?;
-    Ok(note_colors_in(&root, &paths))
+    note_colors_in(&root, &paths)
 }
 
-fn note_colors_in(root: &Path, paths: &[String]) -> HashMap<String, Option<String>> {
-    paths
+fn note_colors_in(
+    root: &Path,
+    paths: &[String],
+) -> Result<HashMap<String, Option<String>>, String> {
+    if paths.len() > MAX_PATHS {
+        return Err(format!("At most {MAX_PATHS} notes per request"));
+    }
+    Ok(paths
         .iter()
-        .take(MAX_PATHS)
         .filter_map(|rel| {
             let (category, relative) = rel.split_once('/')?;
             if !matches!(category, "daily" | "weekly" | "notes")
@@ -46,12 +52,23 @@ fn note_colors_in(root: &Path, paths: &[String]) -> HashMap<String, Option<Strin
             let raw = std::fs::read_to_string(&path).ok()?;
             Some((rel.clone(), crate::frontmatter::parse_note(&raw).color))
         })
-        .collect()
+        .collect())
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_request_over_the_batch_limit_is_refused_rather_than_cut_short() {
+        let root = std::env::temp_dir().join("moldavite-note-colors-limit");
+        let paths: Vec<String> = (0..=MAX_PATHS).map(|n| format!("notes/n{n}.md")).collect();
+        assert!(note_colors_in(&root, &paths).is_err());
+        assert_eq!(
+            note_colors_in(&root, &paths[..MAX_PATHS]).map(|colors| colors.len()),
+            Ok(MAX_PATHS)
+        );
+    }
 
     #[test]
     fn reads_only_the_named_notes_and_reports_the_ones_that_are_gone() {
@@ -91,7 +108,7 @@ mod tests {
         .iter()
         .map(|path| path.to_string())
         .collect();
-        let colors = note_colors_in(&root, &paths);
+        let colors = note_colors_in(&root, &paths).unwrap();
 
         let mut expected = HashMap::from([
             ("notes/Folder/a.md".to_string(), Some("blue".to_string())),

@@ -175,6 +175,15 @@ fn is_stale_note(item: &CloudItem) -> bool {
 }
 
 #[cfg(any(target_os = "macos", target_os = "ios", test))]
+fn stale_notes(items: &BTreeMap<String, CloudItem>) -> Vec<String> {
+    items
+        .values()
+        .filter(|item| is_stale_note(item))
+        .map(|item| item.path.clone())
+        .collect()
+}
+
+#[cfg(any(target_os = "macos", target_os = "ios", test))]
 fn apply_change(items: &mut BTreeMap<String, CloudItem>, change: &CloudChange) -> ChangeEffects {
     let mut effects = ChangeEffects::default();
     let conflicted =
@@ -191,17 +200,18 @@ fn apply_change(items: &mut BTreeMap<String, CloudItem>, change: &CloudChange) -
                 .filter(|item| conflicted(item))
                 .map(|item| item.path.clone())
                 .collect();
-            effects.downloads = items
-                .values()
-                .filter(|item| is_stale_note(item))
-                .map(|item| item.path.clone())
-                .collect();
+            effects.downloads = stale_notes(items);
         }
         ChangeKind::AccountChanged => effects.refresh_list = true,
         ChangeKind::Changed => {
             for item in &change.items {
                 let Some(previous) = items.insert(item.path.clone(), item.clone()) else {
                     effects.refresh_list = true;
+                    // iOS has no file watcher: a note or locked copy that
+                    // arrives with its bytes is announced here or never.
+                    if !item.is_directory && state_is_local(item.download_state) {
+                        effects.modified.push(item.path.clone());
+                    }
                     if conflicted(item) {
                         effects.conflicts.push(item.path.clone());
                     }
@@ -281,17 +291,23 @@ fn landed_bytes(
     change: &CloudChange,
     stamp_of: impl Fn(&str) -> Option<Stamp>,
 ) -> Vec<String> {
+    let notes = change
+        .items
+        .iter()
+        .filter(|item| !item.is_directory && is_note_item(&item.path));
     if change.kind != ChangeKind::Changed {
         stamps.clear();
+        if change.kind == ChangeKind::Initial {
+            for item in notes {
+                stamps.insert(item.path.clone(), stamp_of(&item.path));
+            }
+        }
         return Vec::new();
     }
     for path in &change.removed {
         stamps.remove(path);
     }
-    change
-        .items
-        .iter()
-        .filter(|item| !item.is_directory && is_note_item(&item.path))
+    notes
         .filter_map(|item| {
             let now = stamp_of(&item.path);
             let previous = stamps.insert(item.path.clone(), now)?;
@@ -308,7 +324,7 @@ fn landed_bytes(
 fn index_cloud_changes(
     root: &Path,
     paths: &[String],
-    backlinks: Option<&crate::backlinks_index::BacklinksIndex>,
+    backlinks: Option<crate::backlinks_index::ForgeBacklinks<'_>>,
 ) -> Vec<String> {
     let mut stale = Vec::new();
     for rel in paths {
@@ -340,21 +356,46 @@ fn index_cloud_changes(
     stale
 }
 
+/// A metadata batch whose snapshot update is done, waiting for the reads,
+/// indexing and events that follow it.
+#[cfg(any(target_os = "macos", target_os = "ios"))]
+struct Published {
+    change: CloudChange,
+    effects: ChangeEffects,
+    generation: Option<u64>,
+}
+
+#[cfg(any(target_os = "macos", target_os = "ios", test))]
+fn spawn_ordered<T: Send + 'static>(
+    name: &str,
+    mut handle: impl FnMut(T) + Send + 'static,
+) -> Option<std::sync::mpsc::Sender<T>> {
+    let (send, receive) = std::sync::mpsc::channel();
+    std::thread::Builder::new()
+        .name(name.into())
+        .spawn(move || receive.into_iter().for_each(&mut handle))
+        .map_err(|error| log::warn!("[icloud] could not start the change worker: {error}"))
+        .ok()?;
+    Some(send)
+}
+
+#[cfg(any(target_os = "macos", target_os = "ios", test))]
+fn merge_unique(modified: &mut Vec<String>, more: Vec<String>) {
+    let mut seen: std::collections::HashSet<String> = modified.iter().cloned().collect();
+    modified.extend(more.into_iter().filter(|path| seen.insert(path.clone())));
+}
+
+/// Runs on the main thread, which both platforms' metadata callbacks use: only
+/// the in-memory snapshot and readiness change here, so a connection that
+/// waits for the first pass still finds it listed. Everything that touches
+/// files runs in arrival order on one worker thread.
 #[cfg(any(target_os = "macos", target_os = "ios"))]
 fn changed(change: CloudChange) {
-    static STAMPS: Mutex<BTreeMap<String, Option<Stamp>>> = Mutex::new(BTreeMap::new());
-    let mut effects = match ITEMS.lock() {
+    static WORKER: OnceLock<Option<std::sync::mpsc::Sender<Published>>> = OnceLock::new();
+    let effects = match ITEMS.lock() {
         Ok(mut items) => apply_change(&mut items, &change),
         Err(_) => return,
     };
-    if let (Ok(root), Ok(mut stamps)) = (root(), STAMPS.lock()) {
-        for path in landed_bytes(&mut stamps, &change, |rel| local_stamp(&root.join(rel))) {
-            if !effects.modified.contains(&path) {
-                effects.modified.push(path);
-            }
-        }
-    }
-    let initial = change.kind == ChangeKind::Initial;
     if change.kind == ChangeKind::AccountChanged {
         if let Ok(mut readiness) = READINESS.lock() {
             *readiness = Readiness::Failed(
@@ -365,9 +406,42 @@ fn changed(change: CloudChange) {
     let Some(app) = APP.get() else {
         return;
     };
-    if initial && become_ready() {
+    if change.kind == ChangeKind::Initial && become_ready() {
         announce_late_ready(app);
     }
+    let batch = Published {
+        change,
+        effects,
+        generation: app
+            .try_state::<std::sync::Arc<crate::backlinks_index::BacklinksIndex>>()
+            .map(|index| index.generation()),
+    };
+    match WORKER.get_or_init(|| spawn_ordered("icloud-changes", publish)) {
+        Some(worker) => {
+            if let Err(std::sync::mpsc::SendError(batch)) = worker.send(batch) {
+                publish(batch);
+            }
+        }
+        None => publish(batch),
+    }
+}
+
+#[cfg(any(target_os = "macos", target_os = "ios"))]
+fn publish(batch: Published) {
+    static STAMPS: Mutex<BTreeMap<String, Option<Stamp>>> = Mutex::new(BTreeMap::new());
+    let Published {
+        change,
+        mut effects,
+        generation,
+    } = batch;
+    if let (Ok(root), Ok(mut stamps)) = (root(), STAMPS.lock()) {
+        let landed = landed_bytes(&mut stamps, &change, |rel| local_stamp(&root.join(rel)));
+        merge_unique(&mut effects.modified, landed);
+    }
+    let initial = change.kind == ChangeKind::Initial;
+    let Some(app) = APP.get() else {
+        return;
+    };
     if !is_active() {
         return;
     }
@@ -397,9 +471,15 @@ fn changed(change: CloudChange) {
     if let Ok(root) = root() {
         let paths: Vec<String> = external.iter().map(|path| path.to_string()).collect();
         let backlinks = app.try_state::<std::sync::Arc<crate::backlinks_index::BacklinksIndex>>();
-        let stale = index_cloud_changes(&root, &paths, backlinks.as_deref().map(|index| &**index));
+        let backlinks = backlinks
+            .as_deref()
+            .zip(generation)
+            .map(|(index, generation)| index.for_generation(generation));
+        let stale = index_cloud_changes(&root, &paths, backlinks);
         crate::semantic::service().notes_changed_in(stale, root);
     }
+    #[cfg(not(target_os = "ios"))]
+    let _ = generation;
     for path in external {
         let _ = app.emit(
             "forge:changed",
@@ -412,7 +492,39 @@ fn changed(change: CloudChange) {
     for path in effects.conflicts {
         resolve_conflicts(app, path);
     }
-    for path in effects.downloads {
+    request_downloads(effects.downloads);
+}
+
+/// Stale notes and conflicts found while a local Forge was active were never
+/// acted on; the synced Forge's activation does it.
+pub(crate) fn activated(app: &AppHandle) {
+    #[cfg(any(target_os = "macos", target_os = "ios"))]
+    {
+        let (downloads, conflicts): (Vec<String>, Vec<String>) = match ITEMS.lock() {
+            Ok(items) => (
+                stale_notes(&items),
+                items
+                    .values()
+                    .filter(|item| {
+                        item.has_conflicts && !item.is_directory && is_note_item(&item.path)
+                    })
+                    .map(|item| item.path.clone())
+                    .collect(),
+            ),
+            Err(_) => return,
+        };
+        for path in conflicts {
+            resolve_conflicts(app, path);
+        }
+        request_downloads(downloads);
+    }
+    #[cfg(not(any(target_os = "macos", target_os = "ios")))]
+    let _ = app;
+}
+
+#[cfg(any(target_os = "macos", target_os = "ios"))]
+fn request_downloads(paths: Vec<String>) {
+    for path in paths {
         tauri::async_runtime::spawn_blocking(move || {
             if let Err(error) = native::start_download(&path) {
                 log::warn!("[icloud] could not refresh {path}: {error}");
@@ -1319,6 +1431,79 @@ mod tests {
     }
 
     #[test]
+    fn a_note_or_locked_copy_first_seen_on_this_device_is_reported() {
+        let mut items = BTreeMap::new();
+        apply_change(&mut items, &change(ChangeKind::Initial, vec![], vec![]));
+        let effects = apply_change(
+            &mut items,
+            &change(
+                ChangeKind::Changed,
+                vec![
+                    at("notes/new.md", DownloadState::Current),
+                    at("notes/old.md.locked", DownloadState::Local),
+                    at("notes/remote.md", DownloadState::Pending),
+                    item("notes/Folder", true),
+                ],
+                vec![],
+            ),
+        );
+        assert!(effects.refresh_list);
+        assert_eq!(effects.modified, ["notes/new.md", "notes/old.md.locked"]);
+    }
+
+    #[test]
+    fn bytes_missing_at_launch_are_reported_when_they_land() {
+        let mut stamps = BTreeMap::new();
+        let disk = std::cell::Cell::new(None);
+        let initial = change(
+            ChangeKind::Initial,
+            vec![at("notes/a.md", DownloadState::Current)],
+            vec![],
+        );
+        assert!(landed_bytes(&mut stamps, &initial, |_| disk.get()).is_empty());
+        disk.set(Some(Stamp {
+            len: 4,
+            modified: Some(std::time::UNIX_EPOCH),
+        }));
+        let current = change(
+            ChangeKind::Changed,
+            vec![at("notes/a.md", DownloadState::Current)],
+            vec![],
+        );
+        assert_eq!(
+            landed_bytes(&mut stamps, &current, |_| disk.get()),
+            ["notes/a.md"]
+        );
+        assert!(landed_bytes(&mut stamps, &current, |_| disk.get()).is_empty());
+    }
+
+    #[test]
+    fn metadata_batches_are_handled_off_the_callers_thread_in_arrival_order() {
+        let (seen_tx, seen_rx) = std::sync::mpsc::channel();
+        let caller = std::thread::current().id();
+        let send = spawn_ordered("cloud-order-test", move |n: usize| {
+            seen_tx
+                .send((n, std::thread::current().id() != caller))
+                .unwrap();
+        })
+        .unwrap();
+        for n in 0..200 {
+            send.send(n).unwrap();
+        }
+        let seen: Vec<(usize, bool)> = (0..200).map(|_| seen_rx.recv().unwrap()).collect();
+        assert_eq!(seen, (0..200).map(|n| (n, true)).collect::<Vec<_>>());
+    }
+
+    #[test]
+    fn landed_paths_join_the_modified_list_once_each() {
+        let mut modified: Vec<String> = (0..20_000).map(|n| format!("notes/{n}.md")).collect();
+        let landed: Vec<String> = (10_000..30_000).map(|n| format!("notes/{n}.md")).collect();
+        merge_unique(&mut modified, landed);
+        assert_eq!(modified.len(), 30_000);
+        assert_eq!(modified[29_999], "notes/29999.md");
+    }
+
+    #[test]
     fn a_note_already_stale_at_launch_asks_for_its_newest_version() {
         let mut items = BTreeMap::new();
         let effects = apply_change(
@@ -1367,24 +1552,43 @@ mod tests {
         };
 
         std::fs::write(root.join("notes/a.md"), "see [[Target]]").unwrap();
-        let stale = index_cloud_changes(&root, &["notes/a.md".to_string()], Some(&backlinks));
+        let stale = index_cloud_changes(
+            &root,
+            &["notes/a.md".to_string()],
+            Some(backlinks.current()),
+        );
         assert_eq!(stale, ["notes/a.md"]);
         assert_eq!(sources(), ["notes/a.md"]);
 
         std::fs::write(root.join("notes/a.md.locked"), "ciphertext").unwrap();
-        index_cloud_changes(&root, &["notes/a.md".to_string()], Some(&backlinks));
+        index_cloud_changes(
+            &root,
+            &["notes/a.md".to_string()],
+            Some(backlinks.current()),
+        );
         assert!(sources().is_empty());
 
         std::fs::remove_file(root.join("notes/a.md.locked")).unwrap();
-        index_cloud_changes(&root, &["notes/a.md".to_string()], Some(&backlinks));
+        index_cloud_changes(
+            &root,
+            &["notes/a.md".to_string()],
+            Some(backlinks.current()),
+        );
         assert_eq!(sources(), ["notes/a.md"]);
         std::fs::remove_file(root.join("notes/a.md")).unwrap();
-        index_cloud_changes(&root, &["notes/a.md".to_string()], Some(&backlinks));
+        index_cloud_changes(
+            &root,
+            &["notes/a.md".to_string()],
+            Some(backlinks.current()),
+        );
         assert!(sources().is_empty());
 
-        assert!(
-            index_cloud_changes(&root, &["notes/Folder".to_string()], Some(&backlinks)).is_empty()
-        );
+        assert!(index_cloud_changes(
+            &root,
+            &["notes/Folder".to_string()],
+            Some(backlinks.current())
+        )
+        .is_empty());
         crate::search_index::delete_for(&root);
         let _ = std::fs::remove_dir_all(&root);
     }

@@ -102,6 +102,7 @@ fn waits_on_forge_scan(command: &str) -> bool {
     matches!(
         command,
         "get_all_note_colors"
+            | "get_note_colors"
             | "fix_note_permissions"
             | "get_backlinks"
             | "rescan_forge"
@@ -133,35 +134,54 @@ fn dispatch_note_io(
     handler: fn(tauri::ipc::Invoke) -> bool,
 ) -> impl Fn(tauri::ipc::Invoke) -> bool + Send + Sync + 'static {
     move |invoke| {
-        let command = invoke.message.command();
-        let coordinates_note_files = cfg!(any(target_os = "macos", target_os = "ios"))
-            && matches!(
-                command,
-                "read_note"
-                    | "write_note"
-                    | "lock_note"
-                    | "unlock_note"
-                    | "permanently_unlock_note"
-                    | "is_note_locked"
-                    | "icloud_download_note"
-                    | "move_note"
-                    | "delete_note"
-                    | "create_folder"
-                    | "delete_folder"
-                    | "set_note_color"
-                    | "read_loose_file"
-                    | "write_loose_file"
-                    | "stat_loose_file"
-                    | "add_loose_to_forge"
-                    | "add_dropped_to_forge"
-            );
-        if waits_on_forge_scan(command) || coordinates_note_files {
+        if runs_off_main(invoke.message.command()) {
             tauri::async_runtime::spawn_blocking(move || handler(invoke));
             true
         } else {
             handler(invoke)
         }
     }
+}
+
+fn runs_off_main(command: &str) -> bool {
+    let coordinates_note_files = cfg!(any(target_os = "macos", target_os = "ios"))
+        && matches!(
+            command,
+            "read_note"
+                | "is_note_locked"
+                | "icloud_download_note"
+                | "move_note"
+                | "create_folder"
+                | "delete_folder"
+                | "read_loose_file"
+                | "write_loose_file"
+                | "stat_loose_file"
+                | "add_loose_to_forge"
+                | "add_dropped_to_forge"
+        );
+    waits_on_forge_scan(command) || waits_on_save_locks(command) || coordinates_note_files
+}
+
+/// The Forge lock has no timeout: an MCP writer holding it, or a Merge holding
+/// the save mutex, would otherwise freeze the window for as long as it runs.
+/// Exports also read through file coordination and compress or derive keys.
+fn waits_on_save_locks(command: &str) -> bool {
+    matches!(
+        command,
+        "write_note"
+            | "delete_note"
+            | "move_note"
+            | "preserve_buffer_copy"
+            | "lock_note"
+            | "unlock_note"
+            | "permanently_unlock_note"
+            | "set_note_color"
+            | "export_single_note"
+            | "check_bulk_export"
+            | "write_binary_file"
+            | "export_notes"
+            | "export_encrypted_backup"
+    )
 }
 
 #[cfg(any(target_os = "macos", target_os = "ios"))]
@@ -711,8 +731,37 @@ mod tests {
     #[test]
     fn startup_walks_use_the_blocking_pool_but_listing_stays_ordered() {
         assert!(super::waits_on_forge_scan("get_all_note_colors"));
+        assert!(super::waits_on_forge_scan("get_note_colors"));
         assert!(super::waits_on_forge_scan("fix_note_permissions"));
         assert!(!super::waits_on_forge_scan("list_notes"));
+    }
+
+    #[test]
+    fn exports_and_forge_lock_waiters_leave_the_main_thread_on_every_platform() {
+        for command in [
+            "export_single_note",
+            "check_bulk_export",
+            "write_binary_file",
+            "export_notes",
+            "export_encrypted_backup",
+            "write_note",
+            "delete_note",
+            "preserve_buffer_copy",
+            "lock_note",
+            "unlock_note",
+            "permanently_unlock_note",
+            "set_note_color",
+        ] {
+            assert!(super::runs_off_main(command), "{command}");
+        }
+        for command in ["list_notes", "create_note"] {
+            assert!(!super::runs_off_main(command), "{command}");
+        }
+    }
+
+    #[test]
+    fn moving_a_note_waits_off_main_everywhere_because_it_rewrites_links_under_the_forge_lock() {
+        assert!(super::waits_on_save_locks("move_note"));
     }
 
     #[test]

@@ -6,13 +6,12 @@
 //! backups wrap the archive as one authenticated payload and keep passwords and
 //! plaintext buffers in zeroizing containers where possible.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::io::{Read as IoRead, Seek, Write as IoWrite};
 use std::path::Path;
 use std::path::PathBuf;
 use std::sync::Arc;
-use unicode_normalization::UnicodeNormalization;
 use walkdir::WalkDir;
 use zeroize::Zeroizing;
 use zip::write::SimpleFileOptions;
@@ -544,14 +543,7 @@ pub(super) fn write_export(
 }
 
 fn has_locked_twin(source: &Path) -> Result<bool, String> {
-    let locked = source.with_extension("md.locked");
-    match fs::symlink_metadata(&locked) {
-        Ok(_) => Ok(true),
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
-            Ok(crate::cloud_forge::is_remote_name(&locked))
-        }
-        Err(e) => Err(e.to_string()),
-    }
+    super::notes::locked_file_exists(&source.with_extension("md.locked"))
 }
 
 fn picker_path(input: &Path, ext: &str) -> Result<PathBuf, String> {
@@ -656,11 +648,7 @@ fn new_forge_name(root: &Path, path: &Path) -> Result<String, String> {
 }
 
 #[derive(Default)]
-struct DirectoryNames(HashMap<(usize, String), (usize, String)>);
-
-fn folded(name: &str) -> String {
-    name.nfc().collect::<String>().to_lowercase()
-}
+struct DirectoryNames(HashMap<(usize, String), usize>);
 
 impl DirectoryNames {
     fn check(&mut self, name: &str) -> Result<(), String> {
@@ -671,19 +659,10 @@ impl DirectoryNames {
                 break;
             }
             let next = self.0.len() + 1;
-            let (id, original) = self
-                .0
-                .entry((parent, folded(folder)))
-                .or_insert_with(|| (next, folder.to_owned()));
-            if *id > MAX_ARCHIVE_ENTRIES {
+            parent = *self.0.entry((parent, folder.to_owned())).or_insert(next);
+            if parent > MAX_ARCHIVE_ENTRIES {
                 return Err("Too many archive folders".into());
             }
-            if original != folder {
-                return Err(format!(
-                    "Archive folders collide: '{original}' and '{folder}'"
-                ));
-            }
-            parent = *id;
         }
         Ok(())
     }
@@ -837,10 +816,12 @@ fn extract_archive<R: IoRead + Seek>(
     archive: &mut ZipArchive<R>,
     staging: &Path,
 ) -> Result<(), String> {
+    let mut names = Vec::with_capacity(archive.len());
     for i in 0..archive.len() {
         let mut file = archive.by_index(i).map_err(|e| e.to_string())?;
         let name = file.name().map_err(|e| e.to_string())?.into_owned();
         let destination = staging.join(&name);
+        names.push(name.clone());
         if file.is_dir() {
             ensure_import_parent(staging, &destination.join("child"))?;
             continue;
@@ -876,7 +857,62 @@ fn extract_archive<R: IoRead + Seek>(
             Ok(())
         })?;
     }
+    let listed = walk_tree(staging)
+        .map(|item| Ok(item?.path().strip_prefix(staging).unwrap().to_path_buf()))
+        .collect::<Result<Vec<_>, String>>()?;
+    if let Some(path) = archive_spelling_conflict(names.iter().map(String::as_str), listed) {
+        return Err(format!(
+            "Archive path spelling conflict at '{}'",
+            path.display()
+        ));
+    }
     Ok(())
+}
+
+/// The archive path, or implicit parent, whose spelling the volume lost.
+///
+/// A volume may store a name in another Unicode normalization (HFS+ lists
+/// names decomposed), which keeps the note and its locked identity, since that
+/// is normalized too. Two archive spellings landing on one listed name, by
+/// case or normalization, merged distinct folders or notes and are refused.
+fn archive_spelling_conflict<'a>(
+    names: impl IntoIterator<Item = &'a str>,
+    listed: impl IntoIterator<Item = PathBuf>,
+) -> Option<PathBuf> {
+    use unicode_normalization::UnicodeNormalization;
+    // By component, so a Windows path's separators don't change the key.
+    let key = |path: &Path| {
+        path.components()
+            .map(|part| part.as_os_str().to_string_lossy())
+            .collect::<Vec<_>>()
+            .join("/")
+            .nfc()
+            .collect::<String>()
+    };
+    let mut expected: HashMap<String, HashSet<PathBuf>> = HashMap::new();
+    for name in names {
+        let mut prefix = PathBuf::new();
+        for part in Path::new(name).components() {
+            prefix.push(part);
+            expected
+                .entry(key(&prefix))
+                .or_default()
+                .insert(prefix.clone());
+        }
+    }
+    let mut found: HashMap<String, HashSet<PathBuf>> = HashMap::new();
+    for path in listed {
+        found.entry(key(&path)).or_default().insert(path);
+    }
+    expected.into_iter().find_map(|(key, spellings)| {
+        let on_disk = found.get(&key);
+        if on_disk.is_some_and(|disk| spellings.len() == 1 || spellings.is_subset(disk)) {
+            return None;
+        }
+        spellings
+            .into_iter()
+            .min_by_key(|spelling| on_disk.is_some_and(|disk| disk.contains(spelling)))
+    })
 }
 
 fn identical_images(left: &Path, right: &Path) -> std::io::Result<bool> {
@@ -896,11 +932,55 @@ fn identical_images(left: &Path, right: &Path) -> std::io::Result<bool> {
     }
 }
 
-fn merge_staged(staging: &Path, notes: &Path) -> Result<ImportResult, String> {
+fn check_folder_spellings<'a>(folders: impl Iterator<Item = &'a Path>) -> Result<(), String> {
+    let mut parents = HashMap::new();
+    for path in folders {
+        parents
+            .entry(path.parent().unwrap())
+            .or_insert_with(HashSet::new)
+            .insert(path.file_name().unwrap());
+    }
+    let mut seen = HashSet::new();
+    for (parent, mut names) in parents {
+        for entry in fs::read_dir(parent).map_err(|e| e.to_string())? {
+            let entry = entry.map_err(|e| e.to_string())?;
+            if !names.remove(entry.file_name().as_os_str()) {
+                continue;
+            }
+            let metadata = entry.metadata().map_err(|e| e.to_string())?;
+            #[cfg(unix)]
+            let id = {
+                use std::os::unix::fs::MetadataExt;
+                (metadata.dev(), metadata.ino())
+            };
+            #[cfg(not(unix))]
+            let id = entry.path().canonicalize().map_err(|e| e.to_string())?;
+            if !metadata.is_dir() || !seen.insert(id) {
+                return Err(format!("Conflicting folder '{}'", entry.path().display()));
+            }
+            if names.is_empty() {
+                break;
+            }
+        }
+        if let Some(name) = names.iter().next() {
+            return Err(format!(
+                "Folder spelling conflict at '{}'",
+                parent.join(name).display()
+            ));
+        }
+    }
+    Ok(())
+}
+
+fn merge_staged(
+    staging: &Path,
+    notes: &Path,
+    keep_staging: &mut bool,
+) -> Result<ImportResult, String> {
     let mut inventory = Inventory::default();
     let mut publish = Vec::new();
-    let mut scanned = std::collections::HashSet::new();
-    let mut folders = HashMap::new();
+    let mut existing = Vec::new();
+    let mut missing = Vec::new();
     for item in walk_tree(staging) {
         let item = item?;
         let relative = item
@@ -909,32 +989,16 @@ fn merge_staged(staging: &Path, notes: &Path) -> Result<ImportResult, String> {
             .map_err(|e| e.to_string())?;
         let dest = notes.join(relative);
         if item.file_type().is_dir() {
-            let parent = dest.parent().unwrap();
-            if scanned.insert(parent.to_owned()) && tree_exists(parent)? {
-                for entry in fs::read_dir(parent).map_err(|e| e.to_string())? {
-                    let entry = entry.map_err(|e| e.to_string())?;
-                    if entry.file_type().map_err(|e| e.to_string())?.is_dir() {
-                        let name = entry.file_name();
-                        folders.insert((parent.to_owned(), folded(&name.to_string_lossy())), name);
-                    }
-                }
+            if tree_exists(&dest)? {
+                existing.push(dest);
+            } else {
+                missing.push(dest);
             }
-            let existing = folders.get(&(
-                parent.to_owned(),
-                folded(&item.file_name().to_string_lossy()),
-            ));
-            if (tree_exists(&dest)? || existing.is_some())
-                && existing.map(|s| s.as_os_str()) != Some(item.file_name())
-            {
-                return Err(format!(
-                    "Folder spelling conflict at '{}'",
-                    relative.display()
-                ));
-            }
+            continue;
         } else if dest.is_dir() || dest.is_symlink() {
             return Err(format!("A directory blocks '{}'", relative.display()));
         }
-        if item.file_type().is_file() && destination_is_taken(&dest) {
+        if destination_is_taken(&dest) {
             if relative.starts_with("images") {
                 validate_path_within_base(&dest, notes)?;
                 if fs::metadata(&dest).map_err(|e| e.to_string())?.len()
@@ -952,19 +1016,22 @@ fn merge_staged(staging: &Path, notes: &Path) -> Result<ImportResult, String> {
             publish.push((item, dest));
         }
     }
+    check_folder_spellings(existing.iter().map(PathBuf::as_path))?;
     let images = notes.join("images");
     publish.sort_by_key(|(_, dest)| !dest.starts_with(&images));
     let mut installed = Vec::new();
     let result = (|| -> Result<(), String> {
+        for dest in &missing {
+            validate_path_within_base(dest, notes)?;
+            fs::create_dir(dest).map_err(|e| format!("Cannot add '{}': {e}", dest.display()))?;
+            installed.push(format!("{}/", dest.strip_prefix(notes).unwrap().display()));
+        }
+        check_folder_spellings(missing.iter().map(PathBuf::as_path))?;
         for (item, dest) in publish {
-            if item.file_type().is_dir() {
-                if !tree_exists(&dest)? {
-                    ensure_import_parent(notes, &dest.join("child"))?;
-                    installed.push(format!("{}/", dest.strip_prefix(notes).unwrap().display()));
-                }
-                continue;
+            validate_path_within_base(&dest, notes)?;
+            if dest.extension().is_some_and(|ext| ext == "locked") {
+                check_folder_spellings(dest.ancestors().skip(1).take_while(|path| *path != notes))?;
             }
-            ensure_import_parent(notes, &dest)?;
             if destination_is_taken(&dest) {
                 return Err("Destination changed during import".into());
             }
@@ -974,6 +1041,7 @@ fn merge_staged(staging: &Path, notes: &Path) -> Result<ImportResult, String> {
                 .to_string_lossy()
                 .replace(std::path::MAIN_SEPARATOR, "/");
             inventory.record(&name, item.metadata().map_err(|e| e.to_string())?.len())?;
+            *keep_staging = true;
             transfer_publish::install(item.path(), &dest)
                 .map_err(|e| format!("Cannot add '{name}': {e}"))?;
             installed.push(name);
@@ -1178,6 +1246,7 @@ fn process_archive<R: IoRead + Seek>(
         staging.file_name().unwrap().to_string_lossy()
     );
     let mut swapping = false;
+    let mut keep_staging = false;
     let result = (|| {
         extract_archive(&mut archive, &staging)?;
         #[cfg(test)]
@@ -1189,11 +1258,12 @@ fn process_archive<R: IoRead + Seek>(
             }
             fs::rename(&staging, &destination).map_err(|e| format!("Cannot publish Forge: {e}"))?;
         } else {
+            let _forge = crate::persist::lock_forge(notes)?;
             let _guard = super::notes::conflict_copy_lock()
                 .lock()
                 .map_err(|_| "Save lock poisoned")?;
             if merge {
-                return merge_staged(&staging, notes);
+                return merge_staged(&staging, notes, &mut keep_staging);
             }
             if super::notes::list_notes_in(&staging).is_empty() {
                 return Err("The archive contains no visible notes".into());
@@ -1214,6 +1284,7 @@ fn process_archive<R: IoRead + Seek>(
                 "{err}. {recovery}. Previous trees are in .rollback where available."
             ))
         }
+        Err(err) if keep_staging => return Err(format!("{err}. {recovery}")),
         Err(err) => {
             return match fs::remove_dir_all(&staging) {
                 Ok(()) => Err(err),
@@ -1761,12 +1832,13 @@ mod tests {
     impl TempDir {
         fn new(tag: &str) -> Self {
             let path = std::env::temp_dir().join(format!(
-                "moldavite-archive-{tag}-{}-{}",
+                "moldavite-archive-{tag}-{}-{}-{:016x}",
                 std::process::id(),
                 std::time::SystemTime::now()
                     .duration_since(std::time::UNIX_EPOCH)
                     .unwrap()
-                    .as_nanos()
+                    .as_nanos(),
+                rand::random::<u64>()
             ));
             fs::create_dir_all(&path).unwrap();
             Self(path)
