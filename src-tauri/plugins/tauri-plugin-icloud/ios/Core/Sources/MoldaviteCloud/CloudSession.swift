@@ -65,14 +65,14 @@ public final class CloudSession {
         let (documents, listed): (CloudDocuments?, [CloudItem]) = try {
             lock.lock()
             defer { lock.unlock() }
-            guard let documents = self.documents,
-                  url.path == documents.root.path || url.path.hasPrefix(documents.root.path + "/") else {
-                return (nil, [])
-            }
+            let path = CloudDocuments.withoutPrivatePrefix(url.path)
+            guard let documents = self.documents else { return (nil, []) }
+            let rootPath = CloudDocuments.withoutPrivatePrefix(documents.root.path)
+            guard path == rootPath || path.hasPrefix(rootPath + "/") else { return (nil, []) }
             try documents.validateIdentity()
             guard !invalidated else { throw CloudError.accountChanged }
             guard ready else { throw CloudError.preparing }
-            if url.path == documents.root.path { return (nil, []) }
+            if path == rootPath { return (nil, []) }
             guard let relative = documents.relativePath(for: url) else { throw CloudError.invalidPath }
             var candidates: [String] = []
             var candidate = relative

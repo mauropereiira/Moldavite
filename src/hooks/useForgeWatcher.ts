@@ -26,11 +26,19 @@ import {
   takeAgentWrite,
 } from '@/lib';
 import { getPendingAutosaveNoteId, resetAutosaveBaseline } from '@/lib/autosaveFlush';
-import { type CloudChangePayload, applyCloudChange, loadDownloadedNote } from '@/lib/cloudNotes';
+import {
+  type CloudChangePayload,
+  applyCloudChange,
+  isNotDownloadedError,
+  loadDownloadedNote,
+  requestCloudDownload,
+} from '@/lib/cloudNotes';
+import { isLooseNote } from '@/lib/looseId';
 import {
   markNoteTagsStale,
   useFolderStore,
   useForgeStore,
+  useNoteColorsStore,
   useNoteStore,
   useToastStore,
 } from '@/stores';
@@ -75,6 +83,8 @@ function noteAddress(relPath: string): NoteAddress | null {
 }
 
 function matchingOpenTab(relPath: string, address: NoteAddress, tabs: Note[]): Note | undefined {
+  const exact = tabs.find((tab) => tab.id === relPath);
+  if (exact) return exact;
   if (address.isDaily) {
     return tabs.find((tab) => tab.isDaily && tab.date === address.stem);
   }
@@ -96,6 +106,17 @@ function warnNoteMissing(tab: Note): void {
   const toasts = useToastStore.getState();
   if (toasts.toasts.some((toast) => toast.message === message)) return;
   toasts.addToast('warning', message);
+}
+
+function noteRelPath(tab: Note): string | null {
+  if (/^(notes|daily|weekly)\//.test(tab.id)) return tab.id;
+  if (tab.isDaily && tab.date) return `daily/${tab.date}.md`;
+  if (tab.isWeekly && tab.week) return `weekly/${tab.week}.md`;
+  return null;
+}
+
+function activeForgeIsSynced(): boolean {
+  return useForgeStore.getState().forges.some((forge) => forge.isActive && forge.isSynced);
 }
 
 function attributedClient(info: AgentWriteInfo | null): string | undefined {
@@ -164,7 +185,14 @@ export async function reconcileExternalNoteChange(relPath: string): Promise<void
   // Read without advancing the conflict base. The tab can become dirty while
   // IPC is in flight, in which case Keep mine still needs the older hash to
   // preserve this incoming disk version as a conflict copy.
-  const result = await readNoteSnapshot(address.filename, address.isDaily, address.isWeekly);
+  let result: NoteReadResult;
+  try {
+    result = await readNoteSnapshot(address.filename, address.isDaily, address.isWeekly);
+  } catch (error) {
+    if (!isNotDownloadedError(error)) throw error;
+    await requestCloudDownload(tab);
+    return;
+  }
   if (
     isPersistedNoteHash(address.filename, address.isDaily, address.isWeekly, result.contentHash)
   ) {
@@ -197,7 +225,11 @@ export async function reconcileExternalNoteChange(relPath: string): Promise<void
     .getState()
     .addToast(
       'success',
-      client ? `${client} updated this note.` : 'This note was updated on disk.'
+      client
+        ? `${client} updated this note.`
+        : activeForgeIsSynced()
+          ? 'Updated from another device'
+          : 'This note was updated on disk.'
     );
 }
 
@@ -244,6 +276,7 @@ export function useForgeWatcher(): void {
             .catch((err) => {
               console.error('[useForgeWatcher] refresh failed:', err);
             });
+          void useNoteColorsStore.getState().loadColors();
         }
         if (shouldRefreshForges) {
           void useForgeStore
@@ -306,8 +339,28 @@ export function useForgeWatcher(): void {
 
     void subscribe();
 
+    let lastRecheck = 0;
+    const recheckActiveNote = () => {
+      if (document.visibilityState === 'hidden') return;
+      const now = Date.now();
+      if (now - lastRecheck < 1000) return;
+      const state = useNoteStore.getState();
+      const tab = state.currentNote;
+      if (!tab || isLooseNote(tab) || state.unlockedNotes.has(tab.id)) return;
+      const relPath = noteRelPath(tab);
+      if (!relPath) return;
+      lastRecheck = now;
+      void reconcileExternalNoteChange(relPath).catch((err) => {
+        console.error('[useForgeWatcher] note recheck failed:', err);
+      });
+    };
+    document.addEventListener('visibilitychange', recheckActiveNote);
+    window.addEventListener('focus', recheckActiveNote);
+
     return () => {
       cancelled = true;
+      document.removeEventListener('visibilitychange', recheckActiveNote);
+      window.removeEventListener('focus', recheckActiveNote);
       if (refreshTimer.current !== null) {
         clearTimeout(refreshTimer.current);
         refreshTimer.current = null;
