@@ -114,7 +114,9 @@ pub(crate) fn save_template(input: SaveTemplateInput) -> Result<Template, String
     };
 
     let json = serde_json::to_string_pretty(&template).map_err(|e| e.to_string())?;
-    crate::persist::write_atomic(&template_path, json.as_bytes(), Some(0o600))?;
+    crate::note_file_access::write(&template_path, |coordinated| {
+        crate::persist::write_atomic(coordinated, json.as_bytes(), Some(0o600))
+    })?;
 
     Ok(template)
 }
@@ -144,7 +146,9 @@ pub(crate) fn update_template(id: String, input: SaveTemplateInput) -> Result<Te
     };
 
     let json = serde_json::to_string_pretty(&template).map_err(|e| e.to_string())?;
-    crate::persist::write_atomic(&template_path, json.as_bytes(), Some(0o600))?;
+    crate::note_file_access::write(&template_path, |coordinated| {
+        crate::persist::write_atomic(coordinated, json.as_bytes(), Some(0o600))
+    })?;
 
     Ok(template)
 }

@@ -117,7 +117,9 @@ A Forge is a directory. Keep several and switch between them.
 
 Real Markdown with YAML frontmatter. Point Dropbox, iCloud, git or nothing at
 all at it. Edit the files in another editor while Moldavite is open and it
-notices.
+notices. On iPhone and iPad, **Open folder…** opens a Forge from any folder in
+Files (On My iPhone, iCloud Drive, Dropbox, OneDrive, Google Drive, a USB drive
+or a server), so the Forges folder your Mac uses opens there too.
 
 Open Markdown outside a Forge with Open With, a file association, a window drop,
 or ⌘O (Ctrl+O). Editable files save where they are; **Add to Forge** creates a

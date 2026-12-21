@@ -483,6 +483,7 @@ pub(crate) struct SendJob {
     pub(crate) cache: PathBuf,
     pub(crate) selection: Option<Vec<String>>,
     pub(crate) device: String,
+    pub(crate) pin: crate::folder_forges::Pin,
 }
 
 impl WifiTransfer {
@@ -1224,11 +1225,16 @@ fn send(
 ) -> Result<(), Failure> {
     let dir = WorkDir::create(&job.cache, "out")?;
     let path = dir.0.join("transfer.zip");
-    let counts = export_import::write_transfer_archive(&job.notes, &path, job.selection.as_deref())
-        .map_err(|e| {
-            log::warn!("Wi-Fi transfer export failed: {e}");
-            Failure::new(FailureKind::Invalid, path_free(&e))
-        })?;
+    let counts = export_import::write_transfer_archive(
+        &job.notes,
+        &path,
+        job.selection.as_deref(),
+        &job.pin,
+    )
+    .map_err(|e| {
+        log::warn!("Wi-Fi transfer export failed: {e}");
+        Failure::new(FailureKind::Invalid, path_free(&e))
+    })?;
     let size = std::fs::metadata(&path)
         .map_err(|e| Failure::new(FailureKind::Disk, e.to_string()))?
         .len();
@@ -1468,14 +1474,16 @@ pub(crate) fn wifi_send<R: tauri::Runtime>(
 ) -> Result<Status, String> {
     main_only(&webview)?;
     let code = Zeroizing::new(code);
+    let (notes, pin) = crate::paths::get_notes_dir_for_job()?;
     state.send(
         &peer,
         &code,
         SendJob {
-            notes: crate::paths::get_notes_dir()?,
+            notes,
             cache: cache_dir(&webview)?,
             selection: paths,
             device,
+            pin,
         },
     )
 }

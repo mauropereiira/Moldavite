@@ -24,10 +24,7 @@ private struct FileAccess: Decodable {
     func validate(_ url: URL) throws {
         try CloudSession.shared.validateAccess(to: url, includingDescendants: mode == "move" || mode == "delete")
         let item = try CloudDocuments.inspect(url: url, path: path)
-        guard item.downloadState.hasLocalContents || item.downloadState == .missing else {
-            try? FileManager.default.startDownloadingUbiquitousItem(at: url)
-            throw CloudError.pendingDownload
-        }
+        try requireLocalContents(item, at: url, inFolder: FolderAccess.shared.covers(url))
     }
 }
 
@@ -53,7 +50,7 @@ public func accessTransaction(
             }
             try request.validate(intents[index].url)
         }
-        var cloud = forceCoordination
+        var cloud = forceCoordination || intents.contains { FolderAccess.shared.covers($0.url) }
         for intent in intents {
             var ancestor = intent.url
             while !cloud && ancestor.path != "/" {

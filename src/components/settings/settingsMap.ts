@@ -484,6 +484,20 @@ export const SETTINGS_TABS: SettingsTabSpec[] = [
     nav: 'Your data',
     groups: [
       {
+        id: 'folders',
+        label: 'Folders',
+        only: 'phone',
+        rows: [
+          {
+            id: 'folder-forges',
+            label: 'Forges in Files',
+            info: 'Open a Forge from any folder in Files: On My iPhone, iCloud Drive, Dropbox, OneDrive, Google Drive, a USB drive or a server. To use the same Forges on a Mac, choose the folder the Mac keeps them in.',
+            keys: 'open create folder files dropbox onedrive google drive usb sd card server smb on my iphone icloud drive sync location',
+            only: 'phone',
+          },
+        ],
+      },
+      {
         id: 'backups',
         label: 'Backups',
         rows: [

@@ -154,8 +154,17 @@ fn prepare_mobile_export(
         }
         MobileExport::Note { path } => {
             let source = export_note_source(notes, &path)?;
-            let content =
-                with_unlocked_source(&source, || fs::read(&source).map_err(|e| e.to_string()))?;
+            let content = with_unlocked_source(&source, || {
+                crate::note_file_access::read(&source, |read| {
+                    if read != source {
+                        return Err("The note moved during export".to_string());
+                    }
+                    if crate::cloud_forge::undelivered_within(read)? {
+                        return Err(UNDELIVERED.into());
+                    }
+                    fs::read(read).map_err(|e| e.to_string())
+                })
+            })?;
             crate::persist::write_atomic(&prepared.file, &content, Some(0o600))?;
         }
         MobileExport::Selection { paths } => {
@@ -183,6 +192,11 @@ fn export_note_source(notes: &Path, path: &str) -> Result<PathBuf, String> {
     validate_path_within_base(&source, &base).map_err(|_| "Invalid note path")?;
     if has_locked_twin(&source)? {
         return Err("Unlock the selected note before exporting".to_string());
+    }
+    if crate::folder_forges::Pin::of_job().is_folder()
+        && crate::cloud_forge::undelivered_within(&source)?
+    {
+        return Err(UNDELIVERED.into());
     }
     if !source.is_file() {
         return Err("Note not found".to_string());
@@ -212,11 +226,17 @@ fn export_selected_mobile_notes(
     let file = options.open(destination).map_err(|e| e.to_string())?;
     let mut archive = zip::ZipWriter::new(file);
     let mut inventory = Inventory::default();
+    let pin = crate::folder_forges::Pin::of_job();
     for (relative, source) in paths.iter().zip(sources) {
         with_unlocked_source(&source, || {
-            add_file(&mut archive, &mut inventory, &source, relative)
+            if pin.is_folder() {
+                add_delivered_file(&mut archive, &mut inventory, &source, relative)
+            } else {
+                add_file(&mut archive, &mut inventory, &source, relative)
+            }
         })?;
     }
+    pin.check()?;
     inventory.mark(&mut archive, "selection")?;
     archive
         .finish()
@@ -234,13 +254,17 @@ pub(crate) async fn export_mobile_document(
 ) -> Result<bool, String> {
     use tauri::Manager;
     use tauri_plugin_document_export::DocumentExportExt;
-    let notes = get_notes_dir()?;
+    let (notes, pin) = crate::paths::get_notes_dir_for_job()?;
     let cache = app.path().app_cache_dir().map_err(|e| e.to_string())?;
     let prepared = tauri::async_runtime::spawn_blocking(move || {
-        if matches!(request, MobileExport::Notes | MobileExport::Backup { .. }) {
-            require_local_files(&notes)?;
-        }
-        prepare_mobile_export(&notes, &cache, request)
+        pin.during(|| {
+            if matches!(request, MobileExport::Notes | MobileExport::Backup { .. }) {
+                require_local_files(&notes)?;
+            }
+            let prepared = prepare_mobile_export(&notes, &cache, request)?;
+            pin.check()?;
+            Ok::<_, String>(prepared)
+        })
     })
     .await
     .map_err(|e| e.to_string())??;
@@ -258,10 +282,14 @@ pub(crate) async fn export_mobile_document(
 pub(crate) async fn share_mobile_note(app: tauri::AppHandle, path: String) -> Result<bool, String> {
     use tauri::Manager;
     use tauri_plugin_document_export::DocumentExportExt;
-    let notes = get_notes_dir()?;
+    let (notes, pin) = crate::paths::get_notes_dir_for_job()?;
     let cache = app.path().app_cache_dir().map_err(|e| e.to_string())?;
     let prepared = tauri::async_runtime::spawn_blocking(move || {
-        prepare_mobile_export(&notes, &cache, MobileExport::Note { path })
+        pin.during(|| {
+            let prepared = prepare_mobile_export(&notes, &cache, MobileExport::Note { path })?;
+            pin.check()?;
+            Ok::<_, String>(prepared)
+        })
     })
     .await
     .map_err(|e| e.to_string())??;
@@ -464,7 +492,9 @@ fn walk_tree(root: &Path) -> impl Iterator<Item = Result<walkdir::DirEntry, Stri
         })
 }
 
-fn write_archive<W: IoWrite + Seek>(writer: W, notes: &Path) -> Result<(), String> {
+fn write_archive<W: IoWrite + Seek + Send>(writer: W, notes: &Path) -> Result<(), String> {
+    let pin = crate::folder_forges::Pin::of_job();
+    let folder = pin.is_folder();
     let mut zip = zip::ZipWriter::new(writer);
     let mut inventory = Inventory::default();
     for category in TREES {
@@ -476,11 +506,19 @@ fn write_archive<W: IoWrite + Seek>(writer: W, notes: &Path) -> Result<(), Strin
             .follow_root_links(false)
             .min_depth(1)
             .into_iter()
-            .filter_entry(|e| !e.file_name().to_string_lossy().starts_with('.'))
+            .filter_entry(|e| {
+                let name = e.file_name();
+                // A provider's stand-in for an undelivered note is hidden too.
+                !name.to_string_lossy().starts_with('.')
+                    || (folder && crate::cloud_forge::is_placeholder_name(name))
+            })
         {
             let entry = entry
                 .map_err(|e| format!("Cannot read Forge folder: {}", super::walk_error(&e)))?;
             let path = entry.path();
+            if folder && crate::cloud_forge::is_placeholder_name(entry.file_name()) {
+                return Err(UNDELIVERED.into());
+            }
             let relative = path.strip_prefix(notes).map_err(|e| e.to_string())?;
             let name = relative
                 .to_str()
@@ -498,7 +536,11 @@ fn write_archive<W: IoWrite + Seek>(writer: W, notes: &Path) -> Result<(), Strin
                 if path.extension().is_some_and(|ext| ext == "md") && has_locked_twin(path)? {
                     continue;
                 }
-                add_file(&mut zip, &mut inventory, path, &name)?;
+                if folder {
+                    add_delivered_file(&mut zip, &mut inventory, path, &name)?;
+                } else {
+                    add_file(&mut zip, &mut inventory, path, &name)?;
+                }
             } else {
                 return Err(format!("Unsupported file or link '{name}'"));
             }
@@ -506,7 +548,26 @@ fn write_archive<W: IoWrite + Seek>(writer: W, notes: &Path) -> Result<(), Strin
     }
     inventory.mark(&mut zip, "forge")?;
     zip.finish().map_err(|e| e.to_string())?;
-    Ok(())
+    pin.check()
+}
+
+/// [`add_file`] for a folder Forge: read under the file's coordination, and
+/// only once its provider has put it on this device.
+fn add_delivered_file<W: IoWrite + Seek + Send>(
+    zip: &mut zip::ZipWriter<W>,
+    inventory: &mut Inventory,
+    source: &Path,
+    name: &str,
+) -> Result<(), String> {
+    crate::note_file_access::read(source, |path| {
+        if path != source {
+            return Err(format!("'{name}' moved during export. Try again."));
+        }
+        if crate::cloud_forge::undelivered_within(path)? {
+            return Err(UNDELIVERED.into());
+        }
+        add_file(zip, inventory, path, name)
+    })
 }
 
 pub(super) fn read_export_source(source: &Path) -> Result<String, String> {
@@ -1149,10 +1210,17 @@ fn destination_is_taken(destination: &Path) -> bool {
     }
 }
 
-fn create_import_staging_dir(notes_dir: &Path) -> Result<PathBuf, String> {
-    let parent = notes_dir
-        .parent()
-        .ok_or_else(|| "Forge has no parent directory".to_string())?;
+/// A hidden staging folder beside the Forge, or inside it when `inside`: a
+/// folder Forge's access covers only the picked folder, so staging beside it
+/// could fail or land somewhere the person never chose.
+fn create_import_staging_dir(notes_dir: &Path, inside: bool) -> Result<PathBuf, String> {
+    let parent = if inside {
+        notes_dir
+    } else {
+        notes_dir
+            .parent()
+            .ok_or_else(|| "Forge has no parent directory".to_string())?
+    };
     let forge_name = notes_dir
         .file_name()
         .and_then(|name| name.to_str())
@@ -1263,6 +1331,93 @@ fn swap_import_subdirs(notes_dir: &Path, staging_root: &Path) -> Result<(), Stri
     Ok(())
 }
 
+/// A staging folder in the app's own storage, for an archive bound for a
+/// folder Forge: nothing is extracted into a shared folder before it is
+/// approved, a decrypted backup's skipped notes included.
+fn create_private_import_dir() -> Result<PathBuf, String> {
+    let base = std::env::temp_dir();
+    for _ in 0..32 {
+        let path = base.join(format!(
+            ".moldavite-private-import-{:016x}",
+            rand::random::<u64>()
+        ));
+        #[cfg_attr(not(unix), allow(unused_mut))]
+        let mut builder = fs::DirBuilder::new();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::DirBuilderExt;
+            builder.mode(0o700);
+        }
+        match builder.create(&path) {
+            Ok(()) => return Ok(path),
+            Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => continue,
+            Err(error) => {
+                return Err(format!(
+                    "Failed to create import staging directory: {error}"
+                ))
+            }
+        }
+    }
+    Err("Failed to reserve an import staging directory".to_string())
+}
+
+/// Every path under `root` with its kind and, for a file, its bytes' digest.
+fn tree_contents(
+    root: &Path,
+) -> Result<std::collections::BTreeMap<PathBuf, Option<[u8; 32]>>, String> {
+    use sha2::{Digest, Sha256};
+    let mut contents = std::collections::BTreeMap::new();
+    for item in walk_tree(root) {
+        let item = item?;
+        let relative = item
+            .path()
+            .strip_prefix(root)
+            .map_err(|e| e.to_string())?
+            .to_path_buf();
+        if item.file_type().is_dir() {
+            contents.insert(relative, None);
+            continue;
+        }
+        if !item.file_type().is_file() {
+            return Err("Unsupported file in import".into());
+        }
+        let mut file = fs::File::open(item.path()).map_err(|e| e.to_string())?;
+        let mut digest = Sha256::new();
+        let mut buffer = [0u8; 64 * 1024];
+        loop {
+            let read = file.read(&mut buffer).map_err(|e| e.to_string())?;
+            if read == 0 {
+                break;
+            }
+            digest.update(&buffer[..read]);
+        }
+        contents.insert(relative, Some(digest.finalize().into()));
+    }
+    Ok(contents)
+}
+
+/// Copy the approved trees from private staging into `grant`, inside the
+/// folder Forge, where they can be swapped in by rename.
+fn stage_in_grant(private: &Path, grant: &Path) -> Result<(), String> {
+    for item in walk_tree(private) {
+        let item = item?;
+        let relative = item
+            .path()
+            .strip_prefix(private)
+            .map_err(|e| e.to_string())?;
+        if relative.as_os_str().is_empty() {
+            continue;
+        }
+        let destination = grant.join(relative);
+        if item.file_type().is_dir() {
+            crate::paths::create_private_dir_all(&destination).map_err(|e| e.to_string())?;
+        } else {
+            transfer_publish::copy_new(item.path(), &destination)?;
+        }
+    }
+    Ok(())
+}
+
 fn process_archive<R: IoRead + Seek>(
     mut archive: ZipArchive<R>,
     notes: &Path,
@@ -1270,7 +1425,9 @@ fn process_archive<R: IoRead + Seek>(
     path: &Path,
     transfer: Option<Transfer>,
     merge: bool,
+    pin: &crate::folder_forges::Pin,
 ) -> Result<Outcome, String> {
+    let folder = pin.is_folder();
     let (preview, confirmed) = preflight_archive(&mut archive, notes, root, path)?;
     let new = matches!(transfer, Some(Transfer::New { .. }));
     let merge = match transfer {
@@ -1298,11 +1455,14 @@ fn process_archive<R: IoRead + Seek>(
     } else {
         notes.to_owned()
     };
-    let staging = create_import_staging_dir(&destination)?;
-    let recovery = format!(
-        "Recovery folder next to the Forge: {}",
-        staging.file_name().unwrap().to_string_lossy()
-    );
+    let inside = !new && folder;
+    let staging = if inside {
+        create_private_import_dir()?
+    } else {
+        create_import_staging_dir(&destination, false)?
+    };
+    // For a folder Forge, the approved trees copied into it for the swap.
+    let mut grant: Option<PathBuf> = None;
     let mut swapping = false;
     let mut keep_staging = false;
     let result = (|| {
@@ -1316,26 +1476,71 @@ fn process_archive<R: IoRead + Seek>(
             }
             fs::rename(&staging, &destination).map_err(|e| format!("Cannot publish Forge: {e}"))?;
         } else {
-            let _forge = crate::persist::lock_forge(notes)?;
-            let _guard = super::notes::conflict_copy_lock()
-                .lock()
-                .map_err(|_| "Save lock poisoned")?;
-            if merge {
-                return merge_staged(&staging, notes, &mut keep_staging);
+            // Coordinated on the whole Forge first, as every note write is,
+            // so other apps and the provider see one change, then locked.
+            let access = [crate::note_file_access::Access::write(notes)];
+            let merged = crate::note_file_access::transaction(&access, || {
+                let _forge = crate::persist::lock_forge(notes)?;
+                let _guard = super::notes::conflict_copy_lock()
+                    .lock()
+                    .map_err(|_| "Save lock poisoned")?;
+                pin.check()?;
+                require_delivered(notes, folder)?;
+                if merge {
+                    return merge_staged(&staging, notes, &mut keep_staging).map(Some);
+                }
+                if super::notes::list_notes_in(&staging).is_empty() {
+                    return Err("The archive contains no visible notes".into());
+                }
+                preserve_templates(&staging, notes)?;
+                let publishing = if inside {
+                    let staged = create_import_staging_dir(notes, true)?;
+                    grant = Some(staged.clone());
+                    stage_in_grant(&staging, &staged)?;
+                    #[cfg(test)]
+                    tests::transfer::HOOK.get()("staged", notes, &staged);
+                    if tree_contents(&staged)? != tree_contents(&staging)? {
+                        return Err(
+                            "The files to import changed before they were added. Nothing was replaced."
+                                .into(),
+                        );
+                    }
+                    staged
+                } else {
+                    staging.clone()
+                };
+                if live_inventory(notes)?.2 != confirmed {
+                    return Err("The Forge changed during extraction. Preview it again.".into());
+                }
+                pin.check()?;
+                swapping = true;
+                swap_import_subdirs(notes, &publishing).map(|()| None)
+            })?;
+            if let Some(counts) = merged {
+                return Ok(counts);
             }
-            if super::notes::list_notes_in(&staging).is_empty() {
-                return Err("The archive contains no visible notes".into());
-            }
-            preserve_templates(&staging, notes)?;
-            if live_inventory(notes)?.2 != confirmed {
-                return Err("The Forge changed during extraction. Preview it again.".into());
-            }
-            swapping = true;
-            swap_import_subdirs(notes, &staging)?;
         }
         Ok(preview.counts)
     })();
-    let rollback = staging.join(".rollback");
+    // The private extraction is never recovery data: the archive still holds it.
+    let kept = if inside {
+        let _ = fs::remove_dir_all(&staging);
+        keep_staging = false;
+        grant
+    } else {
+        Some(staging)
+    };
+    let recovery = kept.as_ref().map_or_else(String::new, |kept| {
+        format!(
+            "Recovery folder {} the Forge: {}",
+            if inside { "inside" } else { "next to" },
+            kept.file_name().unwrap().to_string_lossy()
+        )
+    });
+    let rollback = kept
+        .as_ref()
+        .map_or_else(PathBuf::new, |kept| kept.join(".rollback"));
+    let remove_kept = || kept.as_ref().map_or(Ok(()), fs::remove_dir_all);
     let counts = match result {
         Err(err) if swapping => {
             return Err(format!(
@@ -1344,7 +1549,7 @@ fn process_archive<R: IoRead + Seek>(
         }
         Err(err) if keep_staging => return Err(format!("{err}. {recovery}")),
         Err(err) => {
-            return match fs::remove_dir_all(&staging) {
+            return match remove_kept() {
                 Ok(()) => Err(err),
                 Err(cleanup) => Err(format!("{err}. Cleanup failed: {cleanup}. {recovery}")),
             };
@@ -1360,7 +1565,7 @@ fn process_archive<R: IoRead + Seek>(
             "The previous files changed or could not be verified. {recovery}/.rollback"
         ))
     } else {
-        fs::remove_dir_all(&staging)
+        remove_kept()
             .err()
             .map(|e| format!("Import complete, but cleanup failed: {e}. {recovery}"))
     };
@@ -1416,6 +1621,7 @@ fn open_archive<R: IoRead + Seek>(mut reader: R) -> Result<ZipArchive<R>, String
     Ok(archive)
 }
 
+#[cfg(test)]
 fn transfer_file(
     notes: &Path,
     root: &Path,
@@ -1423,6 +1629,39 @@ fn transfer_file(
     password: Option<&str>,
     transfer: Option<Transfer>,
     merge: bool,
+) -> Result<Outcome, String> {
+    transfer_file_pinned(
+        notes,
+        root,
+        input,
+        password,
+        transfer,
+        merge,
+        &crate::folder_forges::Pin::none(),
+    )
+}
+
+/// `pin`: the folder session the job started in, if the Forge is a folder Forge.
+fn transfer_file_pinned(
+    notes: &Path,
+    root: &Path,
+    input: &Path,
+    password: Option<&str>,
+    transfer: Option<Transfer>,
+    merge: bool,
+    pin: &crate::folder_forges::Pin,
+) -> Result<Outcome, String> {
+    pin.during(|| transfer_file_in(notes, root, input, password, transfer, merge, pin))
+}
+
+fn transfer_file_in(
+    notes: &Path,
+    root: &Path,
+    input: &Path,
+    password: Option<&str>,
+    transfer: Option<Transfer>,
+    merge: bool,
+    pin: &crate::folder_forges::Pin,
 ) -> Result<Outcome, String> {
     if let Some(password) = password {
         #[cfg(target_os = "ios")]
@@ -1434,12 +1673,12 @@ fn transfer_file(
         let path = picker_path(input, "moldavite-backup")?;
         let data = read_backup(&path, password)?;
         let archive = open_archive(std::io::Cursor::new(data.as_slice()))?;
-        process_archive(archive, notes, root, &path, transfer, merge)
+        process_archive(archive, notes, root, &path, transfer, merge, pin)
     } else {
         let path = picker_path(input, "zip")?;
         let file = fs::File::open(&path).map_err(|e| e.to_string())?;
         let archive = open_archive(file)?;
-        process_archive(archive, notes, root, &path, transfer, merge)
+        process_archive(archive, notes, root, &path, transfer, merge, pin)
     }
 }
 
@@ -1449,14 +1688,15 @@ pub(crate) fn write_transfer_archive(
     notes: &Path,
     destination: &Path,
     selection: Option<&[String]>,
+    pin: &crate::folder_forges::Pin,
 ) -> Result<ImportResult, String> {
-    match selection {
-        Some(paths) => export_selected_mobile_notes(notes, destination, paths)?,
+    pin.during(|| match selection {
+        Some(paths) => export_selected_mobile_notes(notes, destination, paths),
         None => {
             require_local_files(notes)?;
-            export_notes_from(notes, destination)?;
+            export_notes_from(notes, destination)
         }
-    }
+    })?;
     let archive = open_archive(fs::File::open(destination).map_err(|e| e.to_string())?)?;
     let marker = archive
         .comment()
@@ -1522,9 +1762,12 @@ pub(crate) fn transfer_received(
     root: &Path,
     path: &Path,
     transfer: Transfer,
+    pin: &crate::folder_forges::Pin,
 ) -> Result<Outcome, String> {
-    let archive = open_archive(fs::File::open(path).map_err(|e| e.to_string())?)?;
-    process_archive(archive, notes, root, path, Some(transfer), false)
+    pin.during(|| {
+        let archive = open_archive(fs::File::open(path).map_err(|e| e.to_string())?)?;
+        process_archive(archive, notes, root, path, Some(transfer), false, pin)
+    })
 }
 
 #[cfg(test)]
@@ -1643,7 +1886,26 @@ fn folder_preview(selected: &Path, root: &Path, current: &str) -> Result<FolderP
     })
 }
 
+/// A folder Forge's trees must all be on this device before they are copied
+/// out or replaced: a provider can list a note, or a whole folder, before it
+/// delivers it, and a tree that couldn't be read is not known to be complete.
+const UNDELIVERED: &str =
+    "Some notes in this folder aren't on this device yet. Download them in Files, then try again.";
+
+fn require_delivered(notes: &Path, folder: bool) -> Result<(), String> {
+    if !folder {
+        return Ok(());
+    }
+    for tree in TREES {
+        if crate::cloud_forge::undelivered_within(&notes.join(tree))? {
+            return Err(UNDELIVERED.into());
+        }
+    }
+    Ok(())
+}
+
 fn require_local_files(notes: &Path) -> Result<(), String> {
+    require_delivered(notes, crate::folder_forges::Pin::of_job().is_folder())?;
     if crate::persist::try_read_config()?.active_synced_forge {
         for item in crate::cloud_forge::snapshot()? {
             if item.is_directory {
@@ -1710,14 +1972,15 @@ async fn run_import(
         app,
         recent,
         index,
-        move |notes, root, transfer| {
-            transfer_file(
+        move |notes, root, transfer, pin| {
+            transfer_file_pinned(
                 notes,
                 root,
                 Path::new(&path),
                 password.as_ref().map(|p| p.as_str()),
                 transfer,
                 merge,
+                pin,
             )
         },
     )
@@ -1736,8 +1999,8 @@ pub(crate) async fn import_received(
         app,
         recent,
         index,
-        move |notes, root, transfer| {
-            transfer_received(notes, root, &path, transfer.ok_or("Preview first")?)
+        move |notes, root, transfer, pin| {
+            transfer_received(notes, root, &path, transfer.ok_or("Preview first")?, pin)
         },
     )
     .await
@@ -1748,9 +2011,16 @@ async fn run_transfer(
     app: &tauri::AppHandle,
     recent: &Arc<RecentWrites>,
     index: &Arc<BacklinksIndex>,
-    work: impl FnOnce(&Path, &Path, Option<Transfer>) -> Result<Outcome, String> + Send + 'static,
+    work: impl FnOnce(
+            &Path,
+            &Path,
+            Option<Transfer>,
+            &crate::folder_forges::Pin,
+        ) -> Result<Outcome, String>
+        + Send
+        + 'static,
 ) -> Result<Outcome, String> {
-    let notes = get_notes_dir()?;
+    let (notes, pin) = crate::paths::get_notes_dir_for_job()?;
     let root = crate::paths::get_forges_root()?;
     let refresh = matches!(
         transfer,
@@ -1759,9 +2029,12 @@ async fn run_transfer(
     let forge = notes.clone();
     let result = tauri::async_runtime::spawn_blocking(move || {
         if matches!(transfer, Some(Transfer::Replace { .. })) {
-            require_local_files(&forge)?;
+            pin.during(|| require_local_files(&forge))?;
+        } else if !matches!(transfer, Some(Transfer::New { .. } | Transfer::Preview)) {
+            // A merge compares with and replaces notes already there.
+            require_delivered(&forge, pin.is_folder())?;
         }
-        work(&forge, &root, transfer)
+        work(&forge, &root, transfer, &pin)
     })
     .await
     .map_err(|e| e.to_string())?;
@@ -2038,6 +2311,48 @@ mod tests {
         fn drop(&mut self) {
             let _ = fs::remove_dir_all(&self.0);
         }
+    }
+
+    #[test]
+    fn a_folder_forge_with_notes_not_on_this_device_is_not_exported_or_replaced() {
+        let forge = TempDir::new("undelivered-export");
+        let notes = &forge.0;
+        fs::create_dir_all(notes.join("notes/Projects")).unwrap();
+        fs::create_dir_all(notes.join(".trash")).unwrap();
+        fs::write(notes.join(".trash/.old.md.icloud"), "meta").unwrap();
+        assert!(require_delivered(notes, true).is_ok());
+
+        fs::write(notes.join("notes/Projects/.later.md.icloud"), "meta").unwrap();
+        assert!(require_delivered(notes, true).is_err());
+        assert!(require_delivered(notes, false).is_ok());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_folder_forge_that_could_not_be_checked_is_not_exported_or_replaced() {
+        use std::os::unix::fs::PermissionsExt;
+        let forge = TempDir::new("unchecked-export");
+        let sealed = forge.0.join("notes/Sealed");
+        fs::create_dir_all(&sealed).unwrap();
+        fs::set_permissions(&sealed, fs::Permissions::from_mode(0o000)).unwrap();
+        let checked = require_delivered(&forge.0, true);
+        fs::set_permissions(&sealed, fs::Permissions::from_mode(0o700)).unwrap();
+        assert!(checked.is_err());
+    }
+
+    #[test]
+    fn a_folder_forge_import_stages_inside_the_folder_it_was_given() {
+        let forge = TempDir::new("staging-inside");
+        let staging = create_import_staging_dir(&forge.0, true).unwrap();
+        assert_eq!(staging.parent(), Some(forge.0.as_path()));
+        assert!(staging
+            .file_name()
+            .unwrap()
+            .to_string_lossy()
+            .starts_with('.'));
+        let beside = create_import_staging_dir(&forge.0, false).unwrap();
+        assert_eq!(beside.parent(), forge.0.parent());
+        fs::remove_dir_all(beside).unwrap();
     }
 
     struct ExportTempDir(PathBuf);

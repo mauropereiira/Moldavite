@@ -47,8 +47,10 @@ struct State {
     /// source visits only those keys. Each indexed source has an entry, even
     /// with no links.
     outbound: HashMap<String, HashSet<String>>,
-    /// The Forge the published index was built from.
+    /// The Forge the published index was built from, and which directory it
+    /// was then.
     root: Option<PathBuf>,
+    root_identity: Option<(u64, u64)>,
     /// `(mtime, size)` of each source as last read from disk by a build or a
     /// reconcile. Any other write drops the entry, so the next reconcile reads
     /// that note again instead of trusting a stat it never saw.
@@ -56,6 +58,17 @@ struct State {
 }
 
 type FileStat = (i64, i64);
+
+#[cfg(unix)]
+fn directory_identity(path: &Path) -> Option<(u64, u64)> {
+    use std::os::unix::fs::MetadataExt;
+    fs::metadata(path).ok().map(|meta| (meta.dev(), meta.ino()))
+}
+
+#[cfg(not(unix))]
+fn directory_identity(_: &Path) -> Option<(u64, u64)> {
+    None
+}
 
 fn file_stat(path: &Path) -> Option<FileStat> {
     let metadata = fs::metadata(path).ok()?;
@@ -237,6 +250,7 @@ impl BacklinksIndex {
             state.queued.clear();
             state.last_failure = None;
             state.root = None;
+            state.root_identity = None;
             state.stats.clear();
             state.generation
         };
@@ -269,6 +283,13 @@ impl BacklinksIndex {
         loop {
             let state = self.read();
             if state.ready
+                && state.root.as_deref().map(directory_identity) != Some(state.root_identity)
+            {
+                drop(state);
+                self.retire_replaced();
+                continue;
+            }
+            if state.ready
                 || state
                     .last_failure
                     .is_some_and(|at| at.elapsed() < FAILED_BUILD_RETRY_AFTER)
@@ -278,6 +299,22 @@ impl BacklinksIndex {
             drop(state);
             self.rebuild_locked(&notes_dir);
         }
+    }
+
+    /// The Forge the index was built from was lost or replaced: nothing in it
+    /// may answer for whatever is there now.
+    fn retire_replaced(&self) {
+        let mut state = self.inner.write().unwrap_or_else(PoisonError::into_inner);
+        log::info!("backlinks index: its Forge was lost or replaced; rebuilding");
+        state.generation += 1;
+        state.ready = false;
+        state.root = None;
+        state.root_identity = None;
+        state.last_failure = None;
+        state.queued.clear();
+        state.by_target.clear();
+        state.outbound.clear();
+        state.stats.clear();
     }
 
     fn rebuild_locked(&self, notes_dir: impl FnOnce() -> Result<PathBuf, String>) {
@@ -358,6 +395,7 @@ impl BacklinksIndex {
                 if state.queued.is_empty() {
                     state.last_failure = None;
                     state.pending_root = None;
+                    state.root_identity = directory_identity(&root);
                     state.root = Some(root.clone());
                     state.building = false;
                     state.ready = true;
@@ -730,9 +768,11 @@ mod tests {
         fs::write(root.join("notes/both.md"), "[[target]] [[Label|target.MD]]").unwrap();
         let index = BacklinksIndex::new();
         index.rebuild_from(|| Ok(root.clone()));
-        fs::remove_dir_all(root).unwrap();
 
-        let mut rows = index.query("target.md");
+        let mut rows = index
+            .ensure_built_from(|| Ok(root.clone()))
+            .get("target.md", "target");
+        fs::remove_dir_all(root).unwrap();
         rows.sort_by_key(|row| row.from_path.clone());
         assert_eq!(
             rows.iter()
@@ -743,6 +783,35 @@ mod tests {
         assert!(rows[1].context.contains("Label"));
         assert!(rows[2].context.contains("[[target.md]]"));
         assert!(index.get("targetmd.md", "targetmd").is_empty());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn medium_9_an_index_retires_when_its_forge_is_replaced_or_lost() {
+        let base = std::env::temp_dir().join(format!("moldavite-retire-{}", rand::random::<u64>()));
+        let root = base.join("Forge");
+        fs::create_dir_all(root.join("notes")).unwrap();
+        fs::write(root.join("notes/source.md"), "See [[target]]").unwrap();
+        let index = BacklinksIndex::new();
+        let links = |notes_dir: Result<PathBuf, String>| {
+            index
+                .ensure_built_from(|| notes_dir.clone())
+                .get("target.md", "target")
+                .len()
+        };
+        assert_eq!(links(Ok(root.clone())), 1);
+
+        fs::rename(&root, base.join("Forge old")).unwrap();
+        fs::create_dir_all(root.join("notes")).unwrap();
+        fs::write(root.join("notes/source.md"), "No links here").unwrap();
+        assert_eq!(links(Ok(root.clone())), 0);
+
+        fs::write(root.join("notes/source.md"), "See [[target]]").unwrap();
+        index.rebuild_from(|| Ok(root.clone()));
+        assert_eq!(links(Ok(root.clone())), 1);
+        fs::remove_dir_all(&root).unwrap();
+        assert_eq!(links(Err("The folder is unavailable".into())), 0);
+        fs::remove_dir_all(base).unwrap();
     }
 
     #[test]
@@ -814,11 +883,11 @@ mod tests {
         stale();
         assert!(!index.is_ready());
         let rows = index.query("target.md");
-        fs::remove_dir_all(root).unwrap();
         latest();
         assert_eq!(rows.len(), 1);
         assert_eq!(rows[0].from_path, "notes/last.md");
         assert_eq!(sources(&index), ["notes/last.md"]);
+        fs::remove_dir_all(root).unwrap();
     }
 
     #[test]

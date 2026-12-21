@@ -571,6 +571,11 @@ fn write_atomic_created<F>(
 where
     F: FnOnce(&mut fs::File) -> Result<(), String>,
 {
+    crate::folder_forges::check_write(path)?;
+    let before_rename = || {
+        crate::folder_forges::check_write(path)?;
+        before_rename()
+    };
     let parent = path
         .parent()
         .filter(|p| !p.as_os_str().is_empty())
@@ -665,6 +670,7 @@ pub(crate) fn hard_link(from: &Path, to: &Path) -> std::io::Result<()> {
 /// `Ok(false)`, leaving the existing file untouched, when the name is taken.
 /// Readers see either nothing or the complete contents.
 pub(crate) fn write_new(path: &Path, contents: &[u8], mode: Option<u32>) -> Result<bool, String> {
+    crate::folder_forges::check_write(path)?;
     let parent = path
         .parent()
         .filter(|p| !p.as_os_str().is_empty())
@@ -723,11 +729,18 @@ pub(crate) fn try_read_config() -> Result<AppConfig, String> {
     try_read_config_at(&get_config_path())
 }
 
-fn try_read_config_at(path: &Path) -> Result<AppConfig, String> {
+pub(crate) fn try_read_config_at(path: &Path) -> Result<AppConfig, String> {
     let content = match fs::read_to_string(path) {
         Ok(content) => content,
+        // Gone settings aren't a first launch when a folder Forge was chosen.
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-            return Ok(AppConfig::default())
+            #[cfg(any(test, target_os = "ios"))]
+            return Ok(AppConfig {
+                active_folder_forge: crate::folder_forges::mirrored_selection(),
+                ..AppConfig::default()
+            });
+            #[cfg(not(any(test, target_os = "ios")))]
+            return Ok(AppConfig::default());
         }
         Err(error) => {
             return Err(format!(
@@ -781,6 +794,12 @@ pub(crate) fn write_config(config: &AppConfig) -> Result<(), String> {
     write_atomic(&config_path, json.as_bytes(), Some(0o600))
         .map_err(|e| format!("Failed to write config: {}", e))?;
     crate::cloud_forge::remember_active(config.active_synced_forge);
+    #[cfg(target_os = "ios")]
+    if let Err(error) =
+        crate::folder_forges::remember_selected(config.active_folder_forge.as_deref())
+    {
+        log::warn!("[folder forge] {error}");
+    }
 
     Ok(())
 }
@@ -820,10 +839,43 @@ pub(crate) fn write_trash_metadata(metadata: &TrashMetadata) -> Result<(), Strin
     write_trash_metadata_at(&trusted_trash_metadata_path()?, metadata)
 }
 
+const TRASH_NOT_ON_DEVICE: &str =
+    "The Trash isn't on this device yet. Download the Forge in Files, then try again.";
+
+/// The Trash's record of what it holds must be here, not a provider's
+/// stand-in, before anything writes over it: the version elsewhere would be
+/// lost. A folder that can't be checked counts as not here.
+pub(crate) fn refuse_undelivered_trash_metadata(metadata_path: &Path) -> Result<(), String> {
+    if crate::cloud_forge::undelivered_within(metadata_path)? {
+        return Err(TRASH_NOT_ON_DEVICE.into());
+    }
+    Ok(())
+}
+
+/// Read, change and write the Trash metadata under its coordination. An
+/// unchanged record isn't written.
+pub(crate) fn update_trash_metadata_at(
+    metadata_path: &Path,
+    change: impl FnOnce(&mut TrashMetadata) + Send,
+) -> Result<(), String> {
+    let access = [crate::note_file_access::Access::write(metadata_path)];
+    crate::note_file_access::transaction(&access, || {
+        refuse_undelivered_trash_metadata(metadata_path)?;
+        let mut metadata = read_trash_metadata_at(metadata_path)?;
+        let before = serde_json::to_string(&metadata).map_err(|e| e.to_string())?;
+        change(&mut metadata);
+        if serde_json::to_string(&metadata).map_err(|e| e.to_string())? == before {
+            return Ok(());
+        }
+        write_trash_metadata_at(metadata_path, &metadata)
+    })
+}
+
 pub(crate) fn write_trash_metadata_at(
     metadata_path: &Path,
     metadata: &TrashMetadata,
 ) -> Result<(), String> {
+    refuse_undelivered_trash_metadata(metadata_path)?;
     let json = serde_json::to_string_pretty(metadata).map_err(|e| e.to_string())?;
     write_atomic(metadata_path, json.as_bytes(), Some(0o600))
         .map_err(|e| format!("Failed to write trash metadata: {}", e))?;

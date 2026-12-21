@@ -104,6 +104,9 @@ mod stress_test;
 #[cfg(target_os = "macos")]
 #[path = "../plugins/tauri-plugin-icloud/src/coordination.rs"]
 mod file_coordination;
+pub(crate) mod folder_forges;
+#[cfg(any(test, target_os = "ios"))]
+pub(crate) mod forge_images;
 pub(crate) mod note_file_access;
 
 fn waits_on_forge_scan(command: &str) -> bool {
@@ -111,6 +114,8 @@ fn waits_on_forge_scan(command: &str) -> bool {
         command,
         "get_all_note_colors"
             | "get_note_colors"
+            | "icloud_readiness"
+            | "forget_folder_forge"
             | "fix_note_permissions"
             | "get_backlinks"
             | "rescan_forge"
@@ -136,20 +141,78 @@ fn waits_on_forge_scan(command: &str) -> bool {
 /// Commands that can wait on a whole-Forge scan or index build take the same
 /// route on every platform: run synchronously they hold the main thread, and
 /// the window, for as long as they wait. A rename rewrites links across the
-/// Forge; the graph took 0.3 to 1.3 s at 10,000 notes. `list_notes` stays on
-/// main: its replies must keep their order against `create_note` and the other
-/// synchronous writes, or a list started earlier lands last and drops the note
-/// just created from the sidebar.
+/// Forge; the graph took 0.3 to 1.3 s at 10,000 notes. `list_notes` keeps
+/// its order against `create_note` and the other commands that add or remove
+/// notes, or a list started earlier lands last and drops the note just created
+/// from the sidebar: where those coordinate, they share one ordered lane off
+/// main instead.
 fn dispatch_note_io(
     handler: fn(tauri::ipc::Invoke) -> bool,
 ) -> impl Fn(tauri::ipc::Invoke) -> bool + Send + Sync + 'static {
     move |invoke| {
-        if runs_off_main(invoke.message.command()) {
+        if runs_in_order(invoke.message.command()) {
+            in_order(Box::new(move || {
+                handler(invoke);
+            }));
+            true
+        } else if runs_off_main(invoke.message.command()) {
             tauri::async_runtime::spawn_blocking(move || handler(invoke));
             true
         } else {
             handler(invoke)
         }
+    }
+}
+
+/// The note list and the commands that change what it lists, where file
+/// coordination would otherwise hold the main thread.
+fn runs_in_order(command: &str) -> bool {
+    cfg!(any(target_os = "macos", target_os = "ios"))
+        && matches!(
+            command,
+            "list_notes"
+                | "create_note"
+                | "duplicate_note"
+                | "create_note_from_link"
+                | "create_note_from_template"
+                | "save_template"
+                | "update_template"
+                | "delete_template"
+                | "trash_note"
+                | "trash_folder"
+                | "restore_note"
+                | "restore_note_from_folder"
+                | "permanently_delete_trash"
+                | "empty_trash"
+                | "cleanup_old_trash"
+                | "clear_all_notes"
+        )
+}
+
+type Job = Box<dyn FnOnce() + Send>;
+
+/// Run `job` on one worker thread, after every job handed over before it.
+fn in_order(job: Job) {
+    static LANE: std::sync::OnceLock<std::sync::Mutex<std::sync::mpsc::Sender<Job>>> =
+        std::sync::OnceLock::new();
+    let lane = LANE.get_or_init(|| {
+        let (send, receive) = std::sync::mpsc::channel::<Job>();
+        std::thread::Builder::new()
+            .name("note-io-in-order".into())
+            .spawn(move || {
+                for job in receive {
+                    job();
+                }
+            })
+            .expect("start the ordered note lane");
+        std::sync::Mutex::new(send)
+    });
+    let sent = lane
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .send(job);
+    if let Err(std::sync::mpsc::SendError(job)) = sent {
+        job();
     }
 }
 
@@ -395,7 +458,27 @@ pub fn run() {
         .plugin(tauri_plugin_icloud::init())
         .plugin(tauri_plugin_calendar::init())
         .plugin(tauri_plugin_document_export::init())
-        .plugin(tauri_plugin_mobile_ui::init());
+        .plugin(tauri_plugin_mobile_ui::init())
+        .register_asynchronous_uri_scheme_protocol(
+            forge_images::SCHEME,
+            |_, request, responder| {
+                let path = request.uri().path().to_string();
+                tauri::async_runtime::spawn_blocking(move || {
+                    let response = match forge_images::serve(&path) {
+                        Ok((bytes, media)) => tauri::http::Response::builder()
+                            .header("Content-Type", media)
+                            .header("Cache-Control", "no-store")
+                            .body(bytes),
+                        Err(status) => tauri::http::Response::builder()
+                            .status(status)
+                            .body(Vec::new()),
+                    };
+                    if let Ok(response) = response {
+                        responder.respond(response);
+                    }
+                });
+            },
+        );
 
     // The App Store owns updates and the restart after them, and a phone
     // has no window geometry to restore.
@@ -411,6 +494,11 @@ pub fn run() {
         .manage(recent_writes.clone())
         .manage(deep_link::PendingDeepLinks::default())
         .manage(loose_files::LooseFiles::default())
+        .on_page_load(|_, payload| {
+            if payload.event() == tauri::webview::PageLoadEvent::Started {
+                folder_forges::page_loaded();
+            }
+        })
         .setup(move |app| {
             deep_link::mark_launch();
             #[cfg(windows)]
@@ -423,6 +511,9 @@ pub fn run() {
                 plugin_safety::has_safe_mode_flag(&std::env::args().collect::<Vec<_>>()),
             ));
             cloud_forge::initialize(app.handle().clone());
+            if cfg!(target_os = "ios") {
+                folder_forges::initialize(app.handle().clone());
+            }
             if let Ok(cache) = app.path().app_cache_dir() {
                 wifi_transfer::sweep(&cache);
             }
@@ -570,6 +661,8 @@ pub fn run() {
             loose_files::reveal_loose_file,
             commands::forges::set_synced_forge_enabled,
             commands::forges::icloud_readiness,
+            commands::forges::pick_folder_forge,
+            commands::forges::forget_folder_forge,
             commands::notes::icloud_download_note,
             #[cfg(mobile)]
             commands::misc::open_support_page,
@@ -825,6 +918,48 @@ mod tests {
         for command in ["list_notes", "create_note"] {
             assert!(!super::runs_off_main(command), "{command}");
         }
+    }
+
+    #[cfg(any(target_os = "macos", target_os = "ios"))]
+    #[test]
+    fn medium_12_creating_commands_leave_main_in_order_with_the_note_list() {
+        for command in [
+            "list_notes",
+            "create_note",
+            "duplicate_note",
+            "create_note_from_link",
+            "create_note_from_template",
+            "save_template",
+            "update_template",
+            "delete_template",
+            "trash_note",
+            "trash_folder",
+            "restore_note",
+            "restore_note_from_folder",
+            "permanently_delete_trash",
+            "empty_trash",
+            "cleanup_old_trash",
+            "clear_all_notes",
+        ] {
+            assert!(super::runs_in_order(command), "{command}");
+        }
+        assert!(!super::runs_in_order("write_note"));
+    }
+
+    #[test]
+    fn medium_12_the_ordered_lane_runs_jobs_in_the_order_they_came() {
+        let (send, receive) = std::sync::mpsc::channel();
+        for n in 0..50 {
+            let send = send.clone();
+            super::in_order(Box::new(move || {
+                if n % 7 == 0 {
+                    std::thread::sleep(std::time::Duration::from_millis(2));
+                }
+                send.send(n).unwrap();
+            }));
+        }
+        let seen: Vec<i32> = (0..50).map(|_| receive.recv().unwrap()).collect();
+        assert_eq!(seen, (0..50).collect::<Vec<_>>());
     }
 
     #[test]

@@ -21,6 +21,10 @@ pub(crate) fn write<T: Send>(
     path: &Path,
     operation: impl FnOnce(&Path) -> Result<T, String> + Send,
 ) -> Result<T, String> {
+    let operation = |coordinated: &Path| {
+        crate::folder_forges::check_write(path)?;
+        operation(coordinated)
+    };
     #[cfg(any(target_os = "macos", target_os = "ios"))]
     return native::write_cloud(path, operation);
     #[cfg(not(any(target_os = "macos", target_os = "ios")))]
@@ -73,6 +77,12 @@ pub(crate) fn transaction<T: Send>(
     requests: &[Access<'_>],
     operation: impl FnOnce() -> Result<T, String> + Send,
 ) -> Result<T, String> {
+    let operation = || {
+        for request in requests.iter().filter(|request| request.mode != "read") {
+            crate::folder_forges::check_write(request.path)?;
+        }
+        operation()
+    };
     #[cfg(any(target_os = "macos", target_os = "ios"))]
     {
         let json = serde_json::to_string(requests).map_err(|error| error.to_string())?;

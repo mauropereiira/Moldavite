@@ -16,6 +16,7 @@ All notable changes to Moldavite are documented here.
 - Zoom the whole window with ⌘+, ⌘- and ⌘0 (Ctrl on Windows and Linux). The shortcut help lists them.
 - Geist is available as an editor font in Settings → Appearance.
 - Choosing a Forges folder shows the Forges found there before switching, and offers the parent folder if you picked a Forge itself.
+- **Forges in any folder on iPhone and iPad.** **Open folder…** and **Create Forge in folder…** in the Forge switcher and Settings → Data use a folder from Files: On My iPhone, iCloud Drive, Dropbox, OneDrive, Google Drive, a USB drive or a server. Pick the same folder your Mac uses as its Forges folder and the same Forges open on both. Notes another app changes update in place, notes the provider hasn't downloaded yet open with Download, and if the folder goes away Moldavite says so and lets you choose it again instead of opening something else.
 
 ### Changed
 
@@ -44,9 +45,6 @@ All notable changes to Moldavite are documented here.
 - A note open on one device updates in place when you change it on another iPhone, iPad or Mac, keeping your place, and says "Updated from another device".
 - Moldavite checks the open note again when you come back to the app, without mistaking your own last save for a change made elsewhere.
 - If another device locks a note you have open, Moldavite closes it, or keeps your unsaved text with a warning, instead of showing it empty.
-- A note renamed on another device or by another app stays open under its new name, keeping your place, and an edit still being saved follows it there.
-- On iPhone and iPad, backlinks and search catch up with notes changed outside Moldavite when you come back to the app.
-- Tab and Escape stay inside an open dialog, and closing a save or open panel returns focus to the button that opened it.
 - On iPhone and iPad, notes added or removed outside Moldavite in a Forge on the device show in the Index when you come back to the app.
 - iCloud notes changed elsewhere, or out of date when the app opened, are fetched as soon as iCloud has them instead of when you next open them.
 - On iPhone and iPad, the note list, backlinks and search pick up notes added or changed on another device, and opening the synced Forge after using a local one fetches what changed in the meantime.

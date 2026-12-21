@@ -840,6 +840,8 @@ describe('Editor external change decisions', () => {
         isWeekly: false,
         color: null,
         baseHash: 'disk-hash',
+        existed: true,
+        recreate: false,
       });
     });
     expect(useNoteStore.getState().externallyChanged.has(currentNote.id)).toBe(false);

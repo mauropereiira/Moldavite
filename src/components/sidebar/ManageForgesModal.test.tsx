@@ -15,6 +15,21 @@ vi.mock('@/stores', async () => {
       forges: [
         { name: 'Default', path: '/f/Default', isActive: true, isSynced: false },
         { name: 'Work', path: '/f/Work', isActive: false, isSynced: false },
+        {
+          name: 'Phone',
+          path: '/f/Phone',
+          isActive: false,
+          isSynced: false,
+          openThroughFiles: true,
+        },
+        {
+          id: 'folder:0123456789abcdef',
+          name: 'Dropbox notes',
+          path: '/dropbox/Dropbox notes',
+          isActive: false,
+          location: 'Dropbox notes',
+          locationId: '0123456789abcdef',
+        },
       ],
       forgesRoot: '/f',
       loadForges: vi.fn(async () => undefined),
@@ -59,6 +74,28 @@ describe('ManageForgesModal', () => {
       type: 'error',
       message: 'Switch to another Forge before deleting this one',
     });
+  });
+
+  // The same directory picked in Files: deleting it here would delete the open Forge.
+  it('treats a Forge open through Files as open', () => {
+    render(<ManageForgesModal isOpen onClose={vi.fn()} />);
+    expect(screen.getByText('open in Files')).toBeTruthy();
+
+    fireEvent.click(deleteButtons()[2]);
+
+    expect(screen.queryByRole('dialog', { name: 'Delete the Forge "Phone"?' })).toBeNull();
+    expect(forge.deleteForge).not.toHaveBeenCalled();
+    expect(useToastStore.getState().toasts[0]).toMatchObject({
+      type: 'error',
+      message: 'Switch to another Forge before deleting this one',
+    });
+  });
+
+  // A folder from Files belongs to the person: Moldavite may forget it, never rename or delete it.
+  it('offers no rename or delete for a Forge in a folder from Files', () => {
+    render(<ManageForgesModal isOpen onClose={vi.fn()} />);
+    expect(deleteButtons()).toHaveLength(3);
+    expect(screen.queryByText('Dropbox notes')).toBeNull();
   });
 
   it('closes with an ink Done, not an accent-filled one', () => {

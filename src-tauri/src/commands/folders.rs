@@ -310,6 +310,12 @@ fn delete_folder_from(standalone_dir: &Path, path: &str, force: bool) -> Result<
             }
         }
 
+        if force && crate::cloud_forge::undelivered_within(&folder_path)? {
+            return Err(
+                "Some notes in this folder aren't on this device yet. Download them in Files, then try again."
+                    .to_string(),
+            );
+        }
         if force {
             fs::remove_dir_all(&folder_path)
                 .map_err(|e| format!("Failed to delete folder: {}", e))?;
@@ -573,6 +579,17 @@ mod tests {
         delete_folder_from(&notes, "Projects/Old", true).unwrap();
         assert!(!notes.join("Projects/Old").exists());
         assert!(notes.join("Projects").exists());
+    }
+
+    #[test]
+    fn deleting_a_folder_with_notes_not_on_this_device_is_refused() {
+        let tmp = TempDir::new("delete-undelivered");
+        let notes = tmp.0.join("notes");
+        fs::create_dir_all(notes.join("Projects/Old")).unwrap();
+        fs::write(notes.join("Projects/Old/.later.md.icloud"), "meta").unwrap();
+
+        assert!(delete_folder_from(&notes, "Projects/Old", true).is_err());
+        assert!(notes.join("Projects/Old/.later.md.icloud").exists());
     }
 
     #[test]

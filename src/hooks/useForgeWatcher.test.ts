@@ -1,5 +1,5 @@
-import { renderHook, waitFor } from '@testing-library/react';
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { act, renderHook, waitFor } from '@testing-library/react';
+import { beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import {
   getLastPersistedMarkdown,
   markdownToHtml,
@@ -13,7 +13,7 @@ import {
   registerAutosavePathChange,
   registerAutosavePendingProbe,
 } from '@/lib/autosaveFlush';
-import { applyCloudChange } from '@/lib/cloudNotes';
+import { applyCloudChange, loadDownloadedNote } from '@/lib/cloudNotes';
 import { useForgeStore } from '@/stores/forgeStore';
 import { useNoteColorsStore } from '@/stores/noteColorsStore';
 import { useNoteStore } from '@/stores/noteStore';
@@ -299,7 +299,8 @@ describe('external watcher: missing files and own writes', () => {
 
   function diskIsGone() {
     invokeMock.mockImplementation(async (command: string) => {
-      if (command === 'read_note') return { content: '', color: null, contentHash: 'empty-hash' };
+      if (command === 'read_note')
+        return { content: '', color: null, contentHash: 'empty-hash', missing: true };
       if (command === 'list_notes') return [];
       return undefined;
     });
@@ -314,6 +315,65 @@ describe('external watcher: missing files and own writes', () => {
     const state = useNoteStore.getState();
     expect(state.openTabs).toHaveLength(0);
     expect(state.currentNote).toBeNull();
+  });
+
+  // An empty note's hash is the empty hash, which a missing note reads as too.
+  it('closes an unedited empty note whose file disappeared', async () => {
+    invokeMock.mockResolvedValueOnce({ content: '', color: null, contentHash: 'empty-hash' });
+    await readNoteWithMeta('Gone.md', false, false);
+    const tab = goneTab('');
+    useNoteStore.setState({ openTabs: [tab], activeTabId: tab.id, currentNote: tab });
+    diskIsGone();
+
+    await reconcileExternalNoteChange('notes/Gone.md');
+
+    expect(useNoteStore.getState().openTabs).toHaveLength(0);
+  });
+
+  it('loads an empty downloaded note into its placeholder even when the list missed it', async () => {
+    const placeholder: Note = { ...goneTab(''), id: 'notes/Remote.md', cloudPending: true };
+    useNoteStore.setState({ openTabs: [placeholder], activeTabId: placeholder.id });
+    invokeMock.mockImplementation(async (command: string) => {
+      if (command === 'read_note') {
+        return { content: '', color: null, contentHash: 'empty-hash', missing: false };
+      }
+      if (command === 'list_notes') return [];
+      return undefined;
+    });
+
+    expect(await loadDownloadedNote('notes/Remote.md')).toBe(true);
+    expect(useNoteStore.getState().openTabs.map((tab) => tab.id)).toEqual(['notes/Remote.md']);
+  });
+
+  it('closes a placeholder whose note was confirmed gone', async () => {
+    const placeholder: Note = { ...goneTab(''), id: 'notes/Remote.md', cloudPending: true };
+    useNoteStore.setState({ openTabs: [placeholder], activeTabId: placeholder.id });
+    invokeMock.mockImplementation(async (command: string) => {
+      if (command === 'read_note') {
+        return { content: '', color: null, contentHash: 'empty-hash', missing: true };
+      }
+      if (command === 'list_notes') return [];
+      return undefined;
+    });
+
+    expect(await loadDownloadedNote('notes/Remote.md')).toBe(false);
+    expect(useNoteStore.getState().openTabs).toHaveLength(0);
+  });
+
+  // Seen with mocked IPC: an incomplete list made an empty read look deleted.
+  it('keeps a tab whose file reads empty when the backend did not find it absent', async () => {
+    await openWithBaseline(markdownToHtml('body'));
+    invokeMock.mockImplementation(async (command: string) => {
+      if (command === 'read_note') {
+        return { content: '', color: null, contentHash: 'empty-hash', missing: false };
+      }
+      if (command === 'list_notes') return [];
+      return undefined;
+    });
+
+    await reconcileExternalNoteChange('notes/Gone.md');
+
+    expect(useNoteStore.getState().openTabs.map((tab) => tab.id)).toEqual(['notes/Gone.md']);
   });
 
   it('keeps an edited tab whose file disappeared and warns once', async () => {
@@ -336,7 +396,8 @@ describe('external watcher: missing files and own writes', () => {
 
   function lockedElsewhere() {
     invokeMock.mockImplementation(async (command: string) => {
-      if (command === 'read_note') return { content: '', color: null, contentHash: 'empty-hash' };
+      if (command === 'read_note')
+        return { content: '', color: null, contentHash: 'empty-hash', missing: true };
       if (command === 'list_notes')
         return [
           {
@@ -448,7 +509,7 @@ describe('external watcher: notes renamed elsewhere', () => {
       if (command === 'read_note') {
         const body = files[`notes/${args?.filename}`];
         return body === undefined
-          ? { content: '', color: null, contentHash: 'empty-hash' }
+          ? { content: '', color: null, contentHash: 'empty-hash', missing: true }
           : {
               content: body,
               color: null,
@@ -862,7 +923,9 @@ describe('focus re-check and the app’s own saves', () => {
       await deleteNote(filename, isDaily, isWeekly, { guarded: true });
 
       invokeMock.mockImplementation(async (command: string) => {
-        if (command === 'read_note') return { content: '', color: null, contentHash: 'empty' };
+        if (command === 'read_note') {
+          return { content: '', color: null, contentHash: 'empty', missing: true };
+        }
         if (command === 'list_notes') return [];
         return null;
       });
@@ -952,5 +1015,299 @@ describe('focus re-check and the app’s own saves', () => {
       isWeekly: false,
     });
     expect(useNoteStore.getState().currentNote?.content).toContain('B');
+  });
+});
+
+describe('a Forge in a folder picked from Files', () => {
+  const FOLDER_ID = 'folder:0123456789abcdef/Work';
+
+  beforeEach(async () => {
+    const { rememberActiveForge } = await import('@/lib/forgeStorage');
+    rememberActiveForge(FOLDER_ID);
+    useForgeStore.setState({ active: FOLDER_ID } as never);
+    return () => rememberActiveForge(null);
+  });
+
+  it('re-reads the open note every few seconds, since another app may write without telling', async () => {
+    const intervals: Array<{ run: () => void; ms: number }> = [];
+    const realSetInterval = window.setInterval.bind(window);
+    const spy = vi.spyOn(window, 'setInterval').mockImplementation(((
+      run: () => void,
+      ms: number
+    ) => {
+      if (ms !== 3000) return realSetInterval(run, ms);
+      intervals.push({ run, ms });
+      return 1;
+    }) as never);
+    const tab: Note = {
+      ...dailyTab(markdownToHtml('old body')),
+      id: 'notes/plan.md',
+      isDaily: false,
+      date: undefined,
+    };
+    invokeMock.mockResolvedValueOnce({ content: 'old body', color: null, contentHash: 'old' });
+    await readNoteWithMeta('plan.md', false, false);
+    useNoteStore.setState({ openTabs: [tab], activeTabId: tab.id, currentNote: tab });
+    const { unmount } = renderHook(() => useForgeWatcher());
+    await waitFor(() => expect(eventHandlers.has('folder:unavailable')).toBe(true));
+    invokeMock.mockResolvedValueOnce({ content: 'new body', color: null, contentHash: 'new' });
+    invokeMock.mockResolvedValue(null);
+    Object.defineProperty(document, 'visibilityState', { value: 'visible', configurable: true });
+
+    const recheck = intervals.find((interval) => interval.ms === 3000);
+    expect(recheck).toBeDefined();
+    recheck?.run();
+    await waitFor(() => expect(useNoteStore.getState().currentNote?.content).toContain('new body'));
+    unmount();
+    spy.mockRestore();
+  });
+
+  // The timer rechecks only the open note: re-listing and reconciling the
+  // indexes every few seconds would stat every note in the folder.
+  it('leaves the note list and indexes to the return to the app on a phone', async () => {
+    const agent = Object.getOwnPropertyDescriptor(window.navigator, 'userAgent');
+    Object.defineProperty(window.navigator, 'userAgent', { value: 'iPhone', configurable: true });
+    const intervals: Array<() => void> = [];
+    const realSetInterval = window.setInterval.bind(window);
+    const spy = vi.spyOn(window, 'setInterval').mockImplementation(((
+      run: () => void,
+      ms: number
+    ) => {
+      if (ms !== 3000) return realSetInterval(run, ms);
+      intervals.push(run);
+      return 1;
+    }) as never);
+    const tab: Note = {
+      ...dailyTab(markdownToHtml('body')),
+      id: 'notes/plan.md',
+      isDaily: false,
+      date: undefined,
+    };
+    invokeMock.mockResolvedValueOnce({ content: 'body', color: null, contentHash: 'h' });
+    await readNoteWithMeta('plan.md', false, false);
+    useNoteStore.setState({ openTabs: [tab], activeTabId: tab.id, currentNote: tab });
+    const { unmount } = renderHook(() => useForgeWatcher());
+    await waitFor(() => expect(eventHandlers.has('folder:unavailable')).toBe(true));
+    invokeMock.mockResolvedValue(null);
+    Object.defineProperty(document, 'visibilityState', { value: 'visible', configurable: true });
+
+    intervals[0]?.();
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    expect(invokeMock).not.toHaveBeenCalledWith('reconcile_forge_indexes');
+
+    vi.spyOn(Date, 'now').mockReturnValue(Date.now() + 5000);
+    document.dispatchEvent(new Event('visibilitychange'));
+    await waitFor(() => expect(invokeMock).toHaveBeenCalledWith('reconcile_forge_indexes'));
+
+    vi.mocked(Date.now).mockRestore();
+    unmount();
+    spy.mockRestore();
+    if (agent) Object.defineProperty(window.navigator, 'userAgent', agent);
+    else delete (window.navigator as { userAgent?: string }).userAgent;
+  });
+
+  // Seen in the simulator: a folder deleted by another app turned an edited
+  // note's re-read into "This note changed on disk" with Use disk version.
+  it('does not call an edited note changed on disk when its folder is gone', async () => {
+    const tab: Note = {
+      ...dailyTab(markdownToHtml('my edit')),
+      id: 'notes/plan.md',
+      isDaily: false,
+      date: undefined,
+    };
+    invokeMock.mockResolvedValueOnce({ content: 'old body', color: null, contentHash: 'old' });
+    await readNoteWithMeta('plan.md', false, false);
+    useNoteStore.setState({ openTabs: [tab], activeTabId: tab.id, currentNote: tab });
+    invokeMock.mockImplementation(async (command: string) => {
+      if (command === 'read_note') {
+        throw new Error(
+          'The folder “Work” isn’t available. It may have been moved, renamed or deleted, or the app or drive that holds it is gone. Choose it again, or open another Forge.'
+        );
+      }
+      return null;
+    });
+
+    await reconcileExternalNoteChange('notes/plan.md');
+
+    expect(useNoteStore.getState().externallyChanged.size).toBe(0);
+    expect(useNoteStore.getState().currentNote?.content).toContain('my edit');
+  });
+
+  // Another app deleting the folder never reaches the presenter; the re-check does.
+  it('says once when the re-check finds the folder gone, and keeps the note open', async () => {
+    const intervals: Array<() => void> = [];
+    const realSetInterval = window.setInterval.bind(window);
+    const spy = vi.spyOn(window, 'setInterval').mockImplementation(((
+      run: () => void,
+      ms: number
+    ) => {
+      if (ms !== 3000) return realSetInterval(run, ms);
+      intervals.push(run);
+      return 1;
+    }) as never);
+    const tab: Note = {
+      ...dailyTab(markdownToHtml('old body')),
+      id: 'notes/plan.md',
+      isDaily: false,
+      date: undefined,
+    };
+    invokeMock.mockResolvedValueOnce({ content: 'old body', color: null, contentHash: 'old' });
+    await readNoteWithMeta('plan.md', false, false);
+    useNoteStore.setState({ openTabs: [tab], activeTabId: tab.id, currentNote: tab });
+    const { unmount } = renderHook(() => useForgeWatcher());
+    await waitFor(() => expect(eventHandlers.has('folder:unavailable')).toBe(true));
+    invokeMock.mockImplementation(async (command: string) => {
+      if (command === 'read_note') {
+        throw new Error(
+          'The folder “Work” isn’t available. It may have been moved, renamed or deleted.'
+        );
+      }
+      return null;
+    });
+    Object.defineProperty(document, 'visibilityState', { value: 'visible', configurable: true });
+
+    intervals[0]?.();
+    await waitFor(() => expect(useToastStore.getState().toasts).toHaveLength(1));
+    const now = Date.now();
+    vi.spyOn(Date, 'now').mockReturnValue(now + 5000);
+    intervals[0]?.();
+    await new Promise((resolve) => setTimeout(resolve, 20));
+
+    const toasts = useToastStore.getState().toasts;
+    expect(toasts).toHaveLength(1);
+    expect(toasts[0].type).toBe('error');
+    expect(toasts[0].actions?.map((action) => action.label)).toEqual(['Choose again']);
+    expect(useNoteStore.getState().currentNote?.id).toBe('notes/plan.md');
+    vi.mocked(Date.now).mockRestore();
+    unmount();
+    spy.mockRestore();
+  });
+
+  const captureFolderTimers = () => {
+    const timers = new Map<number, () => void>();
+    let next = 1000;
+    const realSetInterval = window.setInterval.bind(window);
+    const realClearInterval = window.clearInterval.bind(window);
+    const set = vi.spyOn(window, 'setInterval').mockImplementation(((
+      run: () => void,
+      ms: number
+    ) => {
+      if (ms !== 3000) return realSetInterval(run, ms);
+      next += 1;
+      timers.set(next, run);
+      return next;
+    }) as never);
+    const clear = vi.spyOn(window, 'clearInterval').mockImplementation(((id: number) => {
+      if (!timers.delete(id)) realClearInterval(id);
+    }) as never);
+    onTestFinished(() => {
+      set.mockRestore();
+      clear.mockRestore();
+      vi.mocked(Date.now).mockRestore?.();
+    });
+    return timers;
+  };
+
+  // Seen in Node: on the first session the cached name still said Default
+  // when the hook mounted, and the folder Forge confirmed later got no timer.
+  it('starts re-reading once the folder Forge is confirmed, and stops when it is not', async () => {
+    const { rememberActiveForge } = await import('@/lib/forgeStorage');
+    rememberActiveForge('Default');
+    useForgeStore.setState({ active: null } as never);
+    const timers = captureFolderTimers();
+    const { unmount } = renderHook(() => useForgeWatcher());
+    await waitFor(() => expect(eventHandlers.has('folder:unavailable')).toBe(true));
+    expect(timers.size).toBe(0);
+
+    act(() => useForgeStore.setState({ active: FOLDER_ID } as never));
+    expect(timers.size).toBe(1);
+    act(() => useForgeStore.setState({ active: FOLDER_ID } as never));
+    expect(timers.size).toBe(1);
+
+    act(() => useForgeStore.setState({ active: 'Default' } as never));
+    expect(timers.size).toBe(0);
+    unmount();
+  });
+
+  // Seen in the simulator: on iPhone only the sidebar loaded the Forge list,
+  // so the confirmed folder Forge, and with it the timer, waited for it.
+  it('loads the Forge list itself when no Forge is confirmed yet', async () => {
+    useForgeStore.setState({ active: null } as never);
+    const timers = captureFolderTimers();
+    invokeMock.mockImplementation(async (command: string) => {
+      if (command === 'list_forges') {
+        return [{ id: FOLDER_ID, name: 'Work', path: 'Work', isActive: true }];
+      }
+      if (command === 'get_forges_root_path') return '/forges';
+      return null;
+    });
+    const { unmount } = renderHook(() => useForgeWatcher());
+
+    await waitFor(() => expect(timers.size).toBe(1));
+    expect(useForgeStore.getState().active).toBe(FOLDER_ID);
+    unmount();
+  });
+
+  it('waits for one re-read of a note to finish before starting another', async () => {
+    const timers = captureFolderTimers();
+    const tab: Note = {
+      ...dailyTab(markdownToHtml('body')),
+      id: 'notes/plan.md',
+      isDaily: false,
+      date: undefined,
+    };
+    invokeMock.mockResolvedValueOnce({ content: 'body', color: null, contentHash: 'h' });
+    await readNoteWithMeta('plan.md', false, false);
+    useNoteStore.setState({ openTabs: [tab], activeTabId: tab.id, currentNote: tab });
+    const { unmount } = renderHook(() => useForgeWatcher());
+    await waitFor(() => expect(eventHandlers.has('folder:unavailable')).toBe(true));
+    let finish: (value: unknown) => void = () => {};
+    invokeMock.mockImplementation((command: string) =>
+      command === 'read_note' ? new Promise((resolve) => (finish = resolve)) : Promise.resolve(null)
+    );
+    Object.defineProperty(document, 'visibilityState', { value: 'visible', configurable: true });
+    const readCount = () =>
+      invokeMock.mock.calls.filter(([command]) => command === 'read_note').length;
+    const before = readCount();
+    const reads = () => readCount() - before;
+    const tick = [...timers.values()][0];
+
+    const start = Date.now();
+    tick();
+    await waitFor(() => expect(reads()).toBe(1));
+    vi.spyOn(Date, 'now').mockReturnValue(start + 5000);
+    tick();
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    expect(reads()).toBe(1);
+
+    finish({ content: 'body', color: null, contentHash: 'h' });
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    vi.mocked(Date.now).mockReturnValue(start + 10000);
+    tick();
+    await waitFor(() => expect(reads()).toBe(2));
+    vi.mocked(Date.now).mockRestore();
+    unmount();
+  });
+
+  it('says when the folder goes away and offers to choose it again, without closing the note', async () => {
+    const pickFolderForge = vi.fn(async () => []);
+    useForgeStore.setState({ pickFolderForge } as never);
+    const tab = { ...dailyTab('<p>keep me</p>') };
+    useNoteStore.setState({ currentNote: tab, openTabs: [tab] } as never);
+    const { unmount } = renderHook(() => useForgeWatcher());
+    await waitFor(() => expect(eventHandlers.has('folder:unavailable')).toBe(true));
+
+    eventHandlers.get('folder:unavailable')?.({ payload: 'The folder “Work” isn’t available.' });
+
+    const toast = useToastStore.getState().toasts[0];
+    expect(toast.type).toBe('error');
+    expect(toast.message).toContain('isn’t available');
+    toast.actions?.find((action) => action.label === 'Choose again')?.onClick();
+    expect(pickFolderForge).toHaveBeenCalledWith({
+      action: 'replace',
+      location: '0123456789abcdef',
+    });
+    expect(useNoteStore.getState().currentNote?.content).toContain('keep me');
+    unmount();
   });
 });

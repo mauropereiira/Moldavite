@@ -233,7 +233,12 @@ const BUDGETS = [
 // so only the raw budget moves. Networking and crypto are in Rust, so no new
 // JS dependencies. A lazy chunk counts here too, so splitting the sheets out
 // would not lower this total.
-const APP_JS_BUDGET = { rawKb: 766, gzipKb: 233 };
+// 772 / 233: Forges in any Files folder on iPhone and iPad (Open folder and
+// Create Forge in folder, the folder list in Settings and Manage Forges, the
+// unavailable-folder screen and the folder re-check) on top of Wi-Fi transfer.
+// Measured 767.8 KB / 231.6 KB gz locally, with room for Linux CI, so only
+// the raw budget moves. No new dependencies.
+const APP_JS_BUDGET = { rawKb: 772, gzipKb: 233 };
 
 async function main() {
   let entries;

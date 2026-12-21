@@ -97,12 +97,36 @@ fn active_forge_name_from(config: &crate::types::AppConfig) -> String {
     DEFAULT_FORGE_NAME.to_string()
 }
 
+/// Never the app's own storage in place of a Forge that can't be reached: an
+/// unavailable iCloud or folder Forge is an error.
 pub(crate) fn get_notes_dir() -> Result<PathBuf, String> {
     let config = try_read_config()?;
     if config.active_synced_forge {
         return crate::cloud_forge::root();
     }
+    if let Some(id) = crate::commands::forges::folder_forge_in(&config) {
+        return crate::folder_forges::root_for(&id);
+    }
     Ok(local_notes_dir_from(config))
+}
+
+/// [`get_notes_dir`] for a long job, with the folder session that directory
+/// belongs to taken in the same step.
+pub(crate) fn get_notes_dir_for_job() -> Result<(PathBuf, crate::folder_forges::Pin), String> {
+    let config = try_read_config()?;
+    if config.active_synced_forge {
+        return Ok((
+            crate::cloud_forge::root()?,
+            crate::folder_forges::Pin::none(),
+        ));
+    }
+    if let Some(id) = crate::commands::forges::folder_forge_in(&config) {
+        return crate::folder_forges::dir_and_pin_for(&id);
+    }
+    Ok((
+        local_notes_dir_from(config),
+        crate::folder_forges::Pin::none(),
+    ))
 }
 
 fn local_notes_dir_from(config: crate::types::AppConfig) -> PathBuf {
@@ -174,6 +198,11 @@ pub(crate) fn grant_forge_asset_access<R: tauri::Runtime>(
 ) {
     use tauri::Manager;
 
+    // iPhone and iPad load Forge images through `forge-image:`, which serves
+    // only the Forge open now; a grant here would outlive the folder it names.
+    if cfg!(target_os = "ios") {
+        return;
+    }
     let images = forge_root.join("images");
     // Tauri grants the canonical target of the folder, so a linked `images`
     // would open whatever it points at, notes of another Forge included.
@@ -208,6 +237,17 @@ pub(crate) fn create_private_dir_all(path: &Path) -> std::io::Result<()> {
         builder.mode(0o700);
     }
     builder.create(path)
+}
+
+/// [`create_private_dir_all`], or for a folder picked in Files (`external`)
+/// the mode that folder gives new directories: it belongs to the person and
+/// their provider.
+pub(crate) fn create_forge_dir_all(path: &Path, external: bool) -> std::io::Result<()> {
+    if external {
+        fs::create_dir_all(path)
+    } else {
+        create_private_dir_all(path)
+    }
 }
 
 const LINKED_TRASH: &str =

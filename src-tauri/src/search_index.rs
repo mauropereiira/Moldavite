@@ -199,6 +199,9 @@ fn now_ms() -> i64 {
 /// through this; the mutex only serializes this process's own access.
 struct ForgeIndex {
     forge_root: PathBuf,
+    /// The directory this index describes, so a different one put at the
+    /// same path is never answered from it.
+    identity: Option<String>,
     file: PathBuf,
     conn: Mutex<Option<Connection>>,
     building: AtomicBool,
@@ -210,13 +213,43 @@ fn registry() -> &'static Mutex<HashMap<String, Arc<ForgeIndex>>> {
     REGISTRY.get_or_init(|| Mutex::new(HashMap::new()))
 }
 
+/// The device and inode of the Forge directory. Unknown where the platform
+/// has none, which keeps the path as the only key.
+pub(crate) fn directory_identity(forge_root: &Path) -> Option<String> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        let meta = fs::metadata(forge_root).ok()?;
+        Some(format!("{}:{}", meta.dev(), meta.ino()))
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = forge_root;
+        None
+    }
+}
+
 fn handle(forge_root: &Path) -> Arc<ForgeIndex> {
     let id = forge_id(forge_root);
+    let identity = directory_identity(forge_root);
+    let replaced = {
+        let map = registry().lock().unwrap_or_else(|e| e.into_inner());
+        map.get(&id).is_some_and(|index| {
+            identity.is_some() && index.identity.is_some() && index.identity != identity
+        })
+    };
+    if replaced {
+        log::info!(
+            "[search index] {forge_root:?} is a different directory now; dropping its index"
+        );
+        delete_for(forge_root);
+    }
     let mut map = registry().lock().unwrap_or_else(|e| e.into_inner());
     map.entry(id.clone())
         .or_insert_with(|| {
             Arc::new(ForgeIndex {
                 forge_root: forge_root.to_path_buf(),
+                identity,
                 file: index_file_at(&index_root(), &id),
                 conn: Mutex::new(None),
                 building: AtomicBool::new(false),
@@ -255,8 +288,14 @@ impl ForgeIndex {
         let want_root = canonical_root_string(&self.forge_root);
         let version = meta_get(&conn, "schema_version");
         let root = meta_get(&conn, "forge_root");
-        if version.as_deref() != Some(SCHEMA_VERSION) || root.as_deref() != Some(want_root.as_str())
-        {
+        let identity = meta_get(&conn, "forge_identity");
+        // An index that never recorded which directory it describes can't
+        // vouch for this one either.
+        let other_directory = self.identity.is_some() && identity != self.identity;
+        let rebuild = version.as_deref() != Some(SCHEMA_VERSION)
+            || root.as_deref() != Some(want_root.as_str())
+            || other_directory;
+        if rebuild {
             if version.is_some() || root.is_some() {
                 log::info!(
                     "[search index] rebuilding {:?}: schema {:?} root {:?} did not match {} / {}",
@@ -282,6 +321,14 @@ impl ForgeIndex {
             meta_set(&conn, "forge_root", &want_root).map_err(|e| e.to_string())?;
         } else {
             conn.execute_batch(SCHEMA_SQL).map_err(|e| e.to_string())?;
+        }
+        // A rebuild dropped the record with the rest of the metadata.
+        if let Some(current) = self
+            .identity
+            .as_deref()
+            .filter(|_| rebuild || identity != self.identity)
+        {
+            meta_set(&conn, "forge_identity", current).map_err(|e| e.to_string())?;
         }
         Ok(conn)
     }
@@ -1062,6 +1109,86 @@ mod tests {
             delete_for(&self.0);
             let _ = fs::remove_dir_all(&self.0);
         }
+    }
+
+    /// Put a different directory at the Forge's path, holding the same note
+    /// with the same size and modification time but other words.
+    #[cfg(unix)]
+    fn replace_with_lookalike(forge: &TempForge, rel: &str, body: &str) {
+        let old = forge.path().join(rel);
+        let modified = fs::metadata(&old).unwrap().modified().unwrap();
+        let aside = forge.path().with_extension("aside");
+        fs::rename(forge.path(), &aside).unwrap();
+        for sub in ["notes", "daily", "weekly"] {
+            fs::create_dir_all(forge.path().join(sub)).unwrap();
+        }
+        forge.write(rel, body);
+        fs::File::options()
+            .write(true)
+            .open(forge.path().join(rel))
+            .unwrap()
+            .set_modified(modified)
+            .unwrap();
+        fs::remove_dir_all(aside).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_different_directory_at_the_same_path_never_answers_with_the_old_text() {
+        let forge = TempForge::new("replaced-dir");
+        forge.write("notes/plan.md", "alpha words");
+        reconcile(forge.path()).unwrap();
+        assert_eq!(index_paths(&forge, "alpha"), ["notes/plan.md"]);
+
+        replace_with_lookalike(&forge, "notes/plan.md", "bravo words");
+
+        let served = query(forge.path(), forge.path(), "alpha", 10).unwrap_or_default();
+        assert!(
+            served.is_empty(),
+            "{:?}",
+            served.iter().map(|hit| &hit.path).collect::<Vec<_>>()
+        );
+        reconcile(forge.path()).unwrap();
+        assert!(index_paths(&forge, "alpha").is_empty());
+        assert_eq!(index_paths(&forge, "bravo"), ["notes/plan.md"]);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn medium_9_a_rebuild_keeps_the_directory_record_so_reopening_keeps_the_rows() {
+        let forge = TempForge::new("rebuild-record");
+        forge.write("notes/alpha.md", "durable needle");
+        reconcile(forge.path()).unwrap();
+        handle(forge.path())
+            .with_conn(false, |conn| meta_set(conn, "schema_version", "0"))
+            .unwrap();
+        handle(forge.path()).conn.lock().unwrap().take();
+        reconcile(forge.path()).unwrap();
+
+        handle(forge.path()).conn.lock().unwrap().take();
+        assert_eq!(index_paths(&forge, "needle"), vec!["notes/alpha.md"]);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn medium_9_an_index_without_an_identity_is_rebuilt_before_it_answers() {
+        let forge = TempForge::new("unbound");
+        forge.write("notes/plan.md", "alpha words");
+        reconcile(forge.path()).unwrap();
+        // An index from before identities were recorded, found at launch.
+        handle(forge.path())
+            .with_conn(false, |conn| {
+                conn.execute("DELETE FROM meta WHERE key = 'forge_identity'", [])
+            })
+            .unwrap();
+        registry().lock().unwrap().remove(&forge_id(forge.path()));
+
+        replace_with_lookalike(&forge, "notes/plan.md", "bravo words");
+
+        let served = query(forge.path(), forge.path(), "alpha", 10).unwrap_or_default();
+        assert!(served.is_empty());
+        reconcile(forge.path()).unwrap();
+        assert_eq!(index_paths(&forge, "bravo"), ["notes/plan.md"]);
     }
 
     /// Paths returned by the index, sorted, for set comparisons.
@@ -1883,8 +2010,11 @@ mod tests {
         )
         .unwrap();
         note_removed_in("notes/doomed.md", forge.path().into());
+        // The stored row, not a query: a query already hides a row whose file
+        // is gone, so it can pass before the removal lands and let that
+        // removal arrive after the restore below.
         eventually("dropped the trashed note", || {
-            index_paths(&forge, "perishable").is_empty()
+            status(forge.path()).note_count == 0
         });
 
         fs::rename(

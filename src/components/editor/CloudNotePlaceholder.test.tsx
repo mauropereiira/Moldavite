@@ -57,3 +57,20 @@ describe('CloudNotePlaceholder', () => {
     expect(screen.getByText('Downloading…')).toBeInTheDocument();
   });
 });
+
+describe('in a Forge from a folder in Files', () => {
+  it('does not say the note is in iCloud', async () => {
+    const { rememberActiveForge } = await import('@/lib/forgeStorage');
+    rememberActiveForge('folder:0123456789abcdef');
+    try {
+      render(<CloudNotePlaceholder note={note} />);
+      expect(
+        screen.getByRole('heading', { name: "This note isn't on this device yet" })
+      ).toBeInTheDocument();
+      expect(screen.queryByText(/iCloud/)).toBeNull();
+      expect(screen.getByRole('button', { name: 'Download' })).toBeInTheDocument();
+    } finally {
+      rememberActiveForge(null);
+    }
+  });
+});

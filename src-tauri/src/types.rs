@@ -126,6 +126,10 @@ pub(crate) struct AppConfig {
     /// Local selection is retained while the separate iCloud Forge is open.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub(crate) active_synced_forge: bool,
+    /// iOS: a Forge in a folder picked from Files (`folder:<location>[/<Forge>]`).
+    /// The local selection is retained while it is open.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) active_folder_forge: Option<String>,
     /// Whether local semantic (vector) search is enabled. `None` means the
     /// user never enabled it — the embedding model is only downloaded once
     /// this flips to `Some(true)` via the explicit enable flow.
@@ -155,6 +159,7 @@ impl Default for AppConfig {
             forges_root: None,
             active_forge: None,
             active_synced_forge: false,
+            active_folder_forge: None,
             semantic_enabled: None,
             semantic_model: default_semantic_model(),
             mcp_writes_enabled: None,
@@ -163,7 +168,7 @@ impl Default for AppConfig {
 }
 
 // Public-facing struct returned by the `list_forges` command.
-#[derive(Debug, Serialize, Deserialize, Clone)]
+#[derive(Debug, Default, Serialize, Deserialize, Clone)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct ForgeInfo {
     pub(crate) id: String,
@@ -171,6 +176,17 @@ pub(crate) struct ForgeInfo {
     pub(crate) name: String,
     pub(crate) path: String,
     pub(crate) is_active: bool,
+    /// A local Forge that is also the open folder Forge, or holds it.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub(crate) open_through_files: bool,
+    /// The picked folder a folder Forge lives in, by name and id.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) location: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) location_id: Option<String>,
+    /// Why a picked folder can't be opened right now.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) unavailable: Option<String>,
 }
 
 #[derive(Debug, Default, Clone, PartialEq, Serialize, Deserialize)]
@@ -195,6 +211,9 @@ pub(crate) struct NoteRead {
     /// SHA-256 hex of `content`. The frontend keeps this and sends it back
     /// as `base_hash` on save so external-edit conflicts can be detected.
     pub(crate) content_hash: String,
+    /// The file is confirmed absent, as opposed to empty or unreadable.
+    #[serde(default)]
+    pub(crate) missing: bool,
 }
 
 /// Result of `write_note`: the hash of the body just written (the frontend

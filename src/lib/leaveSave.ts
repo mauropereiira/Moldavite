@@ -22,8 +22,10 @@ import {
   CloudPlaceholderWriteError,
   LockedNoteWriteError,
   adoptNoteSnapshot,
+  NOTE_REMOVED_OUTSIDE,
   createNote,
   deleteNote,
+  allowRecreatingNote,
   htmlToMarkdown,
   listNotes,
   noteContentToEditorHtml,
@@ -74,8 +76,9 @@ export function fileStem(filename: string): string {
   return filename.replace(/^.*\//, '').replace(/\.md$/, '');
 }
 
+/** Without a final full stop: messages here add their own. */
 function errorMessage(error: unknown): string {
-  return error instanceof Error ? error.message : String(error);
+  return (error instanceof Error ? error.message : String(error)).replace(/\.$/, '');
 }
 
 /** Write one note, deleting a daily or weekly note whose body was emptied. */
@@ -350,8 +353,11 @@ async function saveLeaveSaveAsCopy(noteId: string): Promise<void> {
 
 /** Try a failed save again now: the held retry, or a fresh write of the open tab. */
 export async function retryFailedSave(noteId: string): Promise<void> {
-  if (pendingLeaveSaves.has(noteId)) return retryLeaveSave(noteId);
   const tab = useNoteStore.getState().openTabs.find((candidate) => candidate.id === noteId);
+  if (tab && useSaveFailureStore.getState().failures[noteId] === NOTE_REMOVED_OUTSIDE) {
+    allowRecreatingNote(noteDiskFilename(tab), tab.isDaily, tab.isWeekly);
+  }
+  if (pendingLeaveSaves.has(noteId)) return retryLeaveSave(noteId);
   if (tab) await saveNoteOnLeave(tab);
 }
 

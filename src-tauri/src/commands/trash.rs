@@ -610,6 +610,33 @@ fn reindex_folder(dir: &std::path::Path, rel_dir: &str, index: &BacklinksIndex) 
     }
 }
 
+/// Remove a trashed note or folder unless any of it isn't on this device yet:
+/// its record must outlive a file a provider or iCloud hasn't delivered, or
+/// that file would come back with nothing to list or restore it. `Ok(false)`
+/// when it was kept for that reason.
+fn remove_trashed(path: &std::path::Path, is_folder: bool) -> Result<bool, String> {
+    if crate::cloud_forge::undelivered_within(path)? {
+        return Ok(false);
+    }
+    crate::note_file_access::transaction(&[crate::note_file_access::Access::deleting(path)], || {
+        if crate::cloud_forge::undelivered_within(path)? {
+            return Ok(false);
+        }
+        if path.exists() {
+            let removed = if is_folder {
+                fs::remove_dir_all(path)
+            } else {
+                fs::remove_file(path)
+            };
+            removed.map_err(|e| format!("Failed to delete: {e}"))?;
+        }
+        Ok(true)
+    })
+}
+
+const NOT_ON_DEVICE: &str =
+    "This item isn't on this device yet. Download it in Files, then try again.";
+
 #[tauri::command]
 pub(crate) fn permanently_delete_trash(trash_id: String) -> Result<(), String> {
     let mut metadata = read_trash_metadata()?;
@@ -635,13 +662,8 @@ fn permanently_delete_trash_in(
     validate_path_within_base(&trash_path, trash_dir)
         .map_err(|_| "Invalid trash item path".to_string())?;
 
-    if trash_path.exists() {
-        if item.is_folder {
-            fs::remove_dir_all(&trash_path)
-                .map_err(|e| format!("Failed to delete folder: {}", e))?;
-        } else {
-            fs::remove_file(&trash_path).map_err(|e| format!("Failed to delete: {}", e))?;
-        }
+    if !remove_trashed(&trash_path, item.is_folder)? {
+        return Err(NOT_ON_DEVICE.into());
     }
 
     metadata.items.remove(item_index);
@@ -670,13 +692,10 @@ fn empty_trash_in(trash_dir: &std::path::Path, metadata: &TrashMetadata) -> Tras
             // dir — skip it rather than deleting whatever it resolves to.
             continue;
         }
-        if trash_path.exists() {
-            let removed = if item.is_folder {
-                fs::remove_dir_all(&trash_path)
-            } else {
-                fs::remove_file(&trash_path)
-            };
-            if let Err(error) = removed {
+        match remove_trashed(&trash_path, item.is_folder) {
+            Ok(true) => {}
+            Ok(false) => remaining.items.push(item.clone()),
+            Err(error) => {
                 log::warn!("[trash] could not remove {trash_path:?}: {error}");
                 remaining.items.push(item.clone());
             }
@@ -687,10 +706,25 @@ fn empty_trash_in(trash_dir: &std::path::Path, metadata: &TrashMetadata) -> Tras
 
 #[tauri::command]
 pub(crate) fn cleanup_old_trash() -> Result<Vec<String>, String> {
-    let mut metadata = read_trash_metadata()?;
-    let now = chrono::Utc::now().timestamp();
-    let deleted_ids = cleanup_old_trash_in(&get_trash_dir()?, &mut metadata, now)?;
-    write_trash_metadata(&metadata)?;
+    get_trash_dir()?;
+    let path = crate::paths::trusted_trash_metadata_path()?;
+    cleanup_old_trash_at(&path, chrono::Utc::now().timestamp())
+}
+
+/// Remove expired items, then drop just those from the metadata in one
+/// coordinated update, which leaves the file alone when nothing went.
+fn cleanup_old_trash_at(path: &std::path::Path, now: i64) -> Result<Vec<String>, String> {
+    let trash_dir = path.parent().ok_or("Invalid trash directory")?;
+    crate::persist::refuse_undelivered_trash_metadata(path)?;
+    let mut metadata = crate::persist::read_trash_metadata_at(path)?;
+    let deleted_ids = cleanup_old_trash_in(trash_dir, &mut metadata, now)?;
+    if !deleted_ids.is_empty() {
+        crate::persist::update_trash_metadata_at(path, |metadata| {
+            metadata
+                .items
+                .retain(|item| !deleted_ids.contains(&item.id));
+        })?;
+    }
     Ok(deleted_ids)
 }
 
@@ -722,13 +756,11 @@ fn cleanup_old_trash_in(
             continue;
         }
 
-        if trash_path.exists() {
-            let result = if is_folder {
-                fs::remove_dir_all(&trash_path)
-            } else {
-                fs::remove_file(&trash_path)
-            };
-            result.map_err(|e| format!("Failed to delete expired trash item: {e}"))?;
+        // Kept until it is on this device; a later cleanup removes it.
+        if !remove_trashed(&trash_path, is_folder)
+            .map_err(|e| format!("Failed to delete expired trash item: {e}"))?
+        {
+            continue;
         }
 
         metadata.items.remove(i);
@@ -1286,6 +1318,107 @@ mod tests {
                 format!("body {i}")
             );
         }
+    }
+
+    fn undelivered_note(trash: &std::path::Path, id: &str) -> TrashedNoteMetadata {
+        let entry = item(id.into(), format!("{id}.md"), 0);
+        let path = trash_item_path(trash, &entry);
+        let name = path.file_name().unwrap().to_string_lossy().into_owned();
+        fs::create_dir_all(trash).unwrap();
+        fs::write(trash.join(format!(".{name}.icloud")), "meta").unwrap();
+        entry
+    }
+
+    fn undelivered_folder(trash: &std::path::Path, id: &str) -> TrashedNoteMetadata {
+        let mut entry = item(id.into(), format!("Folder{id}"), 0);
+        entry.is_folder = true;
+        let path = trash_item_path(trash, &entry);
+        fs::create_dir_all(&path).unwrap();
+        fs::write(path.join(".later.md.icloud"), "meta").unwrap();
+        entry
+    }
+
+    #[test]
+    fn trash_keeps_entries_whose_files_are_not_on_this_device() {
+        let tmp = TempDir::new("undelivered");
+        let trash = tmp.0.join("trash");
+        let note = undelivered_note(&trash, "12");
+        let folder = undelivered_folder(&trash, "13");
+        let both = || TrashMetadata {
+            items: vec![note.clone(), folder.clone()],
+        };
+
+        let mut expiring = both();
+        assert!(
+            cleanup_old_trash_in(&trash, &mut expiring, TRASH_RETENTION_SECS * 2)
+                .unwrap()
+                .is_empty()
+        );
+        assert_eq!(expiring.items.len(), 2);
+
+        assert_eq!(empty_trash_in(&trash, &both()).items.len(), 2);
+        assert!(trash_item_path(&trash, &folder).exists());
+
+        let mut deleting = both();
+        assert!(permanently_delete_trash_in(&trash, &mut deleting, "13").is_err());
+        assert_eq!(deleting.items.len(), 2);
+    }
+
+    #[test]
+    fn medium_11_cleanup_never_writes_over_trash_metadata_not_on_this_device() {
+        let tmp = TempDir::new("cleanup-pending");
+        let trash = tmp.0.join("trash");
+        let metadata = trash.join("metadata.json");
+        fs::write(trash.join(".metadata.json.icloud"), "").unwrap();
+        assert!(cleanup_old_trash_at(&metadata, 2_000_000_000).is_err());
+        assert!(!metadata.exists());
+        assert!(
+            crate::persist::write_trash_metadata_at(&metadata, &TrashMetadata::default()).is_err()
+        );
+        assert!(!metadata.exists());
+    }
+
+    #[test]
+    fn medium_11_cleanup_drops_only_what_it_deleted_and_skips_an_unchanged_file() {
+        let tmp = TempDir::new("cleanup-update");
+        let trash = tmp.0.join("trash");
+        let path = trash.join("metadata.json");
+        let now = 2_000_000_000_i64;
+        let fresh = item("fresh".into(), "fresh.md".into(), now);
+        fs::write(trash_item_path(&trash, &fresh), "new").unwrap();
+        crate::persist::write_trash_metadata_at(
+            &path,
+            &TrashMetadata {
+                items: vec![fresh.clone()],
+            },
+        )
+        .unwrap();
+        let written = fs::read(&path).unwrap();
+        fs::write(&path, b"{ \"items\": [ ] , \"untouched\": true }").unwrap();
+        // Nothing expired: the file isn't rewritten.
+        assert!(cleanup_old_trash_at(&path, now).unwrap().is_empty());
+        assert!(String::from_utf8(fs::read(&path).unwrap())
+            .unwrap()
+            .contains("untouched"));
+        fs::write(&path, &written).unwrap();
+
+        let expired = item(
+            "expired".into(),
+            "expired.md".into(),
+            now - TRASH_RETENTION_SECS,
+        );
+        fs::write(trash_item_path(&trash, &expired), "old").unwrap();
+        crate::persist::write_trash_metadata_at(
+            &path,
+            &TrashMetadata {
+                items: vec![expired, fresh.clone()],
+            },
+        )
+        .unwrap();
+        assert_eq!(cleanup_old_trash_at(&path, now).unwrap(), ["expired"]);
+        let left = crate::persist::read_trash_metadata_at(&path).unwrap();
+        assert_eq!(left.items.len(), 1);
+        assert_eq!(left.items[0].id, "fresh");
     }
 
     #[test]

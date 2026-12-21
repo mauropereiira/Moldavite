@@ -14,11 +14,20 @@
 import { useEffect, useSyncExternalStore } from 'react';
 import { convertFileSrc } from '@tauri-apps/api/core';
 import { safeInvoke } from './ipc';
+import { isMobilePlatform } from './platform';
 
 const FORGE_IMAGE_PREFIX = 'images/';
 
 /** What `convertFileSrc` produces on macOS/iOS/Linux and on Windows/Android. */
 const ASSET_URL = /^(?:asset:\/\/localhost\/|https?:\/\/asset\.localhost\/)(.+)$/i;
+
+/**
+ * iPhone and iPad: Tauri's asset scope keeps every folder it ever granted, so
+ * images come from `forge-image:` instead, which serves one image by name
+ * from the Forge open at that moment (`src-tauri/src/forge_images.rs`).
+ */
+const FORGE_IMAGE_PROTOCOL = 'forge-image';
+const FORGE_IMAGE_URL = /^forge-image:\/\/localhost\/(.+)$/i;
 
 function decode(value: string): string | null {
   try {
@@ -60,6 +69,11 @@ export function toForgeImageSrc(src: string): string | null {
   }
   const relative = relativeImageName(src);
   if (relative) return FORGE_IMAGE_PREFIX + encodeURIComponent(relative);
+  const served = FORGE_IMAGE_URL.exec(src);
+  if (served) {
+    const name = decode(served[1]);
+    return isImageFileName(name) ? FORGE_IMAGE_PREFIX + encodeURIComponent(name) : null;
+  }
   const asset = ASSET_URL.exec(src);
   const path = asset ? decode(asset[1]) : null;
   if (!path) return null;
@@ -78,6 +92,7 @@ export function forgeImageSrcForSavedPath(savedPath: string): string {
 export function resolveForgeImageSrc(src: string, forgeRoot: string | null): string {
   const name = forgeRoot ? relativeImageName(src) : null;
   if (!forgeRoot || !name) return src;
+  if (isMobilePlatform()) return convertFileSrc(name, FORGE_IMAGE_PROTOCOL);
   const separator = forgeRoot.includes('\\') && !forgeRoot.includes('/') ? '\\' : '/';
   const root = forgeRoot.replace(/[\\/]+$/, '');
   return convertFileSrc(`${root}${separator}images${separator}${name}`);

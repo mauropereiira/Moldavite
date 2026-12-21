@@ -321,7 +321,7 @@ fn landed_bytes(
 /// symlink, an evicted file, or a plaintext note that a locked copy replaced.
 /// Returns the notes semantic search must refresh.
 #[cfg(any(target_os = "ios", test))]
-fn index_cloud_changes(
+pub(crate) fn index_cloud_changes(
     root: &Path,
     paths: &[String],
     backlinks: Option<crate::backlinks_index::ForgeBacklinks<'_>>,
@@ -707,13 +707,64 @@ pub(crate) fn has_local_bytes(path: &Path) -> bool {
         .unwrap_or(false)
 }
 
+/// A file whose bytes a provider or iCloud hasn't put on this device.
+pub(crate) fn is_dataless_file(path: &Path) -> bool {
+    std::fs::symlink_metadata(path).is_ok_and(|metadata| is_dataless(&metadata))
+}
+
+/// An older iCloud Drive's `.name.icloud` stand-in for a file not on this device.
+pub(crate) fn is_placeholder_name(name: &std::ffi::OsStr) -> bool {
+    let name = name.to_string_lossy();
+    name.starts_with('.') && name.ends_with(".icloud")
+}
+
+/// Whether anything at or under `path` is listed but not on this device: a
+/// dataless file or folder, or an older iCloud placeholder. Bulk operations
+/// that copy, replace or delete a tree check this first. Links are never
+/// followed, and a folder that can't be read is an error: what it holds is
+/// unknown.
+pub(crate) fn undelivered_within(path: &Path) -> Result<bool, String> {
+    let unreadable = |error: std::io::Error| format!("Moldavite couldn't check a folder: {error}");
+    if let (Some(parent), Some(name)) = (path.parent(), path.file_name()) {
+        let mut marker = std::ffi::OsString::from(".");
+        marker.push(name);
+        marker.push(".icloud");
+        if parent.join(marker).exists() {
+            return Ok(true);
+        }
+    }
+    let metadata = match std::fs::symlink_metadata(path) {
+        Ok(metadata) => metadata,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(false),
+        Err(error) => return Err(unreadable(error)),
+    };
+    if is_dataless(&metadata) {
+        return Ok(true);
+    }
+    if !metadata.is_dir() {
+        return Ok(false);
+    }
+    for entry in std::fs::read_dir(path).map_err(unreadable)? {
+        let entry = entry.map_err(unreadable)?;
+        if is_placeholder_name(&entry.file_name()) {
+            return Ok(true);
+        }
+        let child = entry.path();
+        let metadata = std::fs::symlink_metadata(&child).map_err(unreadable)?;
+        if is_dataless(&metadata) || (metadata.is_dir() && undelivered_within(&child)?) {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
 /// A file in the synced Forge whose contents are still in iCloud. Whole-Forge
 /// scans skip it so that indexing never downloads every note.
 pub(crate) fn is_evicted(path: &Path) -> bool {
     std::fs::symlink_metadata(path)
         .map(|metadata| is_dataless(&metadata))
         .unwrap_or(false)
-        && is_active()
+        && (is_active() || crate::folder_forges::is_active())
 }
 
 fn relative_to(root: &Path, path: &Path) -> Option<String> {
@@ -1723,5 +1774,49 @@ mod tests {
         assert_eq!(folders[0].name, "Alpha");
         assert_eq!(folders[1].children.len(), 1);
         assert_eq!(folders[1].children[0].path, "Zebra/Empty");
+    }
+
+    fn scratch(tag: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!(
+            "moldavite-undelivered-{tag}-{}-{}",
+            std::process::id(),
+            rand::random::<u32>()
+        ));
+        std::fs::create_dir_all(dir.join("notes/Projects")).unwrap();
+        std::fs::write(dir.join("notes/Projects/plan.md"), "body").unwrap();
+        dir
+    }
+
+    #[test]
+    fn delivered_trees_have_nothing_undelivered() {
+        let dir = scratch("clean");
+        assert_eq!(undelivered_within(&dir.join("notes")), Ok(false));
+        assert_eq!(undelivered_within(&dir.join("absent")), Ok(false));
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn a_hidden_placeholder_anywhere_in_a_tree_is_undelivered() {
+        let dir = scratch("marker");
+        std::fs::write(dir.join("notes/Projects/.later.md.icloud"), "meta").unwrap();
+        assert_eq!(undelivered_within(&dir.join("notes")), Ok(true));
+        assert_eq!(
+            undelivered_within(&dir.join("notes/Projects/later.md")),
+            Ok(true)
+        );
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_folder_that_cannot_be_read_is_not_taken_as_delivered() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = scratch("unreadable");
+        let projects = dir.join("notes/Projects");
+        std::fs::set_permissions(&projects, std::fs::Permissions::from_mode(0o000)).unwrap();
+        let checked = undelivered_within(&dir.join("notes"));
+        std::fs::set_permissions(&projects, std::fs::Permissions::from_mode(0o700)).unwrap();
+        assert!(checked.is_err(), "{checked:?}");
+        std::fs::remove_dir_all(dir).unwrap();
     }
 }

@@ -185,7 +185,9 @@ public final class CloudDocuments {
         } else if !manager.fileExists(atPath: url.path) {
             state = manager.fileExists(atPath: placeholder.path) ? .pending : .missing
         } else {
-            state = .local
+            // A picked folder's provider lists a dataless file before it
+            // delivers its bytes; it is not a local, readable note yet.
+            state = hasLocalBytes(url) ? .local : .pending
         }
         return CloudItem(
             path: path,

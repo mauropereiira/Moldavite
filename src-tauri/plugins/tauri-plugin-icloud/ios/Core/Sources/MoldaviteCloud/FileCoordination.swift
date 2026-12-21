@@ -39,9 +39,14 @@ public func coordinateFile(
         coordinator.coordinate(writingItemAt: url, options: .forReplacing,
                                error: &error, byAccessor: perform)
     } else {
-        // Do not silently wait for a remote file to download. The caller must
-        // check download readiness inside the accessor before reading bytes.
-        coordinator.coordinate(readingItemAt: url, options: .immediatelyAvailableMetadataOnly,
+        // Do not silently wait for a remote iCloud file to download. The caller
+        // must check download readiness inside the accessor before reading
+        // bytes. A picked folder's provider may not support metadata-only
+        // reads, and its bytes were checked local before this, so its reads
+        // coordinate on contents.
+        let options: NSFileCoordinator.ReadingOptions =
+            FolderAccess.shared.covers(url) ? [] : .immediatelyAvailableMetadataOnly
+        coordinator.coordinate(readingItemAt: url, options: options,
                                error: &error, byAccessor: perform)
     }
     if !accessed {
@@ -70,16 +75,13 @@ public func accessFile(
     let url = URL(fileURLWithPath: value)
     do {
         try CloudSession.shared.validateAccess(to: url)
+        let folder = FolderAccess.shared.covers(url)
         let item = try CloudDocuments.inspect(url: url, path: value)
-        guard item.downloadState.hasLocalContents || item.downloadState == .missing else {
-            try? FileManager.default.startDownloadingUbiquitousItem(at: url)
-            fail(CloudError.pendingDownload.localizedDescription)
-            return
-        }
+        try requireLocalContents(item, at: url, inFolder: folder)
         // A new note inherits the enclosing cloud directory's coordination.
         // Do not force NSFileCoordinator onto ordinary desktop or phone files.
         var ancestor = url
-        var ubiquitous = item.downloadState != .local && item.downloadState != .missing
+        var ubiquitous = folder || (item.downloadState != .local && item.downloadState != .missing)
         while !ubiquitous && ancestor.path != "/" {
             ubiquitous = (try? ancestor.resourceValues(forKeys: [.isUbiquitousItemKey]))?.isUbiquitousItem == true
             ancestor.deleteLastPathComponent()
@@ -93,6 +95,16 @@ public func accessFile(
             coordinateFile(path, writing, UnsafeMutableRawPointer(storage), checkedFileAccessor)
         }
     } catch { fail(error.localizedDescription) }
+}
+
+/// A note whose bytes are elsewhere is never read as missing. iCloud is asked
+/// for it here; a picked folder's provider delivers it on an explicit download,
+/// since only a blocking coordinated read makes a File Provider fetch it.
+func requireLocalContents(_ item: CloudItem, at url: URL, inFolder folder: Bool) throws {
+    guard !item.downloadState.hasLocalContents, item.downloadState != .missing else { return }
+    if folder { throw FolderError.pendingDownload }
+    try? FileManager.default.startDownloadingUbiquitousItem(at: url)
+    throw CloudError.pendingDownload
 }
 
 private struct CheckedAccess {
@@ -114,10 +126,7 @@ private func checkedFileAccessor(
         let url = URL(fileURLWithPath: value)
         try CloudSession.shared.validateAccess(to: url)
         let item = try CloudDocuments.inspect(url: url, path: value)
-        guard item.downloadState.hasLocalContents || item.downloadState == .missing else {
-            try? FileManager.default.startDownloadingUbiquitousItem(at: url)
-            throw CloudError.pendingDownload
-        }
+        try requireLocalContents(item, at: url, inFolder: FolderAccess.shared.covers(url))
         state.accessor(state.context, path, nil)
     } catch {
         error.localizedDescription.withCString { state.accessor(state.context, nil, $0) }
