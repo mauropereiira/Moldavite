@@ -1,7 +1,7 @@
 /// <reference types="vite/client" />
 
 declare module 'markdown-it-task-lists' {
-  import type MarkdownIt from 'markdown-it';
+  import type { MarkdownIt } from 'markdown-it';
 
   interface TaskListsOptions {
     enabled?: boolean;

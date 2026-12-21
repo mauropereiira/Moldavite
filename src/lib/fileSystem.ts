@@ -609,6 +609,9 @@ const md = new MarkdownIt({
   linkify: true,
   typographer: false,
 });
+// linkify-it 6 stopped linking bare domains and URLs with a user:password
+// part; notes written before still expect both to open as links.
+md.linkify.set({ fuzzyLink: true, urlAuth: true });
 
 // Note: label: false produces simpler HTML that's easier to convert to TipTap format
 md.use(markdownItTaskLists, {
@@ -1472,7 +1475,11 @@ function renderMarkdown(markdown: string): string {
  * `lines` are given. `references` are the link reference definitions of the
  * note a block came from, for rendering that block on its own.
  */
-function renderToBody(markdown: string, lines?: string[], references?: unknown): HTMLElement {
+function renderToBody(
+  markdown: string,
+  lines?: string[],
+  references?: SourceMapEnv['references']
+): HTMLElement {
   const prepared = padRaggedTables(wikiLinksToHtml(markdown));
   // Block line numbers index the note itself, so a rewrite that moved lines
   // turns mapping off.
@@ -1597,7 +1604,7 @@ function attachSources(
   root: Element,
   lines: string[],
   blocks: Array<[number, number]>,
-  references: unknown
+  references: SourceMapEnv['references']
 ): void {
   liftSourceIds(root);
   const stops = blocks.map(([start, end]) => {

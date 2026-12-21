@@ -16,6 +16,7 @@ interface TrashPreviewModalProps {
 }
 
 const md = new MarkdownIt({ html: false, linkify: true, breaks: true });
+md.linkify.set({ fuzzyLink: true, urlAuth: true });
 
 /**
  * Read-only preview of a trashed note. Uses a Tiptap editor with
