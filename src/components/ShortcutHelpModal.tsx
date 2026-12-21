@@ -11,6 +11,13 @@ import {
 } from '@/lib/shortcuts';
 import { CloseButton } from '@/components/ui/CloseButton';
 
+/** Handled by the webview itself, so these are not in the shortcut registry. */
+const ZOOM_SHORTCUTS = [
+  { id: 'zoomIn', keys: ['⌘', '+'], description: 'Zoom in' },
+  { id: 'zoomOut', keys: ['⌘', '-'], description: 'Zoom out' },
+  { id: 'zoomReset', keys: ['⌘', '0'], description: 'Actual size' },
+];
+
 interface ShortcutHelpModalProps {
   isOpen: boolean;
   onClose: () => void;
@@ -64,14 +71,20 @@ export function ShortcutHelpModal({ isOpen, onClose }: ShortcutHelpModalProps) {
     return () => window.removeEventListener('keydown', handleKeyDown);
   }, [isOpen, onClose]);
 
-  const grouped = useMemo(() => {
+  const sections = useMemo(() => {
     const byCategory = new Map<ShortcutCategory, Shortcut[]>();
     for (const s of SHORTCUTS) {
       const list = byCategory.get(s.category) ?? [];
       list.push(s);
       byCategory.set(s.category, list);
     }
-    return byCategory;
+    return [
+      ...CATEGORY_ORDER.map((category) => ({
+        label: CATEGORY_LABELS[category],
+        items: byCategory.get(category) ?? [],
+      })),
+      { label: 'View', items: ZOOM_SHORTCUTS },
+    ].filter((section) => section.items.length > 0);
   }, []);
 
   if (!isOpen) return null;
@@ -103,16 +116,14 @@ export function ShortcutHelpModal({ isOpen, onClose }: ShortcutHelpModalProps) {
         </div>
 
         <div className="flex-1 overflow-y-auto p-6 space-y-6">
-          {CATEGORY_ORDER.map((category) => {
-            const items = grouped.get(category);
-            if (!items || items.length === 0) return null;
+          {sections.map(({ label, items }) => {
             return (
-              <section key={category}>
+              <section key={label}>
                 <h3
                   className="text-xs uppercase tracking-wider font-semibold mb-3"
                   style={{ color: 'var(--text-tertiary)' }}
                 >
-                  {CATEGORY_LABELS[category]}
+                  {label}
                 </h3>
                 <ul className="space-y-2">
                   {items.map((s) => (

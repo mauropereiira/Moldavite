@@ -1,0 +1,152 @@
+/** WCAG contrast of the colour tokens in index.css, computed for every theme. */
+
+import { readFileSync } from 'node:fs';
+import { join } from 'node:path';
+import process from 'node:process';
+import { describe, expect, it } from 'vitest';
+
+type Rgb = [number, number, number];
+
+const CSS = readFileSync(join(process.cwd(), 'src/index.css'), 'utf8');
+const PRESETS = ['sage', 'slate', 'clay', 'plum', 'graphite', 'autumn', 'winter'];
+const SURFACES = ['--bg-editor', '--bg-base', '--bg-sidebar', '--bg-inset'];
+
+function block(selector: string): Record<string, string> {
+  const start = CSS.indexOf(`\n${selector} {`);
+  expect(start, `missing block ${selector}`).toBeGreaterThanOrEqual(0);
+  const body = CSS.slice(start, CSS.indexOf('\n}', start));
+  return Object.fromEntries(
+    [...body.matchAll(/(--[a-z0-9-]+):\s*([^;]+);/g)].map((m) => [m[1], m[2].trim()])
+  );
+}
+
+function sharedToken(listEndsWith: string, name: string): string {
+  const end = CSS.indexOf(`${listEndsWith} {\n  --bg-card`);
+  expect(end, `missing shared block ending ${listEndsWith}`).toBeGreaterThanOrEqual(0);
+  const body = CSS.slice(end, CSS.indexOf('\n}', end));
+  const value = new RegExp(`${name}:\\s*([^;]+);`).exec(body)?.[1];
+  expect(value, name).toBeDefined();
+  return value as string;
+}
+
+const light = block(':root');
+const dark = { ...light, ...block('.dark') };
+const themes: Array<{ name: string; isDark: boolean; tokens: Record<string, string> }> = [
+  { name: 'cream light', isDark: false, tokens: light },
+  { name: 'cream dark', isDark: true, tokens: dark },
+  ...PRESETS.flatMap((id) => [
+    {
+      name: `${id} light`,
+      isDark: false,
+      tokens: { ...light, ...block(`:root[data-theme='${id}']`) },
+    },
+    {
+      name: `${id} dark`,
+      isDark: true,
+      tokens: { ...dark, ...block(`:root[data-theme='${id}'].dark`) },
+    },
+  ]),
+];
+
+const controlBorder = {
+  light: sharedToken(":root[data-theme='winter']", '--border-control'),
+  dark: sharedToken(":root[data-theme='winter'].dark", '--border-control'),
+};
+
+function hex(value: string): Rgb {
+  const m = /^#([0-9a-f]{6})$/i.exec(value);
+  if (!m) throw new Error(`not a hex colour: ${value}`);
+  const n = parseInt(m[1], 16);
+  return [(n >> 16) & 255, (n >> 8) & 255, n & 255];
+}
+
+/** Resolves a hex, an rgba() or a `color-mix()` of a token with transparent over `ground`. */
+function over(value: string, ground: Rgb, tokens: Record<string, string>): Rgb {
+  let color: Rgb;
+  let alpha = 1;
+  const rgba = /^rgba\((\d+),\s*(\d+),\s*(\d+),\s*([\d.]+)\)$/.exec(value);
+  const mix = /^color-mix\(in srgb, var\((--[a-z-]+)\) (\d+)%, transparent\)$/.exec(value);
+  if (rgba) {
+    color = [Number(rgba[1]), Number(rgba[2]), Number(rgba[3])];
+    alpha = Number(rgba[4]);
+  } else if (mix) {
+    color = hex(tokens[mix[1]]);
+    alpha = Number(mix[2]) / 100;
+  } else {
+    color = hex(value);
+  }
+  return color.map((c, i) => Math.round(c * alpha + ground[i] * (1 - alpha))) as Rgb;
+}
+
+function luminance([r, g, b]: Rgb): number {
+  const f = (c: number) => {
+    const s = c / 255;
+    return s <= 0.04045 ? s / 12.92 : ((s + 0.055) / 1.055) ** 2.4;
+  };
+  return 0.2126 * f(r) + 0.7152 * f(g) + 0.0722 * f(b);
+}
+
+function contrast(a: Rgb, b: Rgb): number {
+  const [hi, lo] = [luminance(a), luminance(b)].sort((x, y) => y - x);
+  return (hi + 0.05) / (lo + 0.05);
+}
+
+function alphaOf(value: string): number {
+  return Number(/([\d.]+)\)$/.exec(value)?.[1]);
+}
+
+describe.each(themes)('$name', ({ isDark, tokens }) => {
+  const on = (name: string, surface: string) => {
+    const ground = hex(tokens[surface]);
+    return contrast(over(tokens[name], ground, tokens), ground);
+  };
+
+  it('keeps every text step readable on every surface', () => {
+    for (const surface of SURFACES) {
+      for (const name of ['--text-secondary', '--text-tertiary', '--text-muted']) {
+        expect(on(name, surface), `${name} on ${surface}`).toBeGreaterThanOrEqual(4.5);
+      }
+    }
+  });
+
+  it('keeps the steps in order, with faint below them for decoration only', () => {
+    const [secondary, tertiary, muted, faint] = [
+      '--text-secondary',
+      '--text-tertiary',
+      '--text-muted',
+      '--text-faint',
+    ].map((name) => alphaOf(tokens[name]));
+    expect(secondary).toBeGreaterThan(tertiary);
+    expect(tertiary).toBeGreaterThan(muted);
+    expect(muted).toBeGreaterThan(faint);
+  });
+
+  it('draws control edges at 3:1 or better', () => {
+    const value = isDark ? controlBorder.dark : controlBorder.light;
+    for (const surface of SURFACES) {
+      const ground = hex(tokens[surface]);
+      expect(
+        contrast(over(value, ground, tokens), ground),
+        `--border-control on ${surface}`
+      ).toBeGreaterThanOrEqual(3);
+    }
+  });
+
+  it('keeps error, warning and success readable on the paper, the page and their own fill', () => {
+    for (const name of ['--error', '--status-error', '--warning', '--success']) {
+      for (const surface of ['--bg-editor', '--bg-base']) {
+        expect(on(name, surface), `${name} on ${surface}`).toBeGreaterThanOrEqual(4.5);
+      }
+    }
+    for (const name of ['error', 'warning', 'success']) {
+      expect(
+        contrast(hex(tokens[`--${name}`]), hex(tokens[`--${name}-muted`])),
+        `--${name} on its fill`
+      ).toBeGreaterThanOrEqual(4.5);
+      expect(
+        contrast(hex(tokens['--text-primary']), hex(tokens[`--${name}-muted`])),
+        `toast text on --${name}-muted`
+      ).toBeGreaterThanOrEqual(7);
+    }
+  });
+});

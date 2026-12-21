@@ -10,16 +10,24 @@ interface ToastProps {
 
 export const Toast: React.FC<ToastProps> = ({ toast, onDismiss }) => {
   const [isExiting, setIsExiting] = useState(false);
+  const [isHeld, setIsHeld] = useState(false);
+  const [run, setRun] = useState(0);
   const isSticky = !!toast.actions;
 
   useEffect(() => {
-    if (isSticky) return;
+    if (isSticky || isHeld) return;
     const timer = setTimeout(() => {
       setIsExiting(true);
     }, toast.duration);
 
     return () => clearTimeout(timer);
-  }, [isSticky, toast.duration]);
+  }, [isSticky, isHeld, toast.duration]);
+
+  const hold = () => setIsHeld(true);
+  const release = () => {
+    setIsHeld(false);
+    setRun((count) => count + 1);
+  };
 
   useEffect(() => {
     if (isExiting) {
@@ -61,9 +69,13 @@ export const Toast: React.FC<ToastProps> = ({ toast, onDismiss }) => {
         backgroundColor: accentMuted,
         border: '1px solid var(--border-default)',
         borderLeft: `4px solid ${accent}`,
-        color: accent,
+        color: 'var(--text-primary)',
       }}
-      role="alert"
+      role={isSuccess ? 'status' : 'alert'}
+      onMouseEnter={hold}
+      onMouseLeave={release}
+      onFocus={hold}
+      onBlur={release}
     >
       <div className="flex items-center p-3 px-4">
         <span
@@ -111,8 +123,8 @@ export const Toast: React.FC<ToastProps> = ({ toast, onDismiss }) => {
                     setIsExiting(true);
                     action.onClick();
                   }}
-                  className="pad-hover text-sm font-semibold focus-ring"
-                  style={{ color: accent }}
+                  className="pad-hover text-sm font-semibold underline focus-ring"
+                  style={{ color: 'var(--text-primary)' }}
                 >
                   {action.label}
                 </button>
@@ -124,13 +136,7 @@ export const Toast: React.FC<ToastProps> = ({ toast, onDismiss }) => {
         <button
           onClick={handleDismiss}
           className="ml-3 p-1 rounded transition-colors focus-ring"
-          style={{ color: accent, opacity: 0.7 }}
-          onMouseEnter={(e) => {
-            e.currentTarget.style.opacity = '1';
-          }}
-          onMouseLeave={(e) => {
-            e.currentTarget.style.opacity = '0.7';
-          }}
+          style={{ color: 'var(--text-secondary)' }}
           aria-label="Dismiss"
         >
           <svg
@@ -146,15 +152,18 @@ export const Toast: React.FC<ToastProps> = ({ toast, onDismiss }) => {
 
       {!isSticky && (
         <div className="h-1 w-full" style={{ backgroundColor: 'var(--border-muted)' }}>
-          <div
-            className="h-full toast-progress-bar"
-            style={
-              {
-                backgroundColor: accent,
-                '--duration': `${toast.duration}ms`,
-              } as React.CSSProperties
-            }
-          />
+          {!isHeld && (
+            <div
+              key={run}
+              className="h-full toast-progress-bar"
+              style={
+                {
+                  backgroundColor: accent,
+                  '--duration': `${toast.duration}ms`,
+                } as React.CSSProperties
+              }
+            />
+          )}
         </div>
       )}
     </div>

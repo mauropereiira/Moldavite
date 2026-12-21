@@ -25,7 +25,13 @@ function useContextMenu<T>() {
     e.preventDefault();
     e.stopPropagation();
     setTarget(t);
-    setPosition({ x: e.clientX, y: e.clientY });
+    // A click made from the keyboard reports 0,0: open under the control instead.
+    if (e.clientX === 0 && e.clientY === 0) {
+      const rect = e.currentTarget.getBoundingClientRect();
+      setPosition({ x: rect.left, y: rect.bottom });
+    } else {
+      setPosition({ x: e.clientX, y: e.clientY });
+    }
   }, []);
 
   const close = useCallback(() => setTarget(null), []);

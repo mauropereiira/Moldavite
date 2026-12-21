@@ -55,7 +55,7 @@ describe('moving notes from the context menu', () => {
     'does not offer an unsupported move for %j',
     (flags) => {
       menu(flags);
-      expect(screen.queryByRole('button', { name: /Move to folder/ })).not.toBeInTheDocument();
+      expect(screen.queryByRole('menuitem', { name: /Move to folder/ })).not.toBeInTheDocument();
     }
   );
 
@@ -63,13 +63,13 @@ describe('moving notes from the context menu', () => {
     'does not offer a duplicate, which would be an undated copy, for %j',
     (flags) => {
       menu(flags);
-      expect(screen.queryByRole('button', { name: 'Duplicate' })).not.toBeInTheDocument();
+      expect(screen.queryByRole('menuitem', { name: 'Duplicate' })).not.toBeInTheDocument();
     }
   );
 
   it('offers a move for an unlocked standalone note', () => {
     const { current, onMoveToFolder } = menu();
-    fireEvent.click(screen.getByRole('button', { name: /Move to folder/ }));
+    fireEvent.click(screen.getByRole('menuitem', { name: /Move to folder/ }));
     expect(onMoveToFolder).toHaveBeenCalledWith(current);
   });
 });
@@ -83,7 +83,7 @@ describe('menu wording', () => {
 
   it('labels its actions in sentence case, like the other menus', () => {
     menu();
-    const labels = screen.getAllByRole('button').map((button) => button.textContent);
+    const labels = screen.getAllByRole('menuitem').map((button) => button.textContent);
     expect(labels).toEqual(
       expect.arrayContaining([
         'Lock note',
@@ -100,7 +100,7 @@ describe('menu wording', () => {
     vi.mocked(isMobilePlatform).mockReturnValue(true);
     useSettingsStore.setState({ indexMode: 'overlay' });
     menu();
-    expect(screen.queryByRole('button', { name: 'Open in new tab' })).not.toBeInTheDocument();
+    expect(screen.queryByRole('menuitem', { name: 'Open in new tab' })).not.toBeInTheDocument();
   });
 
   it('offers a new tab on an iPad whose Index sits beside the note and its tab bar', () => {
@@ -108,7 +108,7 @@ describe('menu wording', () => {
     vi.mocked(isTabletPlatform).mockReturnValue(true);
     useSettingsStore.setState({ indexMode: 'pinned' });
     menu();
-    expect(screen.getByRole('button', { name: 'Open in new tab' })).toBeInTheDocument();
+    expect(screen.getByRole('menuitem', { name: 'Open in new tab' })).toBeInTheDocument();
   });
 
   it('offers no new tab on an iPad in a narrow Split View, where the Index is an overlay', () => {
@@ -116,7 +116,7 @@ describe('menu wording', () => {
     vi.mocked(isTabletPlatform).mockReturnValue(true);
     useSettingsStore.setState({ indexMode: 'overlay' });
     menu();
-    expect(screen.queryByRole('button', { name: 'Open in new tab' })).not.toBeInTheDocument();
+    expect(screen.queryByRole('menuitem', { name: 'Open in new tab' })).not.toBeInTheDocument();
   });
 });
 
@@ -129,7 +129,7 @@ describe('exporting a note inside a folder', () => {
   ] as const)('%s addresses the note by its folder path', async (label, exporter) => {
     vi.mocked(save).mockResolvedValue('/tmp/out');
     menu(inFolder);
-    fireEvent.click(screen.getByRole('button', { name: label }));
+    fireEvent.click(screen.getByRole('menuitem', { name: label }));
     await waitFor(() => expect(exporter).toHaveBeenCalled());
     expect(vi.mocked(exporter).mock.calls[0][0]).toBe('Work/Plan.md');
   });

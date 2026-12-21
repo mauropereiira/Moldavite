@@ -33,4 +33,34 @@ describe('ConfirmDialog', () => {
     expect(onConfirm).toHaveBeenCalledOnce();
     expect(onCancel).toHaveBeenCalledOnce();
   });
+
+  it('never rests focus on the destructive button, so a stray Enter cannot delete', () => {
+    render(
+      <ConfirmDialog
+        title="Delete all notes?"
+        message="This cannot be undone."
+        confirmLabel="Delete"
+        danger
+        onConfirm={vi.fn()}
+        onCancel={vi.fn()}
+      />
+    );
+
+    expect(screen.getByRole('button', { name: 'Delete' })).not.toHaveFocus();
+    expect(screen.getByRole('button', { name: 'Cancel' })).toHaveFocus();
+  });
+
+  it('starts a harmless confirmation on its confirm button', () => {
+    render(
+      <ConfirmDialog
+        title="Allow?"
+        message="Sure?"
+        confirmLabel="Allow"
+        onConfirm={vi.fn()}
+        onCancel={vi.fn()}
+      />
+    );
+
+    expect(screen.getByRole('button', { name: 'Allow' })).toHaveFocus();
+  });
 });

@@ -208,7 +208,11 @@ function DraggableNoteItemImpl({
         onClick={handleClick}
         role="button"
         tabIndex={0}
-        onKeyDown={(e) => e.key === 'Enter' && handleClick(e as unknown as React.MouseEvent)}
+        onKeyDown={(e) => {
+          if (e.target !== e.currentTarget || (e.key !== 'Enter' && e.key !== ' ')) return;
+          e.preventDefault();
+          handleClick(e as unknown as React.MouseEvent);
+        }}
         className={`note-card sidebar-item-animated w-full text-left text-sm focus-ring cursor-pointer${
           isActive ? ' note-card-active' : ''
         }${isSelected ? ' is-selected' : ''}`}

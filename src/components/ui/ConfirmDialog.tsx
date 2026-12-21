@@ -56,12 +56,12 @@ export function ConfirmDialog({
           {message}
         </p>
         <div className="flex justify-end gap-2">
-          <button onClick={onCancel} className="btn focus-ring" disabled={busy}>
+          <button onClick={onCancel} autoFocus={danger} className="btn focus-ring" disabled={busy}>
             {cancelLabel}
           </button>
           <button
             onClick={onConfirm}
-            autoFocus
+            autoFocus={!danger}
             disabled={busy}
             className={danger ? 'btn btn-danger focus-ring' : 'btn btn-primary focus-ring'}
           >

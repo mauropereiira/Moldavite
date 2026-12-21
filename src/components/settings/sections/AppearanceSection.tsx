@@ -110,6 +110,7 @@ export function AppearanceSection({
               <option value="system-mono">Monospace (System)</option>
             </optgroup>
             <optgroup label="Web Fonts">
+              <option value="geist">Geist</option>
               <option value="inter">Inter</option>
               <option value="merriweather">Merriweather</option>
             </optgroup>
