@@ -217,7 +217,7 @@ pub(crate) fn model_files_cached(model_id: &str) -> bool {
 /// enabled the feature).
 #[cfg(semantic_runtime)]
 pub(crate) fn init_fastembed_embedder(model_id: &str) -> Result<FastEmbedder, String> {
-    use fastembed::{InitOptions, TextEmbedding};
+    use fastembed::{TextEmbedding, TextInitOptions};
 
     let model = fastembed_model(model_id)?;
     let cache = model_cache_dir(model_id);
@@ -227,7 +227,7 @@ pub(crate) fn init_fastembed_embedder(model_id: &str) -> Result<FastEmbedder, St
         use std::os::unix::fs::PermissionsExt;
         let _ = fs::set_permissions(&cache, fs::Permissions::from_mode(0o700));
     }
-    let options = InitOptions::new(model)
+    let options = TextInitOptions::new(model)
         .with_cache_dir(cache)
         .with_show_download_progress(false);
     let model = TextEmbedding::try_new(options)

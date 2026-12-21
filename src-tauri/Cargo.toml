@@ -84,9 +84,11 @@ tauri-plugin-single-instance = { version = "2", features = ["deep-link"] }
 # the runtime out for app size, so those targets keep keyword search but do
 # not compile or ship the semantic-search runtime. The code gates on the
 # `semantic_runtime` cfg that build.rs derives from the same rule.
-fastembed = { version = "5.17", default-features = false, features = [
+fastembed = { version = "8.0", default-features = false, features = [
     "ort-download-binaries-native-tls",
     "hf-hub-native-tls",
+    # The tokenizer's regex support, which fastembed 5 always built in.
+    "onig",
 ] }
 # fastembed's native-tls download features used to switch reqwest 0.12 to
 # native-tls for the whole graph, so calendar, publishing, plugin fetch and
