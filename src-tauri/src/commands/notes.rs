@@ -1858,6 +1858,254 @@ fn visit_note_files(
     Ok(count)
 }
 
+/// What the walk saw at a name, compared with what the opened descriptor holds
+/// before any chmod.
+#[cfg(unix)]
+#[derive(Clone, Copy, PartialEq, Debug)]
+struct Seen {
+    dev: u64,
+    ino: u64,
+    dir: bool,
+}
+
+#[cfg(unix)]
+impl From<&fs::Metadata> for Seen {
+    fn from(metadata: &fs::Metadata) -> Self {
+        use std::os::unix::fs::MetadataExt;
+        Self {
+            dev: metadata.dev(),
+            ino: metadata.ino(),
+            dir: metadata.is_dir(),
+        }
+    }
+}
+
+/// Open `name` relative to `dir` (or the working directory) without
+/// following a final link. Non-blocking so a FIFO swapped in can't hang it.
+#[cfg(unix)]
+fn open_no_follow(
+    dir: Option<&fs::File>,
+    name: &std::ffi::CStr,
+    directory: bool,
+) -> std::io::Result<fs::File> {
+    use std::os::fd::{AsRawFd, FromRawFd};
+    let mut flags = libc::O_RDONLY | libc::O_NOFOLLOW | libc::O_NONBLOCK | libc::O_CLOEXEC;
+    if directory {
+        flags |= libc::O_DIRECTORY;
+    }
+    let base = dir.map_or(libc::AT_FDCWD, |dir| dir.as_raw_fd());
+    // SAFETY: `name` is NUL-terminated and `base` is AT_FDCWD or a live descriptor.
+    let fd = unsafe { libc::openat(base, name.as_ptr(), flags) };
+    if fd < 0 {
+        return Err(std::io::Error::last_os_error());
+    }
+    // SAFETY: the descriptor was just opened and nothing else owns it.
+    Ok(unsafe { fs::File::from_raw_fd(fd) })
+}
+
+/// Set `mode` through the open descriptor, only when it still holds what the
+/// walk saw: the same device and inode, a regular file or a directory.
+#[cfg(unix)]
+fn fix_mode(file: &fs::File, seen: Seen, mode: u32) -> Result<bool, String> {
+    use std::os::unix::fs::{MetadataExt, PermissionsExt};
+    let now = file.metadata().map_err(|e| e.to_string())?;
+    if Seen::from(&now) != seen || !(now.is_file() || now.is_dir()) {
+        return Err("changed during the permission check".to_string());
+    }
+    if now.mode() & 0o7777 == mode {
+        return Ok(false);
+    }
+    file.set_permissions(fs::Permissions::from_mode(mode))
+        .map_err(|e| e.to_string())?;
+    Ok(true)
+}
+
+#[cfg(all(unix, test))]
+fn repair_mode(path: &Path, seen: &fs::Metadata, mode: u32) -> Result<bool, String> {
+    use std::os::unix::ffi::OsStrExt;
+    let name = std::ffi::CString::new(path.as_os_str().as_bytes()).map_err(|e| e.to_string())?;
+    let file = open_no_follow(None, &name, seen.is_dir()).map_err(|e| e.to_string())?;
+    fix_mode(&file, Seen::from(seen), mode)
+}
+
+#[cfg(unix)]
+fn list_dir(dir: &fs::File) -> std::io::Result<Vec<std::ffi::CString>> {
+    use std::os::fd::AsRawFd;
+    // SAFETY: duplicating a live descriptor; the copy is handed to the stream.
+    let fd = unsafe { libc::dup(dir.as_raw_fd()) };
+    if fd < 0 {
+        return Err(std::io::Error::last_os_error());
+    }
+    // SAFETY: `fd` is an owned directory descriptor; on success the stream owns it.
+    let stream = unsafe { libc::fdopendir(fd) };
+    if stream.is_null() {
+        let error = std::io::Error::last_os_error();
+        // SAFETY: the stream did not take the descriptor.
+        unsafe { libc::close(fd) };
+        return Err(error);
+    }
+    let mut names = Vec::new();
+    loop {
+        // SAFETY: `stream` is open until closedir below.
+        let entry = unsafe { libc::readdir(stream) };
+        if entry.is_null() {
+            break;
+        }
+        // SAFETY: readdir returns a valid entry whose name is NUL-terminated.
+        let name = unsafe { std::ffi::CStr::from_ptr((*entry).d_name.as_ptr()) };
+        if name.to_bytes() != b"." && name.to_bytes() != b".." {
+            names.push(name.to_owned());
+        }
+    }
+    // SAFETY: closes the stream and the duplicated descriptor it owns.
+    unsafe { libc::closedir(stream) };
+    Ok(names)
+}
+
+/// The entry at `name` in `dir`, without following a link: what it is, and
+/// whether its contents are still in iCloud.
+#[cfg(unix)]
+fn stat_at(dir: &fs::File, name: &std::ffi::CStr) -> std::io::Result<(Seen, bool, bool)> {
+    use std::os::fd::AsRawFd;
+    let mut stat = std::mem::MaybeUninit::<libc::stat>::uninit();
+    // SAFETY: `name` is NUL-terminated, `dir` is live and `stat` is writable.
+    let status = unsafe {
+        libc::fstatat(
+            dir.as_raw_fd(),
+            name.as_ptr(),
+            stat.as_mut_ptr(),
+            libc::AT_SYMLINK_NOFOLLOW,
+        )
+    };
+    if status != 0 {
+        return Err(std::io::Error::last_os_error());
+    }
+    // SAFETY: fstatat succeeded, so the buffer is initialized.
+    let stat = unsafe { stat.assume_init() };
+    let kind = stat.st_mode & libc::S_IFMT;
+    // SF_DATALESS: opening such a file would download it from iCloud.
+    #[cfg(any(target_os = "macos", target_os = "ios"))]
+    let dataless = stat.st_flags & 0x4000_0000 != 0;
+    #[cfg(not(any(target_os = "macos", target_os = "ios")))]
+    let dataless = false;
+    // `st_dev` and `st_ino` are u64 on Linux but narrower on Apple platforms.
+    #[allow(clippy::unnecessary_cast)]
+    let seen = Seen {
+        dev: stat.st_dev as u64,
+        ino: stat.st_ino as u64,
+        dir: kind == libc::S_IFDIR,
+    };
+    Ok((seen, kind == libc::S_IFREG, dataless))
+}
+
+/// Notes from older versions or other tools become 0600 and note folders
+/// 0700. Only `daily/`, `weekly/` and `notes/` are walked, through directory
+/// descriptors opened without following links, and every chmod goes through
+/// a descriptor checked against what the walk saw, so neither a link nor a
+/// rename during the walk can point it outside the Forge. Failures are logged
+/// and skipped; returns how many modes changed.
+#[cfg(unix)]
+fn repair_permissions(forge: &Path) -> u32 {
+    use std::os::unix::ffi::OsStrExt;
+    let mut fixed = 0;
+    for name in ["daily", "weekly", "notes"] {
+        let root = forge.join(name);
+        let Ok(seen) = fs::symlink_metadata(&root) else {
+            continue;
+        };
+        if !seen.is_dir() {
+            continue;
+        }
+        let Ok(path) = std::ffi::CString::new(root.as_os_str().as_bytes()) else {
+            continue;
+        };
+        match open_no_follow(None, &path, true) {
+            Ok(dir) => repair_dir(&dir, Seen::from(&seen), name, &mut fixed),
+            Err(error) => log::warn!("[permissions] skipped {name}: {error}"),
+        }
+    }
+    fixed
+}
+
+#[cfg(unix)]
+fn repair_dir(dir: &fs::File, seen: Seen, shown: &str, fixed: &mut u32) {
+    match fix_mode(dir, seen, 0o700) {
+        Ok(changed) => *fixed += u32::from(changed),
+        Err(error) => {
+            log::warn!("[permissions] skipped {shown}: {error}");
+            return;
+        }
+    }
+    let names = match list_dir(dir) {
+        Ok(names) => names,
+        Err(error) => {
+            log::warn!("[permissions] could not list {shown}: {error}");
+            return;
+        }
+    };
+    for name in names {
+        let text = name.to_string_lossy();
+        let child = format!("{shown}/{text}");
+        let Ok((seen, regular, dataless)) = stat_at(dir, &name) else {
+            continue;
+        };
+        if seen.dir {
+            if text.starts_with('.') {
+                continue;
+            }
+            match open_no_follow(Some(dir), &name, true) {
+                Ok(sub) => repair_dir(&sub, seen, &child, fixed),
+                Err(error) => log::warn!("[permissions] skipped {child}: {error}"),
+            }
+        } else if regular && !dataless && (text.ends_with(".md") || text.ends_with(".md.locked")) {
+            let result = open_no_follow(Some(dir), &name, false)
+                .map_err(|e| e.to_string())
+                .and_then(|file| fix_mode(&file, seen, 0o600));
+            match result {
+                Ok(changed) => *fixed += u32::from(changed),
+                Err(error) => log::warn!("[permissions] skipped {child}: {error}"),
+            }
+        }
+    }
+}
+
+/// Whether the permission repair may touch `forge`: the iCloud container
+/// Forge, or a real folder directly under the app's Forges root. There is no
+/// marker on main for a folder the user picked elsewhere, so living under the
+/// Forges root is what makes a Forge app-managed here.
+fn is_app_managed_forge_in(forge: &Path, forges_root: &Path, synced: bool) -> bool {
+    if synced {
+        return true;
+    }
+    if !fs::symlink_metadata(forge).is_ok_and(|metadata| metadata.is_dir()) {
+        return false;
+    }
+    match (
+        forge.parent().and_then(|parent| parent.canonicalize().ok()),
+        forges_root.canonicalize().ok(),
+    ) {
+        (Some(parent), Some(root)) => parent == root,
+        _ => false,
+    }
+}
+
+/// Startup hardening of an app-managed Forge's notes and note folders; see
+/// [`repair_permissions`]. Runs on the blocking pool (`waits_on_forge_scan`).
+#[tauri::command]
+pub(crate) fn fix_note_permissions() -> Result<u32, String> {
+    let synced = crate::persist::try_read_config()?.active_synced_forge;
+    let forge = get_notes_dir()?;
+    if !is_app_managed_forge_in(&forge, &crate::paths::get_forges_root()?, synced) {
+        return Ok(0);
+    }
+    #[cfg(unix)]
+    {
+        Ok(repair_permissions(&forge))
+    }
+    #[cfg(not(unix))]
+    Ok(0)
+}
+
 /// Move a standalone note within `notes/` and return its new relative address.
 #[tauri::command]
 pub(crate) fn move_note(
@@ -3640,6 +3888,148 @@ mod tests {
         assert_eq!(removed, 6);
         assert!(notes.join("Projects/Deep/keep.txt").exists());
         assert!(notes.join(".hidden/keep.md").exists());
+    }
+
+    #[cfg(unix)]
+    fn mode_of(path: &Path) -> u32 {
+        use std::os::unix::fs::PermissionsExt;
+        fs::symlink_metadata(path).unwrap().permissions().mode() & 0o777
+    }
+
+    #[cfg(unix)]
+    fn set_mode(path: &Path, mode: u32) {
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(path, fs::Permissions::from_mode(mode)).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn permission_repair_secures_notes_and_note_folders_inside_the_forge() {
+        let tmp = TempDir::new("permissions-recursive");
+        let forge = tmp.path().join("Forge");
+        let nested = forge.join("weekly/Nested");
+        let projects = forge.join("notes/Projects");
+        for dir in [&forge.join("daily"), &nested, &projects] {
+            fs::create_dir_all(dir).unwrap();
+        }
+        let files = [
+            forge.join("daily/today.md"),
+            nested.join("week.md"),
+            nested.join("secret.md.locked"),
+            projects.join("note.md"),
+        ];
+        for path in &files {
+            fs::write(path, "note").unwrap();
+            set_mode(path, 0o644);
+        }
+        let dirs = [
+            forge.join("daily"),
+            forge.join("weekly"),
+            forge.join("notes"),
+            nested.clone(),
+            projects.clone(),
+        ];
+        for dir in &dirs {
+            set_mode(dir, 0o755);
+        }
+        let image = projects.join("photo.png");
+        fs::write(&image, "png").unwrap();
+        set_mode(&image, 0o644);
+
+        assert_eq!(
+            repair_permissions(&forge),
+            files.len() as u32 + dirs.len() as u32
+        );
+        for path in &files {
+            assert_eq!(mode_of(path), 0o600, "{path:?}");
+        }
+        for dir in &dirs {
+            assert_eq!(mode_of(dir), 0o700, "{dir:?}");
+        }
+        assert_eq!(mode_of(&image), 0o644, "only notes are repaired");
+        assert_eq!(
+            repair_permissions(&forge),
+            0,
+            "a second pass changes nothing"
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn finding_2_permission_repair_never_follows_a_link() {
+        let tmp = TempDir::new("permissions-links");
+        let forge = tmp.path().join("Forge");
+        let outside = tmp.path().join("Outside");
+        fs::create_dir_all(forge.join("notes")).unwrap();
+        fs::create_dir_all(&outside).unwrap();
+        fs::write(outside.join("other.md"), "outside").unwrap();
+        fs::write(outside.join("linked-file.md"), "outside").unwrap();
+        set_mode(&outside, 0o755);
+        set_mode(&outside.join("other.md"), 0o644);
+        set_mode(&outside.join("linked-file.md"), 0o644);
+        std::os::unix::fs::symlink(&outside, forge.join("notes/Linked")).unwrap();
+        std::os::unix::fs::symlink(outside.join("linked-file.md"), forge.join("notes/l.md"))
+            .unwrap();
+        // A linked note root is skipped whole, not walked.
+        std::os::unix::fs::symlink(&outside, forge.join("daily")).unwrap();
+
+        repair_permissions(&forge);
+
+        assert_eq!(mode_of(&outside), 0o755);
+        assert_eq!(mode_of(&outside.join("other.md")), 0o644);
+        assert_eq!(mode_of(&outside.join("linked-file.md")), 0o644);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn finding_2_permission_repair_refuses_an_entry_swapped_after_the_walk_saw_it() {
+        let tmp = TempDir::new("permissions-race");
+        let seen = tmp.path().join("seen.md");
+        let swapped = tmp.path().join("swapped.md");
+        fs::write(&seen, "a").unwrap();
+        fs::write(&swapped, "b").unwrap();
+        set_mode(&swapped, 0o644);
+        let walked = fs::symlink_metadata(&seen).unwrap();
+        // The walk saw `seen`; by the time of the chmod another file sits at
+        // the name. Its device and inode differ, so it is left alone.
+        fs::rename(&swapped, &seen).unwrap();
+        assert!(repair_mode(&seen, &walked, 0o600).is_err());
+        assert_eq!(mode_of(&seen), 0o644);
+
+        // A link swapped in is refused by O_NOFOLLOW before any check.
+        let target = tmp.path().join("target.md");
+        fs::write(&target, "t").unwrap();
+        set_mode(&target, 0o644);
+        let walked = fs::symlink_metadata(&seen).unwrap();
+        fs::remove_file(&seen).unwrap();
+        std::os::unix::fs::symlink(&target, &seen).unwrap();
+        assert!(repair_mode(&seen, &walked, 0o600).is_err());
+        assert_eq!(mode_of(&target), 0o644);
+    }
+
+    #[test]
+    fn permission_repair_runs_only_on_app_managed_forges() {
+        let tmp = TempDir::new("permissions-managed");
+        let root = tmp.path().join("Forges");
+        let forge = root.join("Work");
+        let elsewhere = tmp.path().join("Picked/Folder");
+        fs::create_dir_all(&forge).unwrap();
+        fs::create_dir_all(&elsewhere).unwrap();
+        assert!(is_app_managed_forge_in(&forge, &root, false));
+        assert!(!is_app_managed_forge_in(&elsewhere, &root, false));
+        assert!(!is_app_managed_forge_in(
+            &root.join("Missing"),
+            &root,
+            false
+        ));
+        // The iCloud container Forge is the app's own.
+        assert!(is_app_managed_forge_in(&elsewhere, &root, true));
+        #[cfg(unix)]
+        {
+            let linked = root.join("Linked");
+            std::os::unix::fs::symlink(&elsewhere, &linked).unwrap();
+            assert!(!is_app_managed_forge_in(&linked, &root, false));
+        }
     }
 
     #[test]

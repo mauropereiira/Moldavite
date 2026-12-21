@@ -27,6 +27,7 @@ import {
   useNoteColorsStore,
   useSemanticStore,
 } from './stores';
+import { fixNotePermissions } from './lib/fileSystem';
 import { isMobilePlatform } from './lib/platform';
 import { syncMobileAppearance } from './lib/mobileAppearance';
 import {
@@ -74,6 +75,7 @@ function App() {
     void initializeNotes();
     // A Forge switch reloads the window; files opened from outside it stay open.
     if (isTauri()) void restoreOpenLooseFiles();
+    fixNotePermissions().catch(console.error);
     loadColors();
   }, [forgeStatus, loadColors]);
 

@@ -58,7 +58,7 @@ async function renderApp(readiness: { state: string; message: string | null }) {
   await act(async () => {});
 }
 
-const FORGE_READS = ['list_notes', 'read_note', 'get_all_note_colors'];
+const FORGE_READS = ['list_notes', 'read_note', 'get_all_note_colors', 'fix_note_permissions'];
 
 function reads() {
   return invokeMock.mock.calls
@@ -89,7 +89,7 @@ describe('launching on the synced Forge', () => {
 
     expect(screen.getByTestId('layout')).toBeInTheDocument();
     expect(initializeNotesMock).toHaveBeenCalledTimes(1);
-    expect(reads()).toEqual(['get_all_note_colors']);
+    expect(reads()).toEqual(['fix_note_permissions', 'get_all_note_colors']);
   });
 
   it('shows one message when iCloud is unavailable, and opens the Forge if it arrives late', async () => {

@@ -2226,6 +2226,15 @@ export async function clearAllNotes(): Promise<void> {
 }
 
 /**
+ * Makes the active Forge's notes owner-only (600) and its note folders 700,
+ * never following a link. Forges outside the app's Forges root are left alone.
+ * @returns The number of files and folders whose permissions changed
+ */
+export async function fixNotePermissions(): Promise<number> {
+  return await invoke('fix_note_permissions');
+}
+
+/**
  * Generates a filename for a daily note based on the date.
  * @param date - The date for the daily note
  * @returns Filename in format "YYYY-MM-DD.md"
