@@ -370,7 +370,7 @@ before writing. Mobile note exports flush pending autosave first; Markdown keeps
 frontmatter, and selection ZIPs keep full relative paths so same-named notes in
 different folders stay distinct. The backend rejects locked or invalid sources.
 Use a note’s Options → Select note, then tap additional notes to select them;
-the selection bar opens the ZIP export dialog. Mobile PDF export is excluded.
+the selection bar opens the ZIP export dialog, which also offers Send over Wi-Fi. Mobile PDF export is excluded.
 
 Share → Share note… (`share_mobile_note`) stages the note's Markdown file the
 same way and presents `UIActivityViewController` from the same plugin, so
@@ -379,6 +379,19 @@ staging copy lives until the sheet closes; cancelling an activity such as Mail
 returns to the sheet with the file still there. On iPad the sheet is a popover
 anchored to the middle of the window. Locked notes are refused, and the item is
 not offered on a view-only note.
+
+Settings → Data → Send over Wi-Fi… and Receive over Wi-Fi…, and Send over
+Wi-Fi… in the selection's export dialog, work on iPhone and iPad the same as
+on a computer (docs/WIFI_TRANSFER.md). Discovery goes through the system
+Bonjour daemon (`dns_sd` from Rust), so no multicast entitlement is needed.
+The first use shows the Local Network prompt, whose text is
+`NSLocalNetworkUsageDescription`, and `NSBonjourServices` lists
+`_moldavite._tcp`. Both are in `gen/apple/project.yml` and the generated
+`Info.plist`. If access is denied, the sheet asks the user to allow it in
+Settings → Privacy & Security → Local Network. Leaving the app stops listening
+and ends a transfer in progress. The received archive waits in the app cache
+for its preview and is deleted after the import, on cancel or at the next
+launch.
 
 Do not use `dialog.save()` followed by a Rust write on iOS. With the currently
 locked dialog plugin, this exports an empty placeholder and returns a cache

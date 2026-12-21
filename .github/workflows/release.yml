@@ -142,6 +142,10 @@ jobs:
         with:
           targets: ${{ matrix.platform == 'macos-latest' && 'aarch64-apple-darwin,x86_64-apple-darwin' || '' }}
 
+      - name: Check the Rust toolchain for the curve25519-dalek advisory
+        shell: bash
+        run: scripts/check-rust-toolchain.sh
+
       # Only the downloaded .crate archives and git checkouts, never
       # `registry/src` and never `target`. Cargo verifies every archive against
       # the checksum in Cargo.lock before extracting it, so a cache restored

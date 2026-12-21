@@ -12,6 +12,7 @@ import { useToast } from '@/hooks/useToast';
 import type { NoteFile } from '@/types';
 import { DialogSurface } from '@/components/ui/DialogSurface';
 import { CloseButton } from '@/components/ui/CloseButton';
+import { WifiSendSheet } from '@/components/settings/WifiTransfer';
 
 type BulkFormat = 'markdown' | 'pdf' | 'plaintext';
 
@@ -23,9 +24,33 @@ interface BulkExportModalProps {
 export function BulkExportModal({ isOpen, onClose }: BulkExportModalProps) {
   const [format, setFormat] = useState<BulkFormat>('markdown');
   const [busy, setBusy] = useState(false);
+  const [wifiPaths, setWifiPaths] = useState<string[] | null>(null);
   const toast = useToast();
 
   if (!isOpen) return null;
+
+  if (wifiPaths) {
+    return (
+      <WifiSendSheet
+        paths={wifiPaths}
+        onClose={() => {
+          setWifiPaths(null);
+          onClose();
+        }}
+      />
+    );
+  }
+
+  const handleWifi = () => {
+    const selectedIds = useNoteSelectionStore.getState().selectedIds;
+    const targets = useNoteStore.getState().notes.filter((n) => selectedIds.has(n.path));
+    if (targets.length === 0) return;
+    if (targets.some((note) => note.isLocked)) {
+      toast.error('Unlock the selected notes before sending');
+      return;
+    }
+    setWifiPaths(targets.map((note) => note.path));
+  };
 
   const handleExport = async () => {
     // Snapshot selection + notes at click time so the loop is deterministic
@@ -217,9 +242,12 @@ export function BulkExportModal({ isOpen, onClose }: BulkExportModalProps) {
           </div>
         )}
 
-        <div className="flex justify-end gap-2">
+        <div className="flex justify-end gap-2 flex-wrap">
           <button onClick={onClose} className="btn focus-ring" disabled={busy}>
             Cancel
+          </button>
+          <button onClick={handleWifi} className="btn focus-ring" disabled={busy}>
+            Send over Wi-Fi…
           </button>
           <button onClick={handleExport} className="btn btn-primary focus-ring" disabled={busy}>
             {busy ? 'Exporting…' : isMobilePlatform() ? 'Save ZIP' : 'Choose folder'}

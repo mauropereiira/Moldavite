@@ -494,6 +494,12 @@ export const SETTINGS_TABS: SettingsTabSpec[] = [
             keys: 'export import backup restore archive notes transfer move share',
           },
           {
+            id: 'wifi-transfer',
+            label: 'Wi-Fi transfer',
+            info: 'Send this Forge straight to another Mac, PC, iPhone or iPad on the same Wi-Fi network, with no cloud or server. The receiver shows a one-time code, accepts what you send, then previews it like an imported Forge.',
+            keys: 'wifi wi-fi wireless local network send receive transfer nearby device phone airdrop',
+          },
+          {
             id: 'encrypted-backup',
             label: 'Encrypted backup',
             info: "A password-protected copy of your notes (AES-256). Without the password it can't be opened.",

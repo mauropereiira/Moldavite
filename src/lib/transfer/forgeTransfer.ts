@@ -24,6 +24,8 @@ export interface Preview {
   selection: boolean;
   canReplace: boolean;
   legacy: boolean;
+  /** Files outside images/ that aren't Markdown notes. */
+  otherFiles: number;
   fingerprint: string;
 }
 
@@ -31,6 +33,8 @@ export type Destination = 'new' | 'merge' | 'replace';
 export interface Source {
   path: string;
   password?: string;
+  /** The archive just received over Wi-Fi; the backend holds its path. */
+  received?: boolean;
 }
 
 export function pickDocument(title: string, extension: string) {
@@ -41,11 +45,12 @@ export function pickDocument(title: string, extension: string) {
 }
 
 function transfer<T>(
-  { path, password }: Source,
+  { path, password, received }: Source,
   mode: Destination | 'preview',
   expected?: Preview
 ) {
   const options = { merge: mode === 'merge', transfer: { mode, expected } };
+  if (received) return safeInvoke<T>('wifi_import_received', { transfer: options.transfer });
   return password === undefined
     ? safeInvoke<T>('import_notes', { zipPath: path, ...options })
     : safeInvoke<T>('import_encrypted_backup', { backupPath: path, password, ...options });

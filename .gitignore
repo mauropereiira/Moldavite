@@ -58,7 +58,8 @@ yarn-error.log*
 # development Google OAuth client via Cargo's [env]; release builds read it from
 # Actions secrets instead. It already documents itself as uncommitted — this is
 # the line that actually makes that true.
-src-tauri/.cargo/
+src-tauri/.cargo/*
+!src-tauri/.cargo/audit.toml
 
 # TypeScript
 *.tsbuildinfo

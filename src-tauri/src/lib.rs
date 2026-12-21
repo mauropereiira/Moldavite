@@ -94,6 +94,7 @@ pub(crate) mod semantic;
 pub(crate) mod templates_data;
 pub(crate) mod types;
 pub(crate) mod validation;
+mod wifi_transfer;
 pub(crate) mod wiki;
 
 #[cfg(test)]
@@ -422,6 +423,12 @@ pub fn run() {
                 plugin_safety::has_safe_mode_flag(&std::env::args().collect::<Vec<_>>()),
             ));
             cloud_forge::initialize(app.handle().clone());
+            if let Ok(cache) = app.path().app_cache_dir() {
+                wifi_transfer::sweep(&cache);
+            }
+            let watchers = wifi_transfer::Watchers::default();
+            app.manage(wifi_transfer::WifiTransfer::new(watchers.notifier()));
+            app.manage(watchers);
             #[cfg(target_os = "ios")]
             if let Ok(cache) = app.path().app_cache_dir() {
                 commands::export_import::sweep_stale_exports(&cache);
@@ -735,6 +742,17 @@ pub fn run() {
             export_settings_json,
             import_settings_json,
             // Image handling
+            wifi_transfer::wifi_watch,
+            wifi_transfer::wifi_receive_start,
+            wifi_transfer::wifi_receive_stop,
+            wifi_transfer::wifi_receive_decide,
+            wifi_transfer::wifi_browse_start,
+            wifi_transfer::wifi_browse_stop,
+            wifi_transfer::wifi_send,
+            wifi_transfer::wifi_send_cancel,
+            wifi_transfer::wifi_stop_all,
+            wifi_transfer::wifi_import_received,
+            wifi_transfer::wifi_discard_received,
             save_image,
             // Calendar: EventKit permission is macOS and iOS only, the rest is cross-platform
             #[cfg(any(target_os = "macos", target_os = "ios"))]
@@ -751,10 +769,17 @@ pub fn run() {
         ]))
         .build(tauri::generate_context!())
         .expect("error while running tauri application")
-        .run(|_, event| {
-            if let tauri::RunEvent::Exit = event {
-                semantic::service().flush_persist();
+        .run(|app, event| match event {
+            tauri::RunEvent::Exit => semantic::service().flush_persist(),
+            tauri::RunEvent::WindowEvent { label, event, .. }
+                if label == "main" && wifi_transfer::stops_transfers(&event) =>
+            {
+                use tauri::Manager;
+                if let Some(transfer) = app.try_state::<wifi_transfer::WifiTransfer>() {
+                    transfer.stop_all();
+                }
             }
+            _ => {}
         });
 }
 
