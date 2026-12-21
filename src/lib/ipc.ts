@@ -14,12 +14,18 @@ import { useToastStore } from '@/stores/toastStore';
 // sanitized message is safe to toast, log, or include in bug reports.
 //
 // Matches:
-//   /Users/... /home/... /private/... /var/...   (POSIX)
+//   /Users/... /home/... /Volumes/... /private/... and other POSIX roots
 //   C:\Users\...                                  (Windows)
-// up to the next whitespace, quote, or colon delimiter.
+// Folder names often hold spaces ("Dropbox Provider/Client"), so a path runs
+// on through spaces until the `: ` before an OS reason, `, `, a quote, a line
+// break or the end. Ending at the first space left the rest of the path behind.
+const PATH_END = String.raw`(?=: |, |["'\n]|$)`;
 const PATH_PATTERNS: RegExp[] = [
-  /\/(?:Users|home|private|var|tmp|opt|etc)\/[^\s"':;,]+/g,
-  /[A-Z]:\\[^\s"':;,]+/g,
+  new RegExp(
+    String.raw`/(?:Users|home|Volumes|mnt|media|private|var|tmp|opt|etc)/[^\n"']*?` + PATH_END,
+    'g'
+  ),
+  new RegExp(String.raw`[A-Za-z]:\\[^\n"']*?` + PATH_END, 'g'),
 ];
 
 export function sanitizeIpcError(raw: string): string {

@@ -432,7 +432,10 @@ fn add_file<W: IoWrite + Seek>(
 fn tree_exists(path: &Path) -> Result<bool, String> {
     match fs::symlink_metadata(path) {
         Ok(meta) if meta.is_dir() => Ok(true),
-        Ok(_) => Err(format!("Unsafe Forge directory: {}", path.display())),
+        Ok(_) => Err(format!(
+            "Unsafe Forge directory: {}",
+            crate::persist::display_name(path)
+        )),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(false),
         Err(e) => Err(format!("Cannot inspect Forge directory: {e}")),
     }
@@ -448,7 +451,10 @@ fn walk_tree(root: &Path) -> impl Iterator<Item = Result<walkdir::DirEntry, Stri
             let entry = entry
                 .map_err(|e| format!("Cannot read Forge folder: {}", super::walk_error(&e)))?;
             if entry.file_type().is_symlink() {
-                return Err(format!("Refusing linked path: {}", entry.path().display()));
+                return Err(format!(
+                    "Refusing linked path: {}",
+                    crate::persist::display_name(entry.path())
+                ));
             }
             Ok(entry)
         })
@@ -958,7 +964,10 @@ fn check_folder_spellings<'a>(folders: impl Iterator<Item = &'a Path>) -> Result
             #[cfg(not(unix))]
             let id = entry.path().canonicalize().map_err(|e| e.to_string())?;
             if !metadata.is_dir() || !seen.insert(id) {
-                return Err(format!("Conflicting folder '{}'", entry.path().display()));
+                return Err(format!(
+                    "Conflicting folder '{}'",
+                    crate::persist::display_name(&entry.path())
+                ));
             }
             if names.is_empty() {
                 break;
@@ -1025,7 +1034,10 @@ fn merge_staged(
     let result = (|| -> Result<(), String> {
         for dest in &missing {
             validate_path_within_base(dest, notes)?;
-            fs::create_dir(dest).map_err(|e| format!("Cannot add '{}': {e}", dest.display()))?;
+            fs::create_dir(dest).map_err(|e| {
+                let shown = dest.strip_prefix(notes).unwrap_or(dest);
+                format!("Cannot add '{}': {e}", shown.display())
+            })?;
             installed.push(format!("{}/", dest.strip_prefix(notes).unwrap().display()));
         }
         check_folder_spellings(missing.iter().map(PathBuf::as_path))?;

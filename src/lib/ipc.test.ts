@@ -15,6 +15,18 @@ describe('sanitizeIpcError', () => {
     expect(sanitizeIpcError(raw)).not.toContain('Bob');
   });
 
+  it('redacts a whole path that has spaces in it', () => {
+    const raw =
+      'Failed to write /Users/alice/Library/CloudStorage/Dropbox Provider/Client/Plan.md: I/O';
+    expect(sanitizeIpcError(raw)).toBe('Failed to write <path>: I/O');
+    expect(sanitizeIpcError("Cannot publish '/Volumes/My Disk/Forge/a b.md': full")).toBe(
+      "Cannot publish '<path>': full"
+    );
+    expect(sanitizeIpcError('Cannot open C:\\Users\\Bob Smith\\My Notes\\x.md')).toBe(
+      'Cannot open <path>'
+    );
+  });
+
   it('leaves non-path messages untouched', () => {
     expect(sanitizeIpcError('Invalid password')).toBe('Invalid password');
   });

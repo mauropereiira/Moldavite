@@ -40,7 +40,10 @@ pub mod trash;
 /// only the path, so this keeps the wording walkdir 2 gave users.
 pub(crate) fn walk_error(error: &walkdir::Error) -> String {
     match (error.path(), error.io_error()) {
-        (Some(path), Some(io)) => format!("IO error for operation on {}: {io}", path.display()),
+        (Some(path), Some(io)) => format!(
+            "IO error for operation on {}: {io}",
+            crate::persist::display_name(path)
+        ),
         (None, Some(io)) => io.to_string(),
         _ => error.to_string(),
     }

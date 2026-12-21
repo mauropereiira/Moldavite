@@ -198,6 +198,15 @@ fn copy_xattrs(source: &Path, destination: &fs::File) {
     }
 }
 
+/// A path's last component, for error text that reaches the webview: the full
+/// path would name the user's account and folder layout, and it survives the
+/// frontend's redaction when it holds spaces.
+pub(crate) fn display_name(path: &Path) -> String {
+    path.file_name()
+        .map(|name| name.to_string_lossy().into_owned())
+        .unwrap_or_else(|| "the file".to_string())
+}
+
 /// Atomically replace `path` after writing a securely created same-directory temp file.
 pub(crate) fn write_atomic_with<F>(path: &Path, mode: Option<u32>, write: F) -> Result<(), String>
 where
@@ -406,20 +415,23 @@ where
     let parent = path
         .parent()
         .filter(|p| !p.as_os_str().is_empty())
-        .ok_or_else(|| format!("No parent directory for {}", path.display()))?;
+        .ok_or_else(|| format!("No parent directory for {}", display_name(path)))?;
     let file_name = path
         .file_name()
         .map(|n| n.to_string_lossy().to_string())
-        .ok_or_else(|| format!("Invalid file name for {}", path.display()))?;
+        .ok_or_else(|| format!("Invalid file name for {}", display_name(path)))?;
     if fs::symlink_metadata(path)
         .map(|metadata| metadata.file_type().is_symlink())
         .unwrap_or(false)
     {
-        return Err(format!("Refusing to replace symlink {}", path.display()));
+        return Err(format!(
+            "Refusing to replace symlink {}",
+            display_name(path)
+        ));
     }
 
     let (tmp_path, mut file) = open_atomic_temp(parent, &file_name, mode)
-        .map_err(|e| format!("Failed to write {}: {}", path.display(), e))?;
+        .map_err(|e| format!("Failed to write {}: {}", display_name(path), e))?;
     let result = (|| -> Result<(), String> {
         write(&mut file)?;
         #[cfg(target_os = "macos")]
@@ -433,7 +445,7 @@ where
         drop(file);
         Ok(())
     })()
-    .map_err(|e| format!("Failed to write {}: {}", path.display(), e));
+    .map_err(|e| format!("Failed to write {}: {}", display_name(path), e));
     let result = result.and_then(|()| before_rename()).and_then(|()| {
         if keep_displaced {
             let displaced = replace_keeping_displaced(&tmp_path, path, parent, &file_name)?;
@@ -444,12 +456,12 @@ where
         #[cfg(windows)]
         {
             rename_with_retry(&tmp_path, path)
-                .map_err(|e| format!("Failed to write {}: {e}", path.display()))?;
+                .map_err(|e| format!("Failed to write {}: {e}", display_name(path)))?;
         }
         #[cfg(not(windows))]
         {
             fs::rename(&tmp_path, path)
-                .map_err(|e| format!("Failed to write {}: {e}", path.display()))?;
+                .map_err(|e| format!("Failed to write {}: {e}", display_name(path)))?;
             #[cfg(unix)]
             sync_parent_dir(parent);
         }
@@ -494,12 +506,12 @@ pub(crate) fn write_new(path: &Path, contents: &[u8], mode: Option<u32>) -> Resu
     let parent = path
         .parent()
         .filter(|p| !p.as_os_str().is_empty())
-        .ok_or_else(|| format!("No parent directory for {}", path.display()))?;
+        .ok_or_else(|| format!("No parent directory for {}", display_name(path)))?;
     let file_name = path
         .file_name()
         .map(|n| n.to_string_lossy().to_string())
-        .ok_or_else(|| format!("Invalid file name for {}", path.display()))?;
-    let fail = |e: std::io::Error| format!("Failed to write {}: {e}", path.display());
+        .ok_or_else(|| format!("Invalid file name for {}", display_name(path)))?;
+    let fail = |e: std::io::Error| format!("Failed to write {}: {e}", display_name(path));
     let (tmp_path, mut file) = open_atomic_temp(parent, &file_name, mode).map_err(fail)?;
     let written = file.write_all(contents).and_then(|()| file.sync_all());
     drop(file);
@@ -804,6 +816,16 @@ pub(crate) fn generate_unique_folder_name(parent_dir: &Path, base_name: &str) ->
 mod tests {
     use super::*;
     use std::path::PathBuf;
+
+    #[test]
+    fn finding_15_write_errors_name_the_file_not_its_full_path() {
+        let tmp = TempDir::new("error-names");
+        let folder = tmp.0.join("Dropbox Provider/Client");
+        let error = write_atomic(&folder.join("Plan.md"), b"x", None).unwrap_err();
+        assert!(error.contains("Plan.md"), "{error}");
+        assert!(!error.contains("Dropbox Provider"), "{error}");
+        assert!(!error.contains(&*tmp.0.to_string_lossy()), "{error}");
+    }
 
     #[test]
     fn finding_10_a_damaged_config_is_an_error_and_is_kept() {
