@@ -109,14 +109,29 @@ pub(super) fn locked_file_exists(locked: &Path) -> Result<bool, String> {
         Err(error) => {
             #[cfg(unix)]
             let too_long = error.raw_os_error() == Some(libc::ENAMETOOLONG);
+            // NTFS caps a name at 255 UTF-16 units. Past that, a long path
+            // (which std opens with the \\?\ prefix) reports an invalid name
+            // rather than a long one, so the name's length decides.
             #[cfg(windows)]
-            let too_long = error.raw_os_error() == Some(206);
+            let too_long = matches!(error.raw_os_error(), Some(123) | Some(206))
+                && locked.file_name().is_some_and(|name| {
+                    use std::os::windows::ffi::OsStrExt;
+                    name.encode_wide().count() > 255
+                });
             if !too_long {
                 return Err(error.to_string());
             }
             let parent = locked.parent().ok_or("Missing note directory")?;
+            let wanted = locked.file_name().ok_or("Missing note name")?;
             for entry in fs::read_dir(parent).map_err(|e| e.to_string())? {
-                if entry.map_err(|e| e.to_string())?.path() == locked {
+                let name = entry.map_err(|e| e.to_string())?.file_name();
+                // NTFS matches names without regard to case, as the lookup above did.
+                #[cfg(windows)]
+                let same = name.to_string_lossy().to_lowercase()
+                    == wanted.to_string_lossy().to_lowercase();
+                #[cfg(not(windows))]
+                let same = name == wanted;
+                if same {
                     return Ok(true);
                 }
             }
