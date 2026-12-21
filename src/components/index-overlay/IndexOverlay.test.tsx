@@ -358,12 +358,12 @@ describe('IndexOverlay', () => {
     const { container } = render(<IndexOverlay isOpen onClose={vi.fn()} />);
     const grid = container.querySelector('.app-index-grid') as HTMLElement;
 
-    expect(grid.style.gridTemplateColumns).toBe('repeat(4, minmax(0, 1fr))');
+    expect(grid.style.gridTemplateColumns).toBe('repeat(4, minmax(0px, 1fr))');
     expect(grid.style.gridTemplateRows).toBe('minmax(var(--index-card-min-height), 1fr)');
 
     width = 800;
     act(() => observed.forEach((fire) => fire()));
-    expect(grid.style.gridTemplateColumns).toBe('repeat(3, minmax(0, 1fr))');
+    expect(grid.style.gridTemplateColumns).toBe('repeat(3, minmax(0px, 1fr))');
     act(() => {
       useFolderStore.setState((state) => ({
         sectionsCollapsed: { ...state.sectionsCollapsed, tags: true },

@@ -39,9 +39,18 @@ function one(selector: string, root: Element = document.body): Element {
   return element;
 }
 
+/** What `value` computes to for `property` inside `element`, where em and var() resolve. */
+function resolvedIn(element: Element, property: string, value: string): string {
+  const probe = element.appendChild(document.createElement('span'));
+  probe.style.setProperty(property, value);
+  const result = getComputedStyle(probe).getPropertyValue(property);
+  probe.remove();
+  return result;
+}
+
 /**
- * jsdom leaves `var()` unresolved and drops a shorthand holding one, so the
- * colour is read as the last declaration that applies to the element.
+ * The colour as declared, the last declaration that applies to the element,
+ * so a test names the token rather than the colour it resolves to.
  */
 function borderColor(element: Element, side: (typeof sides)[number]): string {
   let color = '';
@@ -87,7 +96,7 @@ describe.each(['desktop', 'mobile'])('editor tables on %s', (platform) => {
       const paragraph = getComputedStyle(one('p', cell));
       expect(paragraph.marginTop).toBe('0px');
       expect(paragraph.marginBottom).toBe('0px');
-      expect(paragraph.minHeight).toBe('1.5em');
+      expect(paragraph.minHeight).toBe(resolvedIn(one('p', cell), 'min-height', '1.5em'));
     }
     expect(getComputedStyle(one('.tableWrapper')).overflowX).toBe('auto');
   });
@@ -95,7 +104,7 @@ describe.each(['desktop', 'mobile'])('editor tables on %s', (platform) => {
 
 it('holds phone columns open from inside the cell, where every engine honours it', () => {
   document.documentElement.dataset.platform = 'mobile';
-  expect(getComputedStyle(one('td p')).minWidth).toBe('6em');
+  expect(getComputedStyle(one('td p')).minWidth).toBe(resolvedIn(one('td p'), 'min-width', '6em'));
 });
 
 it('defines both table hairline tokens in every theme block', () => {
