@@ -1,13 +1,18 @@
 import { render, screen } from '@testing-library/react';
 import { afterEach, expect, it, vi } from 'vitest';
+import { getBundleType } from '@tauri-apps/api/app';
 import { check } from '@tauri-apps/plugin-updater';
 import { __resetUpdateStoreForTests, useUpdateStore } from '@/stores/updateStore';
 import { AboutSection } from './AboutSection';
 
 const bundle = vi.hoisted(() => ({ type: 'deb' }));
 vi.mock('@tauri-apps/api/app', () => ({
-  getBundleType: async () => bundle.type,
+  getBundleType: vi.fn(async () => bundle.type),
   getVersion: async () => '2.12.0',
+}));
+vi.mock('@/lib/shortcuts', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('@/lib/shortcuts')>()),
+  CURRENT_PLATFORM: 'linux',
 }));
 vi.mock('@tauri-apps/plugin-updater', () => ({ check: vi.fn(async () => null) }));
 vi.mock('@tauri-apps/plugin-process', () => ({ relaunch: vi.fn() }));
@@ -53,4 +58,31 @@ it('keeps AppImage checks enabled', async () => {
   bundle.type = 'appimage';
   await useUpdateStore.getState().checkForUpdate();
   expect(check).toHaveBeenCalledOnce();
+});
+
+it.each(['unavailable', 'unknown'])(
+  'retries %s Linux bundle detection before installing',
+  async (failure) => {
+    bundle.type = 'deb';
+    if (failure === 'unavailable') {
+      vi.mocked(getBundleType).mockRejectedValueOnce(new Error('IPC failed'));
+    } else {
+      vi.mocked(getBundleType).mockResolvedValueOnce(null as never);
+    }
+    useUpdateStore.setState({ availableVersion: '9.0.0' });
+    await useUpdateStore.getState().installUpdate();
+    expect(check).not.toHaveBeenCalled();
+    await useUpdateStore.getState().checkForUpdate();
+    expect(useUpdateStore.getState().linuxPackage).toBe('deb');
+    expect(check).not.toHaveBeenCalled();
+  }
+);
+
+it('does not claim to be up to date when Linux package detection fails', async () => {
+  vi.mocked(getBundleType).mockRejectedValueOnce(new Error('IPC failed'));
+  await useUpdateStore.getState().checkForUpdate();
+  render(<AboutSection />);
+  expect(screen.queryByText(/up to date/i)).toBeNull();
+  expect(await screen.findByText(/Could not identify the Linux package/)).toBeInTheDocument();
+  expect(screen.getByRole('button', { name: 'Check for updates' })).toBeEnabled();
 });
