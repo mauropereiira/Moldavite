@@ -39,6 +39,8 @@ pub(crate) mod loose_files;
 /// platform can say where they live.
 mod dropped_files;
 
+/// The TLS stack every outbound HTTP client starts from.
+pub(crate) mod http;
 /// Host-side network execution for the plugin `net.fetch` API — the request
 /// leaves from this process, not the webview, so the CSP's `connect-src`
 /// cannot block it.

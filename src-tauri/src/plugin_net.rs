@@ -227,7 +227,7 @@ fn http_client() -> reqwest::Client {
     static CLIENT: std::sync::OnceLock<reqwest::Client> = std::sync::OnceLock::new();
     CLIENT
         .get_or_init(|| {
-            reqwest::Client::builder()
+            crate::http::client_builder()
                 // Every hop is validated and re-issued by hand below, so the
                 // client itself must never follow a redirect on its own.
                 .redirect(reqwest::redirect::Policy::none())

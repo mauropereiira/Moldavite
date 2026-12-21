@@ -57,14 +57,14 @@ bincode = "1.3"
 # `net.fetch`. Not the process's only outbound HTTP: `fastembed` downloads
 # models from Hugging Face over its own clients and `tauri-plugin-updater`
 # brings its own; see docs/privacy.html for the documented destinations.
-# `rustls-tls` is requested here, but fastembed's `hf-hub-native-tls` and
-# `ort-download-binaries-native-tls` also turn on reqwest's `default-tls` for
-# the whole graph, so a bare `Client::builder()` still picks the system TLS
-# stack. Switching those two to the `-rustls-tls` variants is what would make
-# rustls actually hold.
-reqwest = { version = "0.12", default-features = false, features = [
+# Every client starts from `http::client_builder()`, which keeps the TLS
+# stack each target has shipped with: the system's (native-tls) where
+# semantic search is built, rustls with bundled webpki roots on ring
+# elsewhere. The two target sections below add the matching features. Which
+# stack the app should use is still open in #144.
+reqwest = { version = "0.13", default-features = false, features = [
   "json",
-  "rustls-tls",
+  "form",
 ] }
 
 [target.'cfg(not(any(target_os = "ios", target_os = "android")))'.dependencies]
@@ -88,6 +88,30 @@ fastembed = { version = "5.17", default-features = false, features = [
     "ort-download-binaries-native-tls",
     "hf-hub-native-tls",
 ] }
+# fastembed's native-tls download features used to switch reqwest 0.12 to
+# native-tls for the whole graph, so calendar, publishing, plugin fetch and
+# the updater connected through the system TLS stack on these targets.
+# reqwest 0.13 is a separate version; asking for native-tls here keeps that.
+# No ALPN and no HTTP/2, as before. With native-tls present, a bare
+# `Client::builder()` in the updater picks it too.
+reqwest = { version = "0.13", default-features = false, features = [
+  "native-tls-no-alpn",
+  "system-proxy",
+] }
+
+[target.'cfg(any(all(target_os = "macos", target_arch = "x86_64"), target_os = "ios", target_os = "android"))'.dependencies]
+# Without fastembed these targets used reqwest 0.12's rustls with the bundled
+# webpki roots on ring. reqwest 0.13 dropped bundled roots and defaults to
+# aws-lc, so `http::client_builder()` hands it that same configuration.
+reqwest = { version = "0.13", default-features = false, features = [
+  "rustls-no-provider",
+] }
+rustls = { version = "0.23", default-features = false, features = [
+  "ring",
+  "std",
+  "tls12",
+] }
+webpki-roots = "1"
 
 [target.'cfg(target_os = "ios")'.dependencies]
 # iOS ships SQLite with FTS5. Use the system library so the app does not
