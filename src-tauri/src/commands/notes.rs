@@ -194,6 +194,67 @@ fn publish_new_note_with(
     Err("Cannot find a free name for the note".to_string())
 }
 
+#[cfg(test)]
+thread_local! {
+    /// Runs once between choosing a new note's name and publishing it.
+    pub(crate) static BEFORE_NEW_NOTE: std::cell::Cell<Option<fn(&Path)>> =
+        const { std::cell::Cell::new(None) };
+}
+
+pub(crate) fn before_new_note(_path: &Path) {
+    #[cfg(test)]
+    if let Some(hook) = BEFORE_NEW_NOTE.take() {
+        hook(_path);
+    }
+}
+
+/// Publish `contents` as a new note named `leaf` in `dir`, a folder within the
+/// category folder `base`, inside the same file coordination, Forge lock and
+/// save mutex as a save. The name is claimed only while it is free, so a note
+/// that appeared after the name was chosen is never replaced. With
+/// `next_free`, a taken name steps to the next free one; without it, a taken
+/// name returns `None`. Returns the leaf used.
+pub(crate) fn create_note_exclusively(
+    base: &Path,
+    dir: &Path,
+    leaf: &str,
+    contents: &[u8],
+    next_free: bool,
+) -> Result<Option<String>, String> {
+    let forge_root = base.parent().ok_or("Invalid note directory")?;
+    let stem = leaf.strip_suffix(".md").unwrap_or(leaf);
+    let mut name = leaf.to_string();
+    for _ in 0..32 {
+        let path = dir.join(&name);
+        let locked = locked_sibling(&path);
+        validate_path_within_base(&path, base).map_err(|_| "Invalid note path".to_string())?;
+        before_new_note(&path);
+        let published =
+            note_file_access::transaction(&[Access::write(&path), Access::write(&locked)], || {
+                let _forge = crate::persist::lock_forge(forge_root)?;
+                validate_path_within_base(&path, base)
+                    .map_err(|_| "Invalid note path".to_string())?;
+                validate_path_within_base(&locked, base)
+                    .map_err(|_| "Invalid note path".to_string())?;
+                let _guard = conflict_copy_lock()
+                    .lock()
+                    .map_err(|_| "Conflict-copy lock poisoned".to_string())?;
+                if note_name_is_taken(&path) {
+                    return Ok(false);
+                }
+                crate::persist::write_new(&path, contents, Some(0o600))
+            })?;
+        if published {
+            return Ok(Some(name));
+        }
+        if !next_free {
+            return Ok(None);
+        }
+        name = unique_unlocked_filename(dir, stem);
+    }
+    Err("Cannot find a free name for the note".to_string())
+}
+
 /// SHA-256 hex digest of a note body. The frontend keeps the hash from its
 /// last read and sends it back on save so we can tell whether the disk copy
 /// changed underneath it (external editor, sync tool, git…).
@@ -530,16 +591,36 @@ fn delete_note_within_base(
     })
 }
 
-fn read_note_at(path: &Path) -> Result<NoteRead, String> {
-    if !path.exists() {
-        return Ok(NoteRead {
-            content: String::new(),
-            color: None,
-            content_hash: sha256_hex(""),
-        });
-    }
+/// The error a read of a note's plaintext returns while its `.locked` form
+/// exists too.
+pub(crate) const NOTE_LOCKED_PAIR: &str =
+    "This note is locked. Unlock it to open it, which also settles any unlocked copy an interrupted lock left behind.";
 
+/// Read a note's plaintext unless its locked form exists too, or `None` when
+/// the note doesn't exist. An interrupted lock or unlock leaves both forms; the
+/// pair is one locked note, so the plaintext stays unreadable until an unlock,
+/// which proves the password, settles it. The save mutex is held throughout:
+/// where a save has to set the note aside for a moment, a read waits for it
+/// rather than reporting the note missing.
+fn read_unlocked_plaintext(path: &Path) -> Result<Option<String>, String> {
+    let _guard = conflict_copy_lock()
+        .lock()
+        .map_err(|_| "Conflict-copy lock poisoned".to_string())?;
+    if !path.exists() {
+        return Ok(None);
+    }
+    if has_locked_sibling(path) {
+        return Err(NOTE_LOCKED_PAIR.to_string());
+    }
     let raw = fs::read_to_string(path).map_err(|e| e.to_string())?;
+    if has_locked_sibling(path) {
+        return Err(NOTE_LOCKED_PAIR.to_string());
+    }
+    Ok(Some(raw))
+}
+
+fn read_note_at(path: &Path) -> Result<NoteRead, String> {
+    let raw = read_unlocked_plaintext(path)?.unwrap_or_default();
     let parsed = frontmatter::parse_note(&raw);
     Ok(NoteRead {
         content_hash: sha256_hex(&parsed.body),
@@ -620,6 +701,17 @@ impl NotePublish {
     }
 
     pub(crate) fn write(&self, path: &Path, serialized: &str) -> Result<(), String> {
+        self.write_then(path, serialized, &|_| {})
+    }
+
+    /// [`Self::write`] with `late` run right after the last check, where a
+    /// writer outside the app's locks can still change the note.
+    fn write_then(
+        &self,
+        path: &Path,
+        serialized: &str,
+        late: &dyn Fn(&Path),
+    ) -> Result<(), String> {
         let displaced = crate::persist::write_atomic_guarded(
             path,
             Some(0o600),
@@ -634,22 +726,27 @@ impl NotePublish {
                     Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
                     Err(error) => return Err(format!("Cannot read the existing note: {error}")),
                 };
-                if now == self.expected {
-                    Ok(())
-                } else {
-                    Err(crate::persist::DESTINATION_CHANGED.to_string())
+                if now != self.expected {
+                    return Err(crate::persist::DESTINATION_CHANGED.to_string());
                 }
+                late(path);
+                Ok(())
             },
         )?;
+        let raced = matches!(displaced, crate::persist::Displaced::Raced(_));
         if let Ok(mut slot) = self.displaced.lock() {
             *slot = Some(displaced);
+        }
+        if raced {
+            return Err(crate::persist::DESTINATION_CHANGED.to_string());
         }
         Ok(())
     }
 
     /// Keep the version the publish displaced as a conflict copy when it is
     /// not the one this save was merged with and its text differs from the
-    /// save's; otherwise drop it.
+    /// save's; otherwise drop it. A displaced file that can't be read is
+    /// kept, since nothing shows it holds no one's edit.
     fn keep_displaced(
         &self,
         path: &Path,
@@ -657,15 +754,17 @@ impl NotePublish {
         stamp: &str,
     ) -> Result<Option<(String, String)>, String> {
         let displaced = self.displaced.lock().ok().and_then(|mut slot| slot.take());
-        let Some(crate::persist::Displaced::Aside(aside)) = displaced else {
-            return Ok(None);
+        let aside = match displaced {
+            Some(crate::persist::Displaced::Aside(aside))
+            | Some(crate::persist::Displaced::Raced(aside)) => aside,
+            _ => return Ok(None),
         };
         let bytes = fs::read(&aside);
         let unchanged = bytes.as_ref().is_ok_and(|bytes| {
             Some(bytes) == self.expected.as_ref()
                 || frontmatter::parse_note(&String::from_utf8_lossy(bytes)).body == new_body
         });
-        if bytes.is_err() || unchanged {
+        if unchanged {
             let _ = fs::remove_file(&aside);
             return Ok(None);
         }
@@ -751,6 +850,7 @@ where
                     });
                 }
                 Err(error) if error == crate::persist::DESTINATION_CHANGED => {
+                    conflicts.extend(publish.keep_displaced(path, &incoming.body, &stamp)?);
                     if existing.is_some() && !path.exists() {
                         return Err(NOTE_VANISHED_DURING_SAVE.to_string());
                     }
@@ -800,15 +900,14 @@ where
                 return Ok(None);
             };
             let publish = NotePublish::new(Some(&raw));
-            match publish.write(path, &updated) {
-                Ok(()) => {
-                    let stamp = chrono::Local::now().format("%Y-%m-%d %H%M").to_string();
-                    let body = frontmatter::parse_note(&updated).body;
-                    if let Some((copy, _)) = publish.keep_displaced(path, &body, &stamp)? {
-                        log::warn!("[notes] kept a version changed during a rewrite as {copy}");
-                    }
-                    return Ok(Some(updated));
-                }
+            let written = publish.write(path, &updated);
+            let stamp = chrono::Local::now().format("%Y-%m-%d %H%M").to_string();
+            let body = frontmatter::parse_note(&updated).body;
+            if let Some((copy, _)) = publish.keep_displaced(path, &body, &stamp)? {
+                log::warn!("[notes] kept a version changed during a rewrite as {copy}");
+            }
+            match written {
+                Ok(()) => return Ok(Some(updated)),
                 Err(error) if error == crate::persist::DESTINATION_CHANGED => continue,
                 Err(error) => return Err(error),
             }
@@ -920,8 +1019,8 @@ pub(crate) fn list_notes_in(forge_root: &Path) -> Vec<NoteFile> {
     let mut notes = Vec::new();
 
     // List daily notes (non-recursive, daily notes are only at root level)
-    let daily_dir = forge_root.join("daily");
-    if daily_dir.exists() {
+    let category = |name| crate::paths::category_dir(forge_root, name).ok();
+    if let Some(daily_dir) = category("daily").filter(|dir| dir.exists()) {
         if let Ok(entries) = fs::read_dir(&daily_dir) {
             for entry in entries.flatten() {
                 let path = entry.path();
@@ -952,8 +1051,7 @@ pub(crate) fn list_notes_in(forge_root: &Path) -> Vec<NoteFile> {
     }
 
     // List weekly notes (non-recursive, weekly notes are only at root level)
-    let weekly_dir = forge_root.join("weekly");
-    if weekly_dir.exists() {
+    if let Some(weekly_dir) = category("weekly").filter(|dir| dir.exists()) {
         if let Ok(entries) = fs::read_dir(&weekly_dir) {
             for entry in entries.flatten() {
                 let path = entry.path();
@@ -984,8 +1082,7 @@ pub(crate) fn list_notes_in(forge_root: &Path) -> Vec<NoteFile> {
     }
 
     // List standalone notes (recursive to support folders)
-    let standalone_dir = forge_root.join("notes");
-    if standalone_dir.exists() {
+    if let Some(standalone_dir) = category("notes").filter(|dir| dir.exists()) {
         scan_notes_recursive(&standalone_dir, "", &mut notes);
     }
 
@@ -1496,33 +1593,7 @@ pub(crate) fn duplicate_note(
     } else {
         get_standalone_dir()?
     };
-
-    let source_path = dir.join(&filename);
-    validate_path_within_base(&source_path, &dir).map_err(|_| "Invalid note path".to_string())?;
-
-    if !source_path.exists() {
-        return Err("Note not found".to_string());
-    }
-
-    let content = fs::read_to_string(&source_path).map_err(|e| e.to_string())?;
-
-    let source_parent = source_path
-        .parent()
-        .ok_or_else(|| "Invalid note path".to_string())?;
-    let source_stem = source_path
-        .file_stem()
-        .and_then(|stem| stem.to_str())
-        .ok_or_else(|| "Invalid note path".to_string())?;
-    let new_base = portable_derived_stem(source_stem, " (copy)");
-    let new_leaf = unique_unlocked_filename(source_parent, &new_base);
-    let new_path = source_parent.join(&new_leaf);
-    validate_path_within_base(&new_path, &dir).map_err(|_| "Invalid note path".to_string())?;
-    let new_filename = match filename.rsplit_once('/') {
-        Some((parent, _)) => format!("{parent}/{new_leaf}"),
-        None => new_leaf,
-    };
-
-    write_atomic(&new_path, content.as_bytes(), Some(0o600))?;
+    let (new_filename, content) = duplicate_note_in(&dir, &filename)?;
 
     index.update_note(
         &crate::semantic::note_rel_path(&new_filename, is_daily, is_weekly),
@@ -1545,6 +1616,33 @@ pub(crate) fn duplicate_note(
     );
 
     Ok(new_filename)
+}
+
+/// Copy `filename` to a free `(copy)` name beside it. Returns the copy's
+/// address and contents.
+fn duplicate_note_in(dir: &Path, filename: &str) -> Result<(String, String), String> {
+    let source_path = dir.join(filename);
+    validate_path_within_base(&source_path, dir).map_err(|_| "Invalid note path".to_string())?;
+
+    let content = read_unlocked_plaintext(&source_path)?.ok_or("Note not found")?;
+
+    let source_parent = source_path
+        .parent()
+        .ok_or_else(|| "Invalid note path".to_string())?;
+    let source_stem = source_path
+        .file_stem()
+        .and_then(|stem| stem.to_str())
+        .ok_or_else(|| "Invalid note path".to_string())?;
+    let new_base = portable_derived_stem(source_stem, " (copy)");
+    let new_leaf = unique_unlocked_filename(source_parent, &new_base);
+    let new_leaf =
+        create_note_exclusively(dir, source_parent, &new_leaf, content.as_bytes(), true)?
+            .ok_or("Cannot find a free name for the note")?;
+    let new_filename = match filename.rsplit_once('/') {
+        Some((parent, _)) => format!("{parent}/{new_leaf}"),
+        None => new_leaf,
+    };
+    Ok((new_filename, content))
 }
 
 #[tauri::command]
@@ -3650,6 +3748,234 @@ mod tests {
             assert_eq!(fs::read_to_string(tmp.path().join(copy)).unwrap(), "theirs");
             assert_eq!(files_in(tmp.path()).len(), 2, "no_swap={no_swap}");
         }
+    }
+
+    fn save_with_late_write(
+        dir: &Path,
+        late: impl Fn(&Path) + Send + Sync,
+    ) -> Result<SavedNote, String> {
+        let path = dir.join("note.md");
+        save_markdown_with_conflict_using(
+            dir,
+            &path,
+            Some(&sha256_hex("base")),
+            "mine",
+            |path, text, publish| publish.write_then(path, text, &late),
+        )
+    }
+
+    #[test]
+    fn finding_4_a_late_edit_survives_without_swap_or_hard_links() {
+        crate::persist::NO_SWAP.set(true);
+        crate::persist::NO_HARD_LINKS.set(true);
+        let tmp = TempDir::new("no-swap-no-link");
+        fs::write(tmp.path().join("note.md"), "base").unwrap();
+        let saved = save_with_late_write(tmp.path(), |path| fs::write(path, "theirs").unwrap());
+        crate::persist::NO_SWAP.set(false);
+        crate::persist::NO_HARD_LINKS.set(false);
+        let saved = saved.unwrap();
+        assert_eq!(
+            fs::read_to_string(tmp.path().join("note.md")).unwrap(),
+            "mine"
+        );
+        let [(copy, body)] = saved.conflicts.as_slice() else {
+            panic!("expected one conflict copy, got {:?}", saved.conflicts);
+        };
+        assert_eq!(body, "theirs");
+        assert_eq!(fs::read_to_string(tmp.path().join(copy)).unwrap(), "theirs");
+        assert_eq!(files_in(tmp.path()).len(), 2);
+    }
+
+    #[test]
+    fn finding_4_a_note_recreated_while_set_aside_keeps_both_versions() {
+        crate::persist::NO_SWAP.set(true);
+        let tmp = TempDir::new("recreated-aside");
+        fs::write(tmp.path().join("note.md"), "base").unwrap();
+        crate::persist::AFTER_SET_ASIDE.set(Some(|path: &Path| {
+            if !path.exists() {
+                fs::write(path, "theirs").unwrap();
+            }
+        }));
+        let saved = save_with_late_write(tmp.path(), |_| {});
+        crate::persist::AFTER_SET_ASIDE.set(None);
+        crate::persist::NO_SWAP.set(false);
+        let saved = saved.unwrap();
+        assert_eq!(
+            fs::read_to_string(tmp.path().join("note.md")).unwrap(),
+            "mine"
+        );
+        let [(copy, _)] = saved.conflicts.as_slice() else {
+            panic!("expected one conflict copy, got {:?}", saved.conflicts);
+        };
+        assert_eq!(fs::read_to_string(tmp.path().join(copy)).unwrap(), "theirs");
+        assert_eq!(files_in(tmp.path()).len(), 2);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn finding_4_an_unreadable_displaced_file_is_kept() {
+        use std::os::unix::fs::PermissionsExt;
+        for no_swap in [false, true] {
+            crate::persist::NO_SWAP.set(no_swap);
+            let tmp = TempDir::new("unreadable-displaced");
+            fs::write(tmp.path().join("note.md"), "base").unwrap();
+            let saved = save_with_late_write(tmp.path(), |path| {
+                fs::write(path, "theirs").unwrap();
+                fs::set_permissions(path, fs::Permissions::from_mode(0o000)).unwrap();
+            });
+            crate::persist::NO_SWAP.set(false);
+            let saved = saved.unwrap();
+            let [(copy, _)] = saved.conflicts.as_slice() else {
+                panic!("no_swap={no_swap}: {:?}", saved.conflicts);
+            };
+            let copy = tmp.path().join(copy);
+            fs::set_permissions(&copy, fs::Permissions::from_mode(0o600)).unwrap();
+            assert_eq!(fs::read_to_string(copy).unwrap(), "theirs");
+            assert_eq!(files_in(tmp.path()).len(), 2, "no_swap={no_swap}");
+        }
+    }
+
+    #[test]
+    fn finding_13_a_locked_pair_never_reads_its_plaintext() {
+        let tmp = TempDir::new("locked-pair-read");
+        let notes = tmp.path().join("notes");
+        fs::create_dir_all(notes.join("Work")).unwrap();
+        for name in ["work.md", "Work/plan.md"] {
+            fs::write(notes.join(name), "old body").unwrap();
+            fs::write(notes.join(format!("{name}.locked")), "ciphertext").unwrap();
+            assert_eq!(
+                read_note_in(&notes, name, false, false).unwrap_err(),
+                NOTE_LOCKED_PAIR
+            );
+            assert_eq!(
+                duplicate_note_in(&notes, name).unwrap_err(),
+                NOTE_LOCKED_PAIR
+            );
+        }
+        assert_eq!(files_in(&notes), ["Work", "work.md", "work.md.locked"]);
+        assert_eq!(files_in(&notes.join("Work")), ["plan.md", "plan.md.locked"]);
+
+        fs::remove_file(notes.join("work.md.locked")).unwrap();
+        assert_eq!(
+            read_note_in(&notes, "work.md", false, false)
+                .unwrap()
+                .content,
+            "old body"
+        );
+        let (copy, body) = duplicate_note_in(&notes, "work.md").unwrap();
+        assert_eq!(
+            (copy.as_str(), body.as_str()),
+            ("work (copy).md", "old body")
+        );
+    }
+
+    #[test]
+    fn finding_2_a_duplicate_never_replaces_a_note_that_appears_first() {
+        let tmp = TempDir::new("duplicate-race");
+        let notes = tmp.path().join("notes");
+        fs::create_dir_all(&notes).unwrap();
+        fs::write(notes.join("plan.md"), "mine").unwrap();
+        BEFORE_NEW_NOTE.set(Some(|path| fs::write(path, "theirs").unwrap()));
+
+        let (copy, body) = duplicate_note_in(&notes, "plan.md").unwrap();
+        BEFORE_NEW_NOTE.set(None);
+
+        assert_eq!(
+            fs::read_to_string(notes.join("plan (copy).md")).unwrap(),
+            "theirs"
+        );
+        assert_ne!(copy, "plan (copy).md");
+        assert_eq!(body, "mine");
+        assert_eq!(fs::read_to_string(notes.join(&copy)).unwrap(), "mine");
+        assert_eq!(files_in(&notes).len(), 3);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn finding_2_a_linked_category_folder_is_neither_listed_nor_used() {
+        let tmp = TempDir::new("linked-category");
+        let other = tmp.path().join("Other");
+        for category in ["notes", "daily", "weekly"] {
+            fs::create_dir_all(other.join(category)).unwrap();
+        }
+        fs::write(other.join("notes/secret.md"), "other forge").unwrap();
+        fs::write(other.join("daily/2026-01-01.md"), "other forge").unwrap();
+        fs::write(other.join("weekly/2026-W01.md"), "other forge").unwrap();
+        let forge = tmp.path().join("Forge");
+        fs::create_dir_all(&forge).unwrap();
+        for category in ["notes", "daily", "weekly"] {
+            std::os::unix::fs::symlink(other.join(category), forge.join(category)).unwrap();
+            assert!(crate::paths::category_dir(&forge, category).is_err());
+        }
+        assert!(list_notes_in(&forge).is_empty());
+
+        let plain = tmp.path().join("Plain");
+        fs::create_dir_all(plain.join("notes")).unwrap();
+        assert_eq!(
+            crate::paths::category_dir(&plain, "notes").unwrap(),
+            plain.join("notes")
+        );
+        assert_eq!(
+            crate::paths::category_dir(&plain, "daily").unwrap(),
+            plain.join("daily")
+        );
+    }
+
+    #[test]
+    fn finding_13_a_locked_twin_in_another_letter_case_still_guards_the_plaintext() {
+        let tmp = TempDir::new("locked-pair-case");
+        fs::write(tmp.path().join("work.md"), "old body").unwrap();
+        fs::write(tmp.path().join("WORK.md.LOCKED"), "ciphertext").unwrap();
+        if !tmp.path().join("work.md.locked").exists() {
+            return; // A case-sensitive volume: these are two unrelated names.
+        }
+        assert_eq!(
+            read_note_in(tmp.path(), "work.md", false, false).unwrap_err(),
+            NOTE_LOCKED_PAIR
+        );
+    }
+
+    #[test]
+    fn a_read_during_a_set_aside_save_waits_and_never_sees_the_note_missing() {
+        static READER: Mutex<Option<std::thread::JoinHandle<Result<NoteRead, String>>>> =
+            Mutex::new(None);
+        let tmp = TempDir::new("read-in-gap");
+        let path = tmp.path().join("note.md");
+        fs::write(&path, "base").unwrap();
+        crate::persist::NO_SWAP.set(true);
+        crate::persist::AFTER_SET_ASIDE.set(Some(|path| {
+            let path = path.to_path_buf();
+            *READER.lock().unwrap() = Some(std::thread::spawn(move || read_note_at(&path)));
+            // Long enough for a read that doesn't wait to land in the gap.
+            std::thread::sleep(std::time::Duration::from_millis(100));
+        }));
+        let saved =
+            save_note_with_conflict_in(tmp.path(), &path, Some(&sha256_hex("base")), "mine", None);
+        crate::persist::NO_SWAP.set(false);
+        saved.unwrap();
+        let reader = READER
+            .lock()
+            .unwrap()
+            .take()
+            .expect("the save set the note aside");
+        assert_eq!(reader.join().unwrap().unwrap().content, "mine");
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn a_clean_save_on_windows_replaces_in_one_step_and_leaves_no_backup() {
+        let tmp = TempDir::new("replacefile-clean");
+        let path = tmp.path().join("note.md");
+        fs::write(&path, "base").unwrap();
+        // Only the set-aside fallback runs this hook, so the save must have
+        // gone through ReplaceFileW.
+        crate::persist::AFTER_SET_ASIDE.set(Some(|_| panic!("took the set-aside fallback")));
+        let saved =
+            save_note_with_conflict_in(tmp.path(), &path, Some(&sha256_hex("base")), "mine", None);
+        crate::persist::AFTER_SET_ASIDE.set(None);
+        assert!(saved.unwrap().conflicts.is_empty());
+        assert_eq!(fs::read_to_string(&path).unwrap(), "mine");
+        assert_eq!(files_in(tmp.path()), ["note.md"]);
     }
 
     #[test]

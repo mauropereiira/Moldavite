@@ -67,23 +67,23 @@ fn create_note_from_link_at(notes_dir: &Path, note_name: &str) -> Result<(String
     if !is_safe_filename(&filename) {
         return Err("Invalid filename".to_string());
     }
-    let notes_path = notes_dir.join("notes");
+    let notes_path = crate::paths::category_dir(notes_dir, "notes")?;
 
     std::fs::create_dir_all(&notes_path)
         .map_err(|e| format!("Failed to create notes directory: {}", e))?;
 
-    let file_path = notes_path.join(&filename);
-
-    // A locked note keeps its name as `<name>.md.locked`, so the plaintext name
-    // looks free while the note is locked; a note still in iCloud is not on disk.
-    if crate::persist::name_is_taken(&notes_path, &filename) {
-        return Err(format!("Note '{}' already exists", filename));
-    }
-
     let initial_content = format!("# {}\n\n", note_name);
-
-    crate::persist::write_atomic(&file_path, initial_content.as_bytes(), Some(0o600))
-        .map_err(|e| format!("Failed to create note: {}", e))?;
+    // The link names this note, so a taken name is refused rather than
+    // stepped past. A locked note or one still in iCloud counts as taken.
+    crate::commands::notes::create_note_exclusively(
+        &notes_path,
+        &notes_path,
+        &filename,
+        initial_content.as_bytes(),
+        false,
+    )
+    .map_err(|e| format!("Failed to create note: {}", e))?
+    .ok_or_else(|| format!("Note '{}' already exists", filename))?;
 
     Ok((filename, initial_content))
 }
@@ -151,6 +151,39 @@ mod tests {
 
         assert!(error.contains("already exists"), "{error}");
         assert!(!base.join("notes/meeting-notes.md").exists());
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn finding_2_a_link_never_replaces_a_note_that_appears_first() {
+        let base = tmp_notes_dir("link-race");
+        std::fs::create_dir_all(base.join("notes")).unwrap();
+        crate::commands::notes::BEFORE_NEW_NOTE
+            .set(Some(|path| std::fs::write(path, "theirs").unwrap()));
+
+        let error = create_note_from_link_at(&base, "Fresh").unwrap_err();
+        crate::commands::notes::BEFORE_NEW_NOTE.set(None);
+
+        assert!(error.contains("already exists"), "{error}");
+        assert_eq!(
+            std::fs::read_to_string(base.join("notes/fresh.md")).unwrap(),
+            "theirs"
+        );
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn finding_2_a_link_never_creates_through_a_linked_notes_folder() {
+        let base = tmp_notes_dir("linked-root");
+        let other = base.join("Other/notes");
+        std::fs::create_dir_all(&other).unwrap();
+        let forge = base.join("Forge");
+        std::fs::create_dir_all(&forge).unwrap();
+        std::os::unix::fs::symlink(&other, forge.join("notes")).unwrap();
+
+        assert!(create_note_from_link_at(&forge, "Fresh").is_err());
+        assert!(std::fs::read_dir(&other).unwrap().next().is_none());
         let _ = std::fs::remove_dir_all(&base);
     }
 

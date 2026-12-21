@@ -68,7 +68,9 @@ All notable changes to Moldavite are documented here.
 - Saving keeps trailing blank lines in multiline YAML values.
 - Locking a note waits for saves from Moldavite and MCP agents on the same device, stops if a note is edited while it is being encrypted, and keeps an edit another app saves at the same moment.
 - Deleting a note you cleared no longer erases text an MCP agent added to it a moment earlier, and a note you create never replaces one an agent created with the same name.
-- Backlinks, Linked mentions, the graph and the Trash keep a locked note private when a lock was interrupted or sync left a plaintext copy beside it.
+- Duplicating a note, making one from a template or creating one from a link never replaces a note another app or device created under that name a moment earlier. Duplicates and template notes take the next free name instead.
+- A Forge whose notes, daily or weekly folder is a link to another folder no longer lists or creates notes in that other folder.
+- Backlinks, Linked mentions, the graph and the Trash keep a locked note private when a lock was interrupted or sync left a plaintext copy beside it. Opening or duplicating that note, and MCP agents, can't read the plaintext copy either until you unlock the note.
 - On a Mac, notes and folders with accented names, such as Café, can be locked, unlocked, moved and deleted again instead of failing with "A file moved during this operation".
 - Notes and folders stay where they are if the Trash cannot record their details.
 - Delete All and Repair Permissions stop if a note folder is a symbolic link, and Repair Permissions skips files that are already private.
@@ -103,8 +105,9 @@ All notable changes to Moldavite are documented here.
 - On iPhone and iPad, the iCloud waiting screen no longer sits under the status bar, and Larger Text no longer overflows the Index, Search or Home.
 - The startup check that makes notes and note folders private to you now only touches files and folders that are really inside the Forge: it no longer follows a link to change the permissions of something elsewhere, and it skips Forges outside Moldavite's Forges folder. Folders Moldavite creates are private to you, and the note list still loads if a folder can't be created.
 - Images no longer load from a Forge whose images folder is a link to another folder, because that let the app display any file in the linked folder.
+- Error messages no longer show part of a folder's path when a folder name holds an apostrophe or a comma, such as O'Brien.
 - If Moldavite's settings file is damaged or can't be read, Moldavite says so and keeps a copy of it, instead of quietly opening the default Forge and later overwriting your settings.
-- If a sync app or another program changes a note at the moment Moldavite saves it, both versions are kept: the other one as a conflict copy beside the note.
+- If a sync app or another program changes a note at the moment Moldavite saves it, both versions are kept: the other one as a conflict copy beside the note. This also holds on drives and shares that can't swap two files in one step, and when Moldavite can't read the other version.
 
 ### Security
 

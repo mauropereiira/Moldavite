@@ -281,15 +281,22 @@ fn move_to_trash(
     crate::persist::write_trash_metadata_at(&path, &metadata)?;
     if let Err(error) = fs::rename(source, &trash_path) {
         metadata.items.pop();
-        crate::persist::write_trash_metadata_at(&path, &metadata).map_err(|rollback| {
-            format!(
-                "Failed to move {} to Trash: {error}. Failed to undo the Trash entry: {rollback}",
-                source.display()
-            )
-        })?;
+        crate::persist::write_trash_metadata_at(&path, &metadata)
+            .map_err(|rollback| trash_rollback_error(source, &error, &rollback))?;
         return Err(format!("Failed to move to trash: {error}"));
     }
     Ok(item)
+}
+
+fn trash_rollback_error(
+    source: &std::path::Path,
+    error: &std::io::Error,
+    rollback: &str,
+) -> String {
+    format!(
+        "Failed to move {} to Trash: {error}. Failed to undo the Trash entry: {rollback}",
+        crate::persist::display_name(source)
+    )
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -970,6 +977,20 @@ mod tests {
     use std::collections::HashSet;
     use std::path::PathBuf;
 
+    #[test]
+    fn finding_17_a_failed_trash_rollback_names_only_the_note() {
+        let source = std::path::Path::new("/Users/alice/Private Clients/O'Brien/Plan.md");
+        let error = std::io::Error::from(std::io::ErrorKind::PermissionDenied);
+        let message = trash_rollback_error(source, &error, "disk full");
+        assert!(
+            message.starts_with("Failed to move Plan.md to Trash: "),
+            "{message}"
+        );
+        assert!(
+            !message.contains("alice") && !message.contains("Brien"),
+            "{message}"
+        );
+    }
     #[test]
     fn safety_folder_restore_keeps_both_forms_together() {
         let tmp = TempDir::new("folder-twin");

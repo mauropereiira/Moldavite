@@ -248,7 +248,11 @@ pub(crate) enum Displaced {
     Nothing,
     /// The file the replace displaced, now at this hidden path beside it.
     Aside(std::path::PathBuf),
-    /// The volume can neither swap nor link names, so the replaced file is gone.
+    /// Nothing was published, and the file that was at the destination is at
+    /// this hidden path: a writer recreated the destination after it was set
+    /// aside, or claiming the name failed and the file couldn't be put back.
+    Raced(std::path::PathBuf),
+    /// An unguarded replace, which keeps nothing.
     Unknown,
 }
 
@@ -282,15 +286,25 @@ where
 
 #[cfg(test)]
 thread_local! {
+    /// Turns off the one-step replace (swap, or ReplaceFileW on Windows) so
+    /// tests reach the set-aside fallback.
     pub(crate) static NO_SWAP: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
-/// Exchange two existing names in one step.
-fn swap_names(a: &Path, b: &Path) -> std::io::Result<()> {
+fn one_step_replace_allowed() -> bool {
     #[cfg(test)]
-    if NO_SWAP.get() {
-        return Err(std::io::ErrorKind::Unsupported.into());
+    {
+        !NO_SWAP.get()
     }
+    #[cfg(not(test))]
+    {
+        true
+    }
+}
+
+/// Exchange two existing names in one step.
+#[cfg(not(windows))]
+fn swap_names(a: &Path, b: &Path) -> std::io::Result<()> {
     #[cfg(any(target_os = "macos", target_os = "ios", target_os = "linux"))]
     {
         use std::os::unix::ffi::OsStrExt;
@@ -326,6 +340,105 @@ fn swap_names(a: &Path, b: &Path) -> std::io::Result<()> {
     }
 }
 
+/// `ReplaceFileW(path, tmp, backup)`: `tmp` takes `path`'s name in one step
+/// and the file it replaced moves to `backup`, so the note is never missing
+/// and a late edit lands in `backup` instead of being destroyed.
+#[cfg(windows)]
+fn replace_file(tmp: &Path, path: &Path, backup: &Path) -> std::io::Result<()> {
+    use std::os::windows::ffi::OsStrExt;
+    use windows_sys::Win32::Storage::FileSystem::{ReplaceFileW, REPLACEFILE_IGNORE_MERGE_ERRORS};
+    let wide =
+        |path: &Path| -> Vec<u16> { path.as_os_str().encode_wide().chain(Some(0)).collect() };
+    let (replaced, replacement, backup) = (wide(path), wide(tmp), wide(backup));
+    // SAFETY: three NUL-terminated UTF-16 strings that outlive the call; the
+    // two reserved arguments must be null.
+    let ok = unsafe {
+        ReplaceFileW(
+            replaced.as_ptr(),
+            replacement.as_ptr(),
+            backup.as_ptr(),
+            REPLACEFILE_IGNORE_MERGE_ERRORS,
+            std::ptr::null(),
+            std::ptr::null(),
+        )
+    };
+    if ok != 0 {
+        Ok(())
+    } else {
+        Err(std::io::Error::last_os_error())
+    }
+}
+
+/// Windows has no name swap, so the one-step replace is `ReplaceFileW`, with
+/// the displaced file at `aside`. Its documented failures are settled so
+/// nothing is lost; a volume that can't do it at all (FAT, some shares) gets
+/// the set-aside fallback.
+#[cfg(windows)]
+fn replace_on_windows(
+    tmp: &Path,
+    path: &Path,
+    aside: &Path,
+    file_name: &str,
+) -> Result<Displaced, String> {
+    // A retry must never reuse a backup name an earlier attempt filled:
+    // ReplaceFileW would overwrite it.
+    let replaced = retry_windows_rename(
+        || {
+            if fs::symlink_metadata(aside).is_ok() {
+                return Err(std::io::ErrorKind::AlreadyExists.into());
+            }
+            replace_file(tmp, path, aside)
+        },
+        std::thread::sleep,
+    );
+    match replaced {
+        Ok(()) => Ok(Displaced::Aside(aside.to_path_buf())),
+        Err(error) => settle_replace_failure(&error, tmp, path, aside, file_name),
+    }
+}
+
+/// Leave nothing lost after `ReplaceFileW` failed with `error`.
+#[cfg(windows)]
+fn settle_replace_failure(
+    error: &std::io::Error,
+    tmp: &Path,
+    path: &Path,
+    aside: &Path,
+    file_name: &str,
+) -> Result<Displaced, String> {
+    use windows_sys::Win32::Foundation::{
+        ERROR_FILE_NOT_FOUND, ERROR_INVALID_FUNCTION, ERROR_INVALID_PARAMETER, ERROR_NOT_SUPPORTED,
+        ERROR_UNABLE_TO_MOVE_REPLACEMENT, ERROR_UNABLE_TO_MOVE_REPLACEMENT_2,
+        ERROR_UNABLE_TO_REMOVE_REPLACED,
+    };
+    let code = error.raw_os_error().map(|code| code as u32);
+    // ERROR_UNABLE_TO_MOVE_REPLACEMENT_2: the replaced file is now at `aside`,
+    // the note's name is free and `tmp` still holds the save. Any other
+    // failure that left a file at `aside` is settled the same way, so what
+    // was displaced is always compared and kept.
+    if code == Some(ERROR_UNABLE_TO_MOVE_REPLACEMENT_2) || fs::symlink_metadata(aside).is_ok() {
+        return if fs::symlink_metadata(path).is_ok() {
+            Ok(Displaced::Raced(aside.to_path_buf()))
+        } else {
+            claim_set_aside_name(tmp, path, aside, file_name)
+        };
+    }
+    match code {
+        // Both files keep their names: nothing changed, so the save fails
+        // and the editor holds the edit.
+        Some(ERROR_UNABLE_TO_MOVE_REPLACEMENT | ERROR_UNABLE_TO_REMOVE_REPLACED) => {
+            Err(format!("Failed to write {file_name}: {error}"))
+        }
+        // The note was removed after `replace_keeping_displaced` found it;
+        // a swap reports that the same way.
+        Some(ERROR_FILE_NOT_FOUND) => Err(DESTINATION_CHANGED.to_string()),
+        Some(ERROR_INVALID_FUNCTION | ERROR_NOT_SUPPORTED | ERROR_INVALID_PARAMETER) => {
+            set_aside_and_claim(path, tmp, aside, file_name)
+        }
+        _ => Err(format!("Failed to write {file_name}: {error}")),
+    }
+}
+
 fn replace_keeping_displaced(
     tmp: &Path,
     path: &Path,
@@ -344,34 +457,80 @@ fn replace_keeping_displaced(
         Err(error) => return Err(fail(error)),
         Ok(_) => {}
     }
-    match swap_names(tmp, path) {
-        Ok(()) => return Ok(Displaced::Aside(tmp.to_path_buf())),
+    let suffix = UnwrapErr(SysRng).next_u64();
+    let aside = parent.join(format!(".{file_name}.{suffix:016x}.displaced"));
+    if one_step_replace_allowed() {
+        #[cfg(windows)]
+        return replace_on_windows(tmp, path, &aside, file_name);
+        #[cfg(not(windows))]
+        match swap_names(tmp, path) {
+            Ok(()) => return Ok(Displaced::Aside(tmp.to_path_buf())),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                return Err(DESTINATION_CHANGED.to_string())
+            }
+            Err(_) => {}
+        }
+    }
+    set_aside_and_claim(path, tmp, &aside, file_name)
+}
+
+/// The fallback where no one-step replace works (FAT, exFAT, some shares).
+/// Renaming the destination aside moves whatever is there at that instant,
+/// late edits included, and the new file then only claims a free name. A hard
+/// link would capture the file only as it was when linked, and a rename over
+/// the destination would destroy anything written after that. The note is
+/// missing for that moment; hidden names and the watcher's debounce keep the
+/// app itself from seeing it.
+fn set_aside_and_claim(
+    path: &Path,
+    tmp: &Path,
+    aside: &Path,
+    file_name: &str,
+) -> Result<Displaced, String> {
+    #[cfg(windows)]
+    let set_aside = rename_with_retry(path, aside);
+    #[cfg(not(windows))]
+    let set_aside = fs::rename(path, aside);
+    match set_aside {
+        Ok(()) => {}
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
             return Err(DESTINATION_CHANGED.to_string())
         }
-        Err(_) => {}
+        Err(error) => return Err(format!("Failed to write {file_name}: {error}")),
     }
-    // No swap on this volume (FAT, some shares, Windows): a hard link still
-    // holds the file being replaced, short of a writer landing between the
-    // link and the rename.
-    let suffix = UnwrapErr(SysRng).next_u64();
-    let aside = parent.join(format!(".{file_name}.{suffix:016x}.displaced"));
-    let linked = hard_link(path, &aside).is_ok();
-    #[cfg(windows)]
-    let renamed = rename_with_retry(tmp, path);
-    #[cfg(not(windows))]
-    let renamed = fs::rename(tmp, path);
-    if let Err(error) = renamed {
-        if linked {
-            let _ = fs::remove_file(&aside);
+    claim_set_aside_name(tmp, path, aside, file_name)
+}
+
+/// Publish `tmp` at `path` now that its previous file is at `aside`. If a
+/// writer took the name meanwhile, or claiming fails and the file can't go
+/// back, `aside` is handed back as `Raced` so the caller keeps it.
+fn claim_set_aside_name(
+    tmp: &Path,
+    path: &Path,
+    aside: &Path,
+    file_name: &str,
+) -> Result<Displaced, String> {
+    #[cfg(test)]
+    if let Some(hook) = AFTER_SET_ASIDE.take() {
+        hook(path);
+    }
+    match move_new(tmp, path) {
+        Ok(true) => Ok(Displaced::Aside(aside.to_path_buf())),
+        Ok(false) => Ok(Displaced::Raced(aside.to_path_buf())),
+        Err(error) => {
+            if !matches!(move_new(aside, path), Ok(true)) {
+                return Ok(Displaced::Raced(aside.to_path_buf()));
+            }
+            Err(format!("Failed to write {file_name}: {error}"))
         }
-        return Err(fail(error));
     }
-    Ok(if linked {
-        Displaced::Aside(aside)
-    } else {
-        Displaced::Unknown
-    })
+}
+
+#[cfg(test)]
+thread_local! {
+    /// Runs once between setting the destination aside and claiming its name.
+    pub(crate) static AFTER_SET_ASIDE: std::cell::Cell<Option<fn(&Path)>> =
+        const { std::cell::Cell::new(None) };
 }
 
 fn created_time(path: &Path) -> Option<std::time::SystemTime> {
@@ -449,6 +608,9 @@ where
     let result = result.and_then(|()| before_rename()).and_then(|()| {
         if keep_displaced {
             let displaced = replace_keeping_displaced(&tmp_path, path, parent, &file_name)?;
+            if matches!(displaced, Displaced::Raced(_)) {
+                let _ = fs::remove_file(&tmp_path);
+            }
             #[cfg(unix)]
             sync_parent_dir(parent);
             return Ok(displaced);
@@ -882,6 +1044,115 @@ mod tests {
     impl Drop for TempDir {
         fn drop(&mut self) {
             let _ = fs::remove_dir_all(&self.0);
+        }
+    }
+
+    #[cfg(windows)]
+    mod replace_file_w {
+        use super::*;
+
+        fn names(dir: &Path) -> Vec<String> {
+            let mut names: Vec<String> = fs::read_dir(dir)
+                .unwrap()
+                .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
+                .collect();
+            names.sort();
+            names
+        }
+
+        fn guarded(path: &Path, late: fn(&Path)) -> Result<Displaced, String> {
+            write_atomic_guarded(
+                path,
+                None,
+                |file| file.write_all(b"mine").map_err(|e| e.to_string()),
+                || {
+                    late(path);
+                    Ok(())
+                },
+            )
+        }
+
+        // The panicking hook proves the publish went through ReplaceFileW:
+        // only the set-aside fallback runs it.
+        fn forbid_set_aside() {
+            AFTER_SET_ASIDE.set(Some(|_| panic!("took the set-aside fallback")));
+        }
+
+        #[test]
+        fn a_late_edit_lands_in_the_backup_and_the_note_is_replaced() {
+            let tmp = TempDir::new("replacefile-late");
+            let note = tmp.path().join("note.md");
+            fs::write(&note, "base").unwrap();
+            forbid_set_aside();
+            let displaced = guarded(&note, |path| fs::write(path, "theirs").unwrap());
+            AFTER_SET_ASIDE.set(None);
+            let Displaced::Aside(backup) = displaced.unwrap() else {
+                panic!("expected the replaced file to be kept");
+            };
+            assert_eq!(fs::read_to_string(&note).unwrap(), "mine");
+            assert_eq!(fs::read_to_string(&backup).unwrap(), "theirs");
+            assert_eq!(names(tmp.path()).len(), 2);
+        }
+
+        #[test]
+        fn a_missing_destination_is_created_without_a_backup() {
+            let tmp = TempDir::new("replacefile-missing");
+            let note = tmp.path().join("note.md");
+            assert_eq!(guarded(&note, |_| {}).unwrap(), Displaced::Nothing);
+            assert_eq!(fs::read_to_string(&note).unwrap(), "mine");
+            assert_eq!(names(tmp.path()), ["note.md"]);
+        }
+
+        fn settled(code: u32) -> (TempDir, PathBuf, PathBuf, Result<Displaced, String>) {
+            let tmp = TempDir::new("replacefile-failure");
+            let note = tmp.path().join("note.md");
+            let staged = tmp.path().join(".note.md.tmp");
+            let aside = tmp.path().join(".note.md.1.displaced");
+            fs::write(&staged, "mine").unwrap();
+            if code == windows_sys::Win32::Foundation::ERROR_UNABLE_TO_MOVE_REPLACEMENT_2 {
+                // What that failure leaves: the replaced file at the backup
+                // name and the note's own name free.
+                fs::write(&aside, "theirs").unwrap();
+            } else {
+                fs::write(&note, "theirs").unwrap();
+            }
+            let error = std::io::Error::from_raw_os_error(code as i32);
+            let result = settle_replace_failure(&error, &staged, &note, &aside, "note.md");
+            (tmp, note, aside, result)
+        }
+
+        #[test]
+        fn unable_to_move_replacement_2_finishes_the_publish_and_keeps_the_backup() {
+            let (_tmp, note, aside, result) =
+                settled(windows_sys::Win32::Foundation::ERROR_UNABLE_TO_MOVE_REPLACEMENT_2);
+            assert_eq!(result.unwrap(), Displaced::Aside(aside.clone()));
+            assert_eq!(fs::read_to_string(note).unwrap(), "mine");
+            assert_eq!(fs::read_to_string(aside).unwrap(), "theirs");
+        }
+
+        #[test]
+        fn failures_that_keep_both_names_change_nothing() {
+            use windows_sys::Win32::Foundation::{
+                ERROR_UNABLE_TO_MOVE_REPLACEMENT, ERROR_UNABLE_TO_REMOVE_REPLACED,
+            };
+            for code in [
+                ERROR_UNABLE_TO_MOVE_REPLACEMENT,
+                ERROR_UNABLE_TO_REMOVE_REPLACED,
+            ] {
+                let (tmp, note, _aside, result) = settled(code);
+                assert!(result.is_err(), "{code}");
+                assert_eq!(fs::read_to_string(note).unwrap(), "theirs", "{code}");
+                assert_eq!(names(tmp.path()), [".note.md.tmp", "note.md"], "{code}");
+            }
+        }
+
+        #[test]
+        fn an_unsupported_volume_falls_back_to_setting_the_note_aside() {
+            let (_tmp, note, aside, result) =
+                settled(windows_sys::Win32::Foundation::ERROR_NOT_SUPPORTED);
+            assert_eq!(result.unwrap(), Displaced::Aside(aside.clone()));
+            assert_eq!(fs::read_to_string(note).unwrap(), "mine");
+            assert_eq!(fs::read_to_string(aside).unwrap(), "theirs");
         }
     }
 
