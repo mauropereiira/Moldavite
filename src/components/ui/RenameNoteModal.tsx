@@ -76,7 +76,7 @@ export function RenameNoteModal({ note, onRename, onClose }: RenameNoteModalProp
             maxLength={MAX_NOTE_TITLE_LENGTH}
             disabled={isRenaming}
             autoFocus
-            className="w-full px-3 py-2 text-sm rounded focus-ring"
+            className="w-full px-3 py-2 text-sm rounded focus-ring mobile:min-h-11"
             style={{
               color: 'var(--text-primary)',
               backgroundColor: 'var(--bg-panel)',

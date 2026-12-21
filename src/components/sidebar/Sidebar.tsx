@@ -814,8 +814,14 @@ export function Sidebar({
     ...(tagsEnabled ? [sectionsCollapsed.tags] : []),
     ...(showBacklinksSection && currentNoteId ? [sectionsCollapsed.backlinks] : []),
   ];
+  // mobile.css keeps the Index in one column at every width, so the cards
+  // are never sized as rows there.
   const indexColumnCount =
-    indexGridWidth === null ? null : indexColumns(indexGridWidth, indexCards.length);
+    indexGridWidth === null
+      ? null
+      : isMobilePlatform()
+        ? 1
+        : indexColumns(indexGridWidth, indexCards.length);
   // One column stacks the cards down the page and sizes them like the pinned
   // column does; side by side, the rows split the window's height.
   const indexGridStyle: React.CSSProperties =

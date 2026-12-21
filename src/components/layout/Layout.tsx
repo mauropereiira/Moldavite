@@ -6,7 +6,13 @@ import { IndexOverlay } from '@/components/index-overlay/IndexOverlay';
 import { AgendaOverlay } from '@/components/agenda-overlay/AgendaOverlay';
 import { EditorNavigation } from './EditorNavigation';
 import { IconRail } from './IconRail';
-import { useOverlayStore, useSettingsStore, useTimelineStore } from '@/stores';
+import {
+  useNoteStore,
+  useOverlayStore,
+  useQuickSwitcherStore,
+  useSettingsStore,
+  useTimelineStore,
+} from '@/stores';
 import { useElementWidth } from '@/hooks/useElementWidth';
 import { useVisualViewportHeight } from '@/hooks/useVisualViewportHeight';
 import { isMobilePlatform, isTabletPlatform } from '@/lib/platform';
@@ -45,6 +51,8 @@ export function Layout() {
     iconRailSide,
     indexMode,
     agendaMode,
+    noteFullScreen,
+    isSettingsOpen,
     setSidebarWidth,
     setRightPanelWidth,
   } = useSettingsStore();
@@ -200,12 +208,29 @@ export function Layout() {
     else unfoldForWideWindow();
   }, [isTooNarrow]);
 
-  const sidebarVisible = indexMode === 'pinned' && !isSidebarHidden && (!isMobile || tabletSplit);
+  // The reader folded the chrome away. It only stays folded while a note is
+  // what is on screen: Home, a page or Settings need the rail to leave by.
+  const hasNote = useNoteStore((state) => state.currentNote !== null);
+  const searchOpen = useQuickSwitcherStore((state) => state.isOpen);
+  const noteFullScreenNow =
+    isMobile &&
+    noteFullScreen &&
+    hasNote &&
+    !isTimelineOpen &&
+    activeOverlay === null &&
+    !isSettingsOpen &&
+    !searchOpen;
+
+  const sidebarVisible =
+    indexMode === 'pinned' &&
+    !isSidebarHidden &&
+    (!isMobile || (tabletSplit && !noteFullScreenNow));
   const rightPanelVisible = !isMobile && agendaMode === 'pinned' && !isRightPanelHidden;
 
   // While folded the rail is the only way back to the Index and the Agenda, so
   // it appears even for someone who has switched it off.
-  const railVisible = isMobile || showIconRail || isTooNarrow;
+  const railVisible =
+    (isMobile && !noteFullScreenNow) || (!isMobile && (showIconRail || isTooNarrow));
 
   // Publish the rail's presence so full-window surfaces outside this tree —
   // the graph is mounted at the App root, not inside the content area — can

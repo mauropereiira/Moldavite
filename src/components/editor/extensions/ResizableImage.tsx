@@ -6,6 +6,7 @@ import { useForgeImageSrc } from '@/lib/forgeImages';
 import { isLooseId } from '@/lib/looseId';
 import { useNoteStore } from '@/stores/noteStore';
 import { isMobilePlatform } from '@/lib/platform';
+import { holdKeyboardDown } from '@/lib/keyboardDown';
 import { TABLE_BLOCK_INSERT, afterEnclosingTable } from './NoteTables';
 
 export type ImageAlignment = 'left' | 'center' | 'right';
@@ -211,10 +212,7 @@ export const ResizableImage = Node.create({
    */
   addProseMirrorPlugins() {
     if (!isMobilePlatform()) return [];
-    const setKeyboardOff = (dom: HTMLElement, off: boolean) => {
-      if (off) dom.setAttribute('inputmode', 'none');
-      else dom.removeAttribute('inputmode');
-    };
+    const setKeyboardOff = (dom: HTMLElement, off: boolean) => holdKeyboardDown(dom, 'image', off);
     return [
       new Plugin({
         key: new PluginKey('imageKeepsKeyboardDown'),

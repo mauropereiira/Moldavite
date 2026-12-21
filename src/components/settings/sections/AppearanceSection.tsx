@@ -21,8 +21,10 @@ const FONT_SIZE_OPTIONS: ReadonlyArray<{ value: FontSize; label: string }> = [
 ];
 
 const LINE_HEIGHT_OPTIONS: ReadonlyArray<{ value: LineHeight; label: string }> = [
-  { value: 'comfortable', label: 'Comfortable' },
+  { value: 'tight', label: 'Tight' },
   { value: 'compact', label: 'Compact' },
+  { value: 'comfortable', label: 'Normal' },
+  { value: 'relaxed', label: 'Relaxed' },
 ];
 
 export interface AppearanceSectionProps {
@@ -116,7 +118,7 @@ export function AppearanceSection({
             </optgroup>
           </select>
         </Row>
-        <Row id="line-height">
+        <Row id="line-height" stack>
           <SegmentedControl
             ariaLabel={label('line-height')}
             value={settings.lineHeight}

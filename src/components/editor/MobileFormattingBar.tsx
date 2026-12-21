@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { useEditorState, type Editor } from '@tiptap/react';
 import { Redo2, Undo2 } from 'lucide-react';
+import { summonKeyboard } from './useKeyboardOnTapOnly';
 import { insertNoteTable } from './extensions/NoteTables';
 import type { ImageAlignment } from './extensions/ResizableImage';
 
@@ -206,6 +207,8 @@ export function MobileFormattingBar({
   // taps run no editor command, so they hand the focus back themselves.
   const toggle = (next: Panel) => {
     setPanel((open) => (open === next ? null : next));
+    // A note being read (selected by long press) starts typing here.
+    summonKeyboard(editor);
     if (document.documentElement.dataset.keyboard === 'open') editor.commands.focus();
   };
   const keepFocus = (event: React.SyntheticEvent) => event.preventDefault();

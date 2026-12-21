@@ -378,6 +378,31 @@ describe('IndexOverlay', () => {
     vi.unstubAllGlobals();
   });
 
+  // mobile.css keeps the Index in one column at every width. In an iPad
+  // window 510 to 699pt wide the cards were still sized as rows of two, which
+  // left the Notes list two rows tall beside empty cards.
+  it('stacks the cards on iPhone and iPad however wide the window is', () => {
+    platform.mobile = true;
+    vi.stubGlobal(
+      'ResizeObserver',
+      class {
+        constructor(private cb: (entries: Array<{ contentRect: { width: number } }>) => void) {}
+        observe() {
+          this.cb([{ contentRect: { width: 650 } }]);
+        }
+        disconnect() {}
+      }
+    );
+    const vault = buildVault();
+    resetStores(vault.notes, vault.folders);
+    const { container } = render(<IndexOverlay isOpen onClose={vi.fn()} />);
+    const grid = container.querySelector('.app-index-grid') as HTMLElement;
+    expect(grid).toHaveAttribute('data-stacked');
+    expect(grid.style.display).toBe('flex');
+    expect(grid.style.gridTemplateRows).toBe('');
+    vi.unstubAllGlobals();
+  });
+
   it('renders with empty stores when Tauri IPC is unavailable', async () => {
     const consoleError = vi.spyOn(console, 'error').mockImplementation(() => {});
     render(<IndexOverlay isOpen onClose={vi.fn()} />);

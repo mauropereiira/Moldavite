@@ -121,11 +121,16 @@ export const SETTINGS_TABS: SettingsTabSpec[] = [
         rows: [
           { id: 'font-size', label: 'Font size', keys: 'text bigger smaller' },
           { id: 'font', label: 'Font', keys: 'typeface family serif mono sans' },
-          { id: 'line-height', label: 'Line height', keys: 'spacing leading' },
+          {
+            id: 'line-height',
+            label: 'Line spacing',
+            info: 'How far apart the lines and paragraphs of a note sit.',
+            keys: 'line height leading tight relaxed',
+          },
           {
             id: 'compact',
             label: 'Compact mode',
-            info: 'Tighter spacing throughout the app.',
+            info: 'Tighter spacing throughout the app. On iPhone and iPad it also slims the bars, the title and the margins around a note.',
             keys: 'density',
           },
         ],
@@ -207,7 +212,12 @@ export const SETTINGS_TABS: SettingsTabSpec[] = [
             keys: 'column measure wide narrow',
             only: 'desktop',
           },
-          { id: 'note-header', label: 'Note header', keys: 'title' },
+          {
+            id: 'note-header',
+            label: 'Note header',
+            info: "The note's name and date above its text. With it off, rename a note from More, or on iPhone and iPad by tapping its name in the top bar.",
+            keys: 'title name date hide rename',
+          },
           { id: 'tab-bar', label: 'Tab bar', keys: 'tabs' },
           {
             id: 'editor-footer',

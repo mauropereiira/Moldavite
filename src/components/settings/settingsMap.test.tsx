@@ -244,7 +244,7 @@ const CONTROLS: Record<string, [SettingsTab, Interaction, unknown, Partial<Setti
   autoLockTimeout: ['general', { group: 'Auto-lock', radio: '1 hour' }, 60],
   fontSize: ['appearance', { group: 'Font Size', radio: 'XL' }, 'extra-large'],
   fontFamily: ['appearance', { select: 'Font', value: 'inter' }, 'inter'],
-  lineHeight: ['appearance', { group: 'Line height', radio: 'Compact' }, 'compact'],
+  lineHeight: ['appearance', { group: 'Line spacing', radio: 'Tight' }, 'tight'],
   compactMode: ['appearance', { switch: 'Compact mode' }, true],
   quietHomeScreen: ['appearance', { switch: 'Quiet home screen' }, true],
   showSeasonalTouches: ['appearance', { switch: 'Seasonal touches' }, false],
@@ -279,6 +279,7 @@ const CONTROLS: Record<string, [SettingsTab, Interaction, unknown, Partial<Setti
 const NOT_SETTINGS: Record<string, string> = {
   sidebarWidth: "set by dragging the pinned Index's edge",
   rightPanelWidth: "set by dragging the pinned Agenda's edge",
+  noteFullScreen: 'set by the Hide sidebar button on an iPhone or iPad note',
   lastSeenOnboardingVersion: 'onboarding bookkeeping',
   isSettingsOpen: 'Settings UI state',
   activeSettingsTab: 'Settings UI state',

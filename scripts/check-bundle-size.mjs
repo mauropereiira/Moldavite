@@ -63,7 +63,11 @@ const BUDGETS = [
   // 36 / 6: the 2.13 iPhone and iPad round (iPad Search palette, two-column
   // Agenda and two-pane Settings, the scrolling Index, 44pt targets, the
   // keyboard-aware caret and strips). Measured 34.5 KB / 5.7 KB gz.
-  { pattern: /^mobile-.*\.css$/, rawKb: 36, gzipKb: 6 },
+  // 39 / 7: mobile reading (hidden sidebar, Compact bars and margins with 44pt
+  // hit areas). Measured 37.4 KB / 6.0 KB gz.
+  // 41 / 7: Vite 8's CSS minifier and the round 3 touch-target and narrow iPad
+  // window fixes. Measured 39.0 KB / 6.2 KB gz.
+  { pattern: /^mobile-.*\.css$/, rawKb: 41, gzipKb: 7 },
 ];
 
 // Soft cap on combined app (non-vendor) JS — sum of all index-*.js chunks.
@@ -220,7 +224,10 @@ const BUDGETS = [
 // resizing, the iPad layouts and edge swipe), with the release notes now loaded
 // only when shown. Measured 747.5 KB / 228.6 KB gz locally; Linux CI runs
 // about 3 KB higher. No new dependencies.
-const APP_JS_BUDGET = { rawKb: 752, gzipKb: 231 };
+// 758 / 233: the mobile reading round (full-screen notes, line spacing steps,
+// Compact on mobile, rename from the top bar, the keyboard hold on long press)
+// for 5.0 KB raw / 1.6 KB gz. Measured 752.5 KB / 230.2 KB gz locally.
+const APP_JS_BUDGET = { rawKb: 758, gzipKb: 233 };
 
 async function main() {
   let entries;
