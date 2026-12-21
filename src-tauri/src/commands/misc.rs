@@ -285,7 +285,6 @@ pub(crate) fn write_binary_file(
     contents: Vec<u8>,
     extension: Option<String>,
 ) -> Result<(), String> {
-    let file_path = Path::new(&path);
     // Allow only a small explicit list of export targets. Adding here is
     // deliberate — `write_binary_file` is the only generic write helper, so
     // each accepted extension is opt-in.
@@ -293,9 +292,7 @@ pub(crate) fn write_binary_file(
     if !matches!(ext.as_str(), "pdf" | "txt") {
         return Err(format!("Unsupported export extension: {}", ext));
     }
-    crate::validation::validate_user_export_path(file_path, &ext)?;
-
-    crate::persist::write_atomic(file_path, &contents, Some(0o600))
+    super::export_import::write_export(&path, &ext, &contents)
 }
 
 #[tauri::command]

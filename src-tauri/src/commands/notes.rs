@@ -1124,24 +1124,26 @@ pub(crate) fn export_single_note(
         get_standalone_dir()?
     };
 
-    let source_path = dir.join(&filename);
-    validate_path_within_base(&source_path, &dir).map_err(|_| "Invalid note path".to_string())?;
+    export_note_file(&dir, &filename, destination)
+}
 
-    if !source_path.exists() {
-        return Err("Note not found".to_string());
-    }
+pub(super) fn export_note_file(
+    dir: &Path,
+    filename: &str,
+    destination: String,
+) -> Result<String, String> {
+    let source_path = dir.join(filename);
+    validate_path_within_base(&source_path, dir).map_err(|_| "Invalid note path".to_string())?;
 
-    let content = fs::read_to_string(&source_path).map_err(|e| e.to_string())?;
+    let content = super::export_import::read_export_source(&source_path)?;
 
-    let dest_path = Path::new(&destination);
-    let extension = dest_path
+    let extension = Path::new(&destination)
         .extension()
         .and_then(|s| s.to_str())
         .map(str::to_ascii_lowercase)
         .filter(|extension| matches!(extension.as_str(), "md" | "markdown" | "txt"))
         .ok_or_else(|| "Destination must have a .md, .markdown, or .txt extension".to_string())?;
-    crate::validation::validate_user_export_path(dest_path, &extension)?;
-    write_atomic(dest_path, content.as_bytes(), Some(0o600))?;
+    super::export_import::write_export(&destination, &extension, content.as_bytes())?;
 
     Ok(destination)
 }

@@ -27,18 +27,16 @@ vi.mock('@tauri-apps/api/path', () => ({
 }));
 
 const exportSingleNote = vi.fn();
-const exportNoteAsPlaintext = vi.fn();
+const invoke = vi.hoisted(() => vi.fn());
+vi.mock('@/lib/ipc', () => ({ safeInvoke: invoke }));
 const exportNoteToPdf = vi.fn();
-const readNoteSnapshot = vi.fn();
 
 vi.mock('@/lib', async () => {
   const actual = await vi.importActual<typeof import('@/lib')>('@/lib');
   return {
     ...actual,
     exportSingleNote: (...args: unknown[]) => exportSingleNote(...args),
-    exportNoteAsPlaintext: (...args: unknown[]) => exportNoteAsPlaintext(...args),
     exportNoteToPdf: (...args: unknown[]) => exportNoteToPdf(...args),
-    readNoteSnapshot: (...args: unknown[]) => readNoteSnapshot(...args),
   };
 });
 
@@ -79,11 +77,8 @@ beforeEach(() => {
   exportMobileSelection.mockReset().mockResolvedValue(true);
   openDialog.mockReset().mockResolvedValue('/tmp/out');
   exportSingleNote.mockReset().mockResolvedValue('');
-  exportNoteAsPlaintext.mockReset().mockResolvedValue('');
+  invoke.mockReset().mockResolvedValue('# checked body');
   exportNoteToPdf.mockReset().mockResolvedValue('');
-  readNoteSnapshot
-    .mockReset()
-    .mockResolvedValue({ content: '# body', color: null, contentHash: 'h' });
   joinPath.mockClear();
   useNoteSelectionStore.getState().clear();
 });
@@ -118,13 +113,29 @@ describe('BulkExportModal note addressing', () => {
 
   it('exports plaintext by the notes/-relative path', async () => {
     await exportSelection('plaintext', [folderNote]);
-    expect(exportNoteAsPlaintext).toHaveBeenCalledTimes(1);
-    expect(exportNoteAsPlaintext.mock.calls[0][0]).toBe('Projects/roadmap.md');
+    expect(invoke).toHaveBeenCalledWith('check_bulk_export', {
+      path: 'notes/Projects/roadmap.md',
+      destination: '/tmp/out/Projects_roadmap.txt',
+    });
+    expect(invoke).toHaveBeenCalledWith('write_binary_file', {
+      path: 'bulk:/tmp/out/Projects_roadmap.txt',
+      contents: Array.from(new globalThis.TextEncoder().encode('checked body\n')),
+      extension: 'txt',
+    });
   });
 
   it('reads the PDF source by the notes/-relative path', async () => {
     await exportSelection('pdf', [folderNote]);
-    expect(readNoteSnapshot).toHaveBeenCalledWith('Projects/roadmap.md', false, false);
+    expect(invoke).toHaveBeenCalledWith('check_bulk_export', {
+      path: 'notes/Projects/roadmap.md',
+      destination: '/tmp/out/Projects_roadmap.pdf',
+    });
+    expect(exportNoteToPdf).toHaveBeenCalledWith(
+      'Projects_roadmap',
+      '# checked body',
+      'bulk:/tmp/out/Projects_roadmap.pdf',
+      expect.anything()
+    );
   });
 });
 
@@ -137,12 +148,15 @@ describe('BulkExportModal destination filenames', () => {
   it('keeps same-named notes in different folders from overwriting each other', async () => {
     await exportSelection('markdown', [folderNote, rootNote]);
     const destinations = exportSingleNote.mock.calls.map((c) => c[1]);
-    expect(destinations).toEqual(['/tmp/out/Projects_roadmap.md', '/tmp/out/roadmap.md']);
+    expect(destinations).toEqual(['bulk:/tmp/out/Projects_roadmap.md', 'bulk:/tmp/out/roadmap.md']);
     expect(new Set(destinations).size).toBe(destinations.length);
   });
 
   it('leaves a root note filename unprefixed', async () => {
     await exportSelection('plaintext', [rootNote]);
-    expect(exportNoteAsPlaintext.mock.calls[0][1]).toBe('/tmp/out/roadmap.txt');
+    expect(invoke).toHaveBeenCalledWith(
+      'write_binary_file',
+      expect.objectContaining({ path: 'bulk:/tmp/out/roadmap.txt' })
+    );
   });
 });
