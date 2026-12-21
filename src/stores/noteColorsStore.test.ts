@@ -27,13 +27,13 @@ describe('note colors cache', () => {
       command === 'get_all_note_colors' ? scan.promise : Promise.resolve(null)
     );
     const loading = useNoteColorsStore.getState().loadColors();
-    await useNoteColorsStore.getState().setColor('notes/a.md', 'honey');
-    scan.resolve({ 'notes/a.md': 'red', 'notes/b.md': 'green' });
+    await useNoteColorsStore.getState().setColor('notes/a.md', 'amber');
+    scan.resolve({ 'notes/a.md': 'amber', 'notes/b.md': 'moss' });
     await loading;
 
     expect(useNoteColorsStore.getState().colors).toEqual({
-      'notes/a.md': 'honey',
-      'notes/b.md': 'green',
+      'notes/a.md': 'amber',
+      'notes/b.md': 'moss',
     });
   });
 
@@ -41,14 +41,14 @@ describe('note colors cache', () => {
     const save = deferred<null>();
     invokeMock.mockImplementation((command: string) => {
       if (command === 'set_note_color') return save.promise;
-      return Promise.resolve({ 'notes/a.md': 'red' });
+      return Promise.resolve({ 'notes/a.md': 'amber' });
     });
-    const saving = useNoteColorsStore.getState().setColor('notes/a.md', 'honey');
+    const saving = useNoteColorsStore.getState().setColor('notes/a.md', 'amber');
     await useNoteColorsStore.getState().loadColors();
     save.resolve(null);
     await saving;
 
-    expect(useNoteColorsStore.getState().colors['notes/a.md']).toBe('honey');
+    expect(useNoteColorsStore.getState().colors['notes/a.md']).toBe('amber');
   });
 
   it('runs one full scan at a time and folds overlapping requests into one more', async () => {
@@ -60,21 +60,21 @@ describe('note colors cache', () => {
     const third = useNoteColorsStore.getState().loadColors();
     expect(calls('get_all_note_colors')).toHaveLength(1);
 
-    scans[0].resolve({ 'notes/a.md': 'red' });
+    scans[0].resolve({ 'notes/a.md': 'amber' });
     await vi.waitFor(() => expect(calls('get_all_note_colors')).toHaveLength(2));
-    scans[1].resolve({ 'notes/a.md': 'green' });
+    scans[1].resolve({ 'notes/a.md': 'moss' });
     await Promise.all([first, second, third]);
 
     expect(calls('get_all_note_colors')).toHaveLength(2);
-    expect(useNoteColorsStore.getState().colors).toEqual({ 'notes/a.md': 'green' });
+    expect(useNoteColorsStore.getState().colors).toEqual({ 'notes/a.md': 'moss' });
   });
 
   it('refreshes only the named notes, and a newer refresh beats an older scan', async () => {
-    useNoteColorsStore.setState({ colors: { 'notes/a.md': 'red', 'notes/b.md': 'green' } });
+    useNoteColorsStore.setState({ colors: { 'notes/a.md': 'amber', 'notes/b.md': 'moss' } });
     const scan = deferred<Record<string, string>>();
     invokeMock.mockImplementation((command: string) => {
       if (command === 'get_all_note_colors') return scan.promise;
-      return Promise.resolve({ 'notes/a.md': 'honey', 'notes/gone.md': null });
+      return Promise.resolve({ 'notes/a.md': 'amber', 'notes/gone.md': null });
     });
     const loading = useNoteColorsStore.getState().loadColors();
     await useNoteColorsStore.getState().refreshColors(['notes/a.md', 'notes/gone.md']);
@@ -82,13 +82,13 @@ describe('note colors cache', () => {
     expect(invokeMock).toHaveBeenCalledWith('get_note_colors', {
       paths: ['notes/a.md', 'notes/gone.md'],
     });
-    expect(useNoteColorsStore.getState().colors['notes/a.md']).toBe('honey');
+    expect(useNoteColorsStore.getState().colors['notes/a.md']).toBe('amber');
 
-    scan.resolve({ 'notes/a.md': 'red', 'notes/b.md': 'green' });
+    scan.resolve({ 'notes/a.md': 'amber', 'notes/b.md': 'moss' });
     await loading;
     expect(useNoteColorsStore.getState().colors).toEqual({
-      'notes/a.md': 'honey',
-      'notes/b.md': 'green',
+      'notes/a.md': 'amber',
+      'notes/b.md': 'moss',
     });
   });
 });
