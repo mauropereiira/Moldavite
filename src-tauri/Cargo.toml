@@ -35,8 +35,8 @@ walkdir = "3.1"
 unicode-normalization = "0.1"
 sha2 = "0.11"
 serde_yaml = "0.9"
-notify = "6.1"
-notify-debouncer-mini = "0.4"
+notify = "9.0"
+notify-debouncer-mini = "0.8"
 # Secrets go through keyring-core with the store keyring 3 used on each
 # platform, configured to find what it wrote (see secrets.rs). The keyring
 # 4 crate's own setup would leave iOS without a store and move Linux from

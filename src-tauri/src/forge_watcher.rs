@@ -15,8 +15,8 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use notify::RecursiveMode;
-use notify_debouncer_mini::new_debouncer;
+use notify::{EventKindMask, RecursiveMode};
+use notify_debouncer_mini::{DebounceEventResult, DebouncedEventBatch, Debouncer};
 use serde::Serialize;
 use tauri::{AppHandle, Emitter, Manager};
 
@@ -367,6 +367,21 @@ fn apply_forge_batch(
     (changed, stale)
 }
 
+/// The debouncer, set up to hear what notify 6 reported: creates, removes,
+/// content, metadata and name changes, and on inotify a file closed after
+/// writing. notify 9 left that last one out of its core events, and a writer
+/// that pauses before closing would otherwise end its debounce window early.
+fn new_debouncer(
+    timeout: Duration,
+    tx: std::sync::mpsc::Sender<DebounceEventResult>,
+) -> Result<Debouncer<notify::RecommendedWatcher>, notify::Error> {
+    let events = EventKindMask::CORE | EventKindMask::ACCESS_CLOSE;
+    let config = notify_debouncer_mini::Config::default()
+        .with_timeout(timeout)
+        .with_notify_config(notify::Config::default().with_event_kinds(events));
+    notify_debouncer_mini::new_debouncer_opt(config, tx)
+}
+
 /// Spawn a long-lived background thread that watches active-Forge contents and
 /// direct children of the Forges root. Returns a guard whose Drop stops it.
 pub fn spawn(app: AppHandle, recent: Arc<RecentWrites>) -> Result<WatcherHandle, String> {
@@ -427,16 +442,34 @@ pub fn spawn(app: AppHandle, recent: Arc<RecentWrites>) -> Result<WatcherHandle,
                 if stop_rx.try_recv().is_ok() {
                     break;
                 }
-                let events = match events {
-                    Ok(ev) => ev,
+                let paths: Vec<PathBuf> = match events {
+                    Ok(DebouncedEventBatch::Events(events)) => {
+                        events.into_iter().map(|event| event.path).collect()
+                    }
+                    // `Rescan`: the backend dropped events. Recheck the note
+                    // folders, which re-indexes whatever changed under them,
+                    // and the Forge list. The enum is non-exhaustive, and a
+                    // rescan is the safe answer to anything newer.
+                    Ok(_) => {
+                        log::warn!("[forge watcher] events were dropped; rescanning");
+                        let payload = ForgeChange {
+                            kind: "modified".into(),
+                            rel_path: String::new(),
+                        };
+                        if let Err(e) = app_for_thread.emit("forges:changed", payload) {
+                            log::warn!("[forge watcher] Forge-list emit failed: {}", e);
+                        }
+                        ["notes", "daily", "weekly"]
+                            .map(|dir| root_for_thread.join(dir))
+                            .to_vec()
+                    }
                     Err(err) => {
                         log::warn!("[forge watcher] error: {}", err);
                         continue;
                     }
                 };
                 let mut forge_paths = Vec::new();
-                for event in events {
-                    let path = event.path;
+                for path in paths {
                     if let Some(name) = direct_forge_name(&forges_root_for_thread, &path) {
                         let payload = ForgeChange {
                             kind: "modified".into(),
@@ -1134,7 +1167,9 @@ mod tests {
                     && search_paths(tmp.path(), "seed") == expected
             };
             while !settled() && Instant::now() < deadline {
-                if let Ok(Ok(events)) = rx.recv_timeout(Duration::from_millis(250)) {
+                if let Ok(Ok(DebouncedEventBatch::Events(events))) =
+                    rx.recv_timeout(Duration::from_millis(250))
+                {
                     for event in events {
                         apply_forge_event(
                             &root,
