@@ -168,6 +168,10 @@
   --editor-font-size: 15px;
   --editor-line-height: 1.7;
   --editor-font-family: var(--font-sans);
+
+  /* The shell's height. On a phone or iPad, useVisualViewportHeight replaces
+     it with the visual viewport so the keyboard never covers a dialog. */
+  --app-height: 100vh;
   --editor-measure: 68ch;
 
   /* SIZING */

@@ -232,7 +232,7 @@ export function EventBlock({
               onEscape={() => setDetailsOpen(false)}
               onClick={(e) => e.stopPropagation()}
               className="modal-elevated grid grid-rows-[auto_minmax(0,1fr)] p-4 w-full max-w-sm break-words"
-              style={{ maxHeight: 'calc(var(--app-height, 100vh) - 2rem)', overflowY: 'hidden' }}
+              style={{ maxHeight: 'calc(var(--app-height) - 2rem)', overflowY: 'hidden' }}
             >
               <div className="dialog-head">
                 <h3 className="text-sm min-w-0 max-h-[30vh] overflow-y-auto">{event.title}</h3>
