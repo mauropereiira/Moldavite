@@ -157,6 +157,12 @@ pub(crate) fn grant_forge_asset_access<R: tauri::Runtime>(
     use tauri::Manager;
 
     let images = forge_root.join("images");
+    // Tauri grants the canonical target of the folder, so a linked `images`
+    // would open whatever it points at, notes of another Forge included.
+    if is_link(&images) {
+        log::warn!("[paths] the Forge's images folder is a link; its images will not load");
+        return;
+    }
     if let Err(error) = app.asset_protocol_scope().allow_directory(&images, true) {
         log::warn!("[paths] could not grant asset access to {images:?}: {error}");
     }
@@ -295,6 +301,35 @@ mod tests {
             !handle.asset_protocol_scope().is_allowed(&note),
             "granting images must not expose notes over asset://"
         );
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn finding_3_a_linked_images_folder_is_never_granted() {
+        use tauri::Manager;
+
+        let app = tauri::test::mock_app();
+        let handle = app.handle();
+        let root = std::env::temp_dir().join(format!(
+            "moldavite-linked-images-{}",
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let forge = root.join("Forge");
+        let other = root.join("Other/notes");
+        std::fs::create_dir_all(&forge).unwrap();
+        std::fs::create_dir_all(&other).unwrap();
+        std::fs::write(other.join("plan.md"), "private").unwrap();
+        std::os::unix::fs::symlink(&other, forge.join("images")).unwrap();
+
+        grant_forge_asset_access(handle, &forge);
+
+        let scope = handle.asset_protocol_scope();
+        assert!(!scope.is_allowed(other.join("plan.md")));
+        assert!(!scope.is_allowed(forge.join("images/plan.md")));
+        let _ = std::fs::remove_dir_all(root);
     }
 
     #[test]
