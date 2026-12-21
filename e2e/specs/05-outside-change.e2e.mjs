@@ -60,18 +60,21 @@ describe('5. A sync client rewrites the open note', () => {
     await shot('05-conflict-dialog');
     assert.match(await dialog.getText(), /This note changed on disk\./);
     await $(`${conflictDialog}//button[normalize-space()="Use disk version"]`).click();
-    await waitForToast(/Saved your version as/);
+    const toast = await waitForToast(/Saved your version as/);
     await browser.pause(2000);
-    const all = Object.values(forgeNotes(forge)).join('\n---\n');
+    const notes = forgeNotes(forge);
     note(
       'notes-after-conflict',
-      Object.fromEntries(
-        Object.entries(forgeNotes(forge)).filter(([rel]) => rel.includes('Synced'))
-      )
+      Object.fromEntries(Object.entries(notes).filter(([rel]) => rel.includes('Synced')))
     );
-    assert.ok(all.includes('plus my unsaved words'), 'The unsaved edit was lost');
-    assert.ok(all.includes('second outside version'), 'The outside version was lost');
     assert.equal(readIfExists(file), 'second outside version\n', 'Use disk version kept mine');
+    const copies = Object.keys(notes).filter((rel) => notes[rel].includes('plus my unsaved words'));
+    assert.equal(copies.length, 1, `The edit is in ${copies.length} files: ${copies.join(', ')}`);
+    assert.match(copies[0], /^notes\/Synced \(conflict .*\)\.md$/);
+    assert.ok(
+      toast.includes(path.basename(copies[0])),
+      `The toast "${toast}" does not name ${copies[0]}`
+    );
     await browser.waitUntil(async () => (await editorText()).includes('second outside version'), {
       timeoutMsg: 'The editor does not show the disk version',
     });
