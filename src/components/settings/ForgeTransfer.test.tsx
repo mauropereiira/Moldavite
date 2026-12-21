@@ -1,3 +1,4 @@
+import userEvent from '@testing-library/user-event';
 import { fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { registerHeldSaves } from '@/lib/autosaveFlush';
@@ -99,12 +100,12 @@ const sample = {
   },
 };
 
-async function showArchive(selection = false) {
+async function showArchive(selection = false, warning?: string) {
   unregister();
   open.mockResolvedValue('file:///tmp/Work.zip');
   invoke
     .mockResolvedValueOnce({ ...sample, selection, canReplace: !selection })
-    .mockResolvedValueOnce({ ...sample.counts, skipped: 1 });
+    .mockResolvedValueOnce({ ...sample.counts, skipped: 1, warning });
   render(<SettingsData />);
   fireEvent.click(screen.getByRole('button', { name: 'Import Forge' }));
   expect(await screen.findByRole('radio', { name: /New Forge “Work 2”/ })).toBeChecked();
@@ -183,4 +184,28 @@ it.each([
     })
   );
   expect(toast.success).not.toHaveBeenCalled();
+});
+
+it('focuses Back after reviewing replacement by keyboard', async () => {
+  const user = userEvent.setup();
+  await showArchive();
+  await user.click(screen.getByRole('radio', { name: /Replace in/ }));
+  await new Promise(requestAnimationFrame);
+  screen.getByRole('button', { name: 'Review replacement' }).focus();
+  await user.keyboard('{Enter}');
+  await screen.findByRole('button', { name: 'Replace all' });
+  await new Promise(requestAnimationFrame);
+  expect(screen.getByRole('button', { name: 'Back' })).toHaveFocus();
+  await user.keyboard('{Enter}');
+  expect(screen.getByRole('button', { name: 'Review replacement' })).toBeVisible();
+  expect(invoke).toHaveBeenCalledTimes(1);
+});
+
+it('shows cleanup warnings beside the committed import', async () => {
+  await showArchive(false, 'Recovery files retained');
+  fireEvent.click(screen.getByRole('radio', { name: /Merge into/ }));
+  fireEvent.click(screen.getByRole('button', { name: 'Import' }));
+  await screen.findByText('Import complete');
+  expect(screen.getByRole('alert')).toHaveTextContent('Recovery files retained');
+  expect(screen.getByRole('button', { name: 'Reload Forge' })).toBeEnabled();
 });

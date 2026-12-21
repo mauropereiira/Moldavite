@@ -10,6 +10,7 @@ export interface Counts {
   images: number;
   templates: number;
   skipped: number;
+  warning?: string;
   bytes: number;
 }
 
