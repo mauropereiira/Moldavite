@@ -780,49 +780,84 @@ fn single_file_exports_can_still_replace() {
 }
 
 #[cfg(target_os = "macos")]
+fn peak_rss() -> u64 {
+    let mut usage = std::mem::MaybeUninit::uninit();
+    assert_eq!(
+        unsafe { libc::getrusage(libc::RUSAGE_SELF, usage.as_mut_ptr()) },
+        0
+    );
+    unsafe { usage.assume_init() }.ru_maxrss as u64
+}
+
+/// Exports and imports an encrypted backup of each size in
+/// `MOLDAVITE_MEMORY_TEST_SIZES` (MiB of backup file, default 32), each step
+/// in its own process so `ru_maxrss` covers only that step.
+#[cfg(target_os = "macos")]
 #[test]
-#[ignore = "Runs an isolated process to measure a near-limit encrypted import"]
+#[ignore = "Runs isolated processes to measure encrypted backup peak memory"]
 fn mobile_backup_peak_memory() {
-    if let Some(path) = std::env::var_os("MOLDAVITE_MEMORY_TEST_BACKUP") {
-        let tmp = TempDir::new("memory-destination");
-        scaffold(&tmp.0);
-        let path = PathBuf::from(path);
-        import_encrypted_backup_into(&tmp.0, &path, "memory test", false).unwrap();
-        let mut usage = std::mem::MaybeUninit::uninit();
-        assert_eq!(
-            unsafe { libc::getrusage(libc::RUSAGE_SELF, usage.as_mut_ptr()) },
-            0
-        );
-        let peak = unsafe { usage.assume_init() }.ru_maxrss;
-        eprintln!(
-            "Encrypted input {} bytes, peak RSS {peak} bytes",
-            fs::metadata(path).unwrap().len()
-        );
-        assert!(peak < 192 * 1024 * 1024);
+    if let Some(step) = std::env::var_os("MOLDAVITE_MEMORY_TEST_STEP") {
+        let forge = PathBuf::from(std::env::var_os("MOLDAVITE_MEMORY_TEST_FORGE").unwrap());
+        let backup = PathBuf::from(std::env::var_os("MOLDAVITE_MEMORY_TEST_BACKUP").unwrap());
+        if step == "export" {
+            export_encrypted_backup_from(&forge, &backup, "memory test").unwrap();
+        } else {
+            import_encrypted_backup_into(&forge, &backup, "memory test", false).unwrap();
+        }
+        eprintln!("peak RSS {}", peak_rss());
         return;
     }
-    use base64::Engine;
-    let tmp = TempDir::new("memory-source");
-    let path = tmp.0.join("large.moldavite-backup");
-    let mut zip = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
-    zip.start_file(
-        "notes/large.md",
-        SimpleFileOptions::default().compression_method(zip::CompressionMethod::Stored),
-    )
-    .unwrap();
-    zip.write_all(&vec![b'a'; 18 * 1024 * 1024 - 4096]).unwrap();
-    let data = zip.finish().unwrap().into_inner();
-    let encoded = base64::engine::general_purpose::STANDARD.encode(data);
-    let encrypted = encryption::encrypt_content(&encoded, "memory test").unwrap();
-    fs::write(&path, format!("MOLDAVITE_ENCRYPTED_BACKUP_V1\n{encrypted}")).unwrap();
-    let child = std::process::Command::new(std::env::current_exe().unwrap())
-        .args(["mobile_backup_peak_memory", "--ignored", "--nocapture"])
-        .env("MOLDAVITE_MEMORY_TEST_BACKUP", path)
-        .output()
-        .unwrap();
-    let output = String::from_utf8_lossy(&child.stderr);
-    eprintln!("{output}");
-    assert!(child.status.success() && output.contains("peak RSS"));
+    let sizes = std::env::var("MOLDAVITE_MEMORY_TEST_SIZES").unwrap_or_else(|_| "32".into());
+    for mib in sizes.split(',').map(|s| s.trim().parse::<u64>().unwrap()) {
+        let tmp = TempDir::new("memory");
+        let source = tmp.0.join("source");
+        scaffold(&source);
+        fs::write(source.join("notes/note.md"), "note").unwrap();
+        let mut remaining = (mib * 1024 * 1024 * 9 / 16) as usize - 64 * 1024;
+        let mut chunk = vec![0u8; 4 * 1024 * 1024];
+        for index in 0.. {
+            if remaining == 0 {
+                break;
+            }
+            let len = remaining.min(chunk.len());
+            rand::Rng::fill(&mut rand::thread_rng(), &mut chunk[..len]);
+            fs::write(source.join(format!("images/{index}.png")), &chunk[..len]).unwrap();
+            remaining -= len;
+        }
+        drop(chunk);
+        let backup = tmp.0.join("large.moldavite-backup");
+        let destination = tmp.0.join("destination");
+        scaffold(&destination);
+        let mut peaks = Vec::new();
+        for (step, forge) in [("export", &source), ("import", &destination)] {
+            let child = std::process::Command::new(std::env::current_exe().unwrap())
+                .args(["mobile_backup_peak_memory", "--ignored", "--nocapture"])
+                .env("MOLDAVITE_MEMORY_TEST_STEP", step)
+                .env("MOLDAVITE_MEMORY_TEST_FORGE", forge)
+                .env("MOLDAVITE_MEMORY_TEST_BACKUP", &backup)
+                .output()
+                .unwrap();
+            let output = String::from_utf8_lossy(&child.stderr);
+            assert!(child.status.success(), "{step} failed: {output}");
+            let peak: u64 = output
+                .split("peak RSS ")
+                .nth(1)
+                .and_then(|rest| rest.split_whitespace().next()?.parse().ok())
+                .unwrap_or_else(|| panic!("{step} printed no peak: {output}"));
+            peaks.push(peak);
+        }
+        let size = fs::metadata(&backup).unwrap().len();
+        eprintln!(
+            "backup {size} bytes: export peak {} MiB ({:.2}x), import peak {} MiB ({:.2}x)",
+            peaks[0] >> 20,
+            peaks[0] as f64 / size as f64,
+            peaks[1] >> 20,
+            peaks[1] as f64 / size as f64,
+        );
+        for peak in peaks {
+            assert!(peak < size + size / 8 + 48 * 1024 * 1024);
+        }
+    }
 }
 
 #[test]
@@ -874,4 +909,125 @@ fn short_staging_name_does_not_replace_a_preserved_template() {
     fs::write(live.join("templates/second.json"), "other").unwrap();
     import_notes_into(&live, &path, false).unwrap();
     assert_eq!(fs::read(live.join("templates/.entry")).unwrap(), b"keep");
+}
+
+
+#[test]
+fn backup_written_by_the_original_export_still_imports() {
+    let tmp = TempDir::new("legacy-fixture");
+    scaffold(&tmp.0);
+    let path = tmp.0.join("legacy.moldavite-backup");
+    fs::write(&path, include_bytes!("testdata/legacy-v1.moldavite-backup")).unwrap();
+    assert!(read_backup(&path, "wrong password").is_err());
+    import_encrypted_backup_into(&tmp.0, &path, "fixture password", true).unwrap();
+    assert_eq!(
+        fs::read_to_string(tmp.0.join("notes/hello.md")).unwrap(),
+        "Hello from a V1 backup"
+    );
+    assert_eq!(
+        fs::read_to_string(tmp.0.join("daily/2026-01-01.md")).unwrap(),
+        "New year"
+    );
+    assert_eq!(
+        fs::read(tmp.0.join("images/dot.png")).unwrap(),
+        [0x89, b'P', b'N', b'G', 0, 1, 2, 3]
+    );
+}
+
+#[test]
+fn backup_format_matches_the_original_code_path_both_ways() {
+    use base64::Engine;
+    let tmp = TempDir::new("format");
+    let source = tmp.0.join("source");
+    scaffold(&source);
+    fs::write(source.join("notes/one.md"), "one").unwrap();
+    let mut image = vec![0u8; 70_001];
+    rand::Rng::fill(&mut rand::thread_rng(), &mut image[..]);
+    fs::write(source.join("images/noise.png"), &image).unwrap();
+    let mut expected_zip = Vec::new();
+    write_archive(std::io::Cursor::new(&mut expected_zip), &source).unwrap();
+
+    let new = tmp.0.join("new.moldavite-backup");
+    export_encrypted_backup_from(&source, &new, "pw").unwrap();
+    let text = fs::read_to_string(&new).unwrap();
+    let sealed = text.strip_prefix("MOLDAVITE_ENCRYPTED_BACKUP_V1\n").unwrap();
+    let encoded = encryption::decrypt_content(sealed, "pw").unwrap();
+    let zip = base64::engine::general_purpose::STANDARD
+        .decode(encoded)
+        .unwrap();
+    assert_eq!(zip.len(), expected_zip.len());
+    let mut archive = ZipArchive::new(std::io::Cursor::new(&zip)).unwrap();
+    let mut stored = Vec::new();
+    archive
+        .by_name("images/noise.png")
+        .unwrap()
+        .read_to_end(&mut stored)
+        .unwrap();
+    assert_eq!(stored, image);
+    assert_eq!(text.len(), backup_len(zip.len()));
+
+    let old = tmp.0.join("old.moldavite-backup");
+    let old_sealed = encryption::encrypt_content(
+        &base64::engine::general_purpose::STANDARD.encode(&expected_zip),
+        "pw",
+    )
+    .unwrap();
+    fs::write(&old, format!("MOLDAVITE_ENCRYPTED_BACKUP_V1\n{old_sealed}")).unwrap();
+    assert_eq!(read_backup(&old, "pw").unwrap().as_slice(), expected_zip);
+    assert_eq!(read_backup(&new, "pw").unwrap().as_slice(), zip);
+
+    let destination = tmp.0.join("destination");
+    scaffold(&destination);
+    import_encrypted_backup_into(&destination, &new, "pw", true).unwrap();
+    assert_eq!(fs::read(destination.join("images/noise.png")).unwrap(), image);
+}
+
+#[test]
+fn backup_cap_boundary_holds_on_export_and_import() {
+    let tmp = TempDir::new("cap");
+    let source = tmp.0.join("source");
+    scaffold(&source);
+    fs::write(source.join("notes/one.md"), "x".repeat(10_000)).unwrap();
+    let path = tmp.0.join("cap.moldavite-backup");
+    export_encrypted_backup_from(&source, &path, "pw").unwrap();
+    let size = fs::metadata(&path).unwrap().len();
+
+    export_encrypted_backup_capped(&source, &path, "pw", size).unwrap();
+    assert_eq!(fs::metadata(&path).unwrap().len(), size);
+    assert!(read_backup_capped(&path, "pw", size).is_ok());
+    assert_eq!(
+        read_backup_capped(&path, "pw", size - 1).unwrap_err(),
+        BACKUP_TOO_LARGE_TO_OPEN
+    );
+
+    let refused = tmp.0.join("refused.moldavite-backup");
+    assert_eq!(
+        export_encrypted_backup_capped(&source, &refused, "pw", size - 1).unwrap_err(),
+        BACKUP_TOO_LARGE_TO_EXPORT
+    );
+    assert!(!refused.exists());
+}
+
+#[test]
+fn tampered_backups_are_refused() {
+    let tmp = TempDir::new("tampered");
+    let source = tmp.0.join("source");
+    scaffold(&source);
+    fs::write(source.join("notes/one.md"), "one").unwrap();
+    let path = tmp.0.join("t.moldavite-backup");
+    export_encrypted_backup_from(&source, &path, "pw").unwrap();
+    let original = fs::read(&path).unwrap();
+    let last = original.len() - 10;
+    for edit in [
+        |b: &mut Vec<u8>, last: usize| b[last] = if b[last] == b'A' { b'B' } else { b'A' },
+        |b: &mut Vec<u8>, _| b.push(b'$'),
+        |b: &mut Vec<u8>, _| b.push(b'\n'),
+        |b: &mut Vec<u8>, _| b[0] = b'X',
+        |b: &mut Vec<u8>, _| b.truncate(b.len() - 1),
+    ] {
+        let mut bytes = original.clone();
+        edit(&mut bytes, last);
+        fs::write(&path, bytes).unwrap();
+        assert!(read_backup(&path, "pw").is_err());
+    }
 }

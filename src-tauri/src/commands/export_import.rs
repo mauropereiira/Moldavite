@@ -339,11 +339,15 @@ fn ensure_import_parent(notes_dir: &Path, destination: &Path) -> Result<(), Stri
 
 const TREES: [&str; 5] = ["daily", "weekly", "notes", "images", "templates"];
 const MARKER: &str = "moldavite-archive.json\n";
-const MAX_BACKUP_BYTES: u64 = if cfg!(target_os = "ios") {
-    32 * 1024 * 1024
-} else {
-    512 * 1024 * 1024
-};
+/// The same on every platform, so a backup made on one device opens on all
+/// of them. Export and import peak at about the backup's size plus 40 MiB
+/// (`mobile_backup_peak_memory`: 537 MiB for a 500 MiB backup), well inside
+/// the roughly 2 GB an iPhone 11-class device allows before jetsam.
+const MAX_BACKUP_BYTES: u64 = 512 * 1024 * 1024;
+const BACKUP_TOO_LARGE_TO_EXPORT: &str =
+    "This Forge is too large for an encrypted backup (512 MB at most). Export a ZIP instead.";
+const BACKUP_TOO_LARGE_TO_OPEN: &str =
+    "This encrypted backup is too large to open (512 MB at most).";
 const MAX_DIRECTORY_BYTES: u64 = 16 * 1024 * 1024;
 
 #[derive(Default)]
@@ -1539,26 +1543,49 @@ fn export_encrypted_backup_to(
     export_encrypted_backup_from(notes_dir, backup_path, password)
 }
 
-struct BackupWriter<'a>(std::io::Cursor<&'a mut Vec<u8>>);
+const BACKUP_HEADER: &[u8] = b"MOLDAVITE_ENCRYPTED_BACKUP_V1\n";
+
+fn backup_len(zip_len: usize) -> usize {
+    BACKUP_HEADER.len()
+        + encryption::sealed_len(
+            base64::encoded_len(zip_len, true).expect("backup length overflow"),
+        )
+}
+
+struct BackupWriter<'a> {
+    cursor: std::io::Cursor<&'a mut Vec<u8>>,
+    cap: u64,
+}
 
 impl IoWrite for BackupWriter<'_> {
     fn write(&mut self, data: &[u8]) -> std::io::Result<usize> {
-        if self.0.position().saturating_add(data.len() as u64) > MAX_BACKUP_BYTES / 2 {
-            return Err(std::io::Error::other(
-                "Encrypted backup too large. Export a ZIP instead.",
-            ));
+        let end = self.cursor.position().saturating_add(data.len() as u64);
+        if backup_len(end as usize) as u64 > self.cap {
+            return Err(std::io::Error::other(BACKUP_TOO_LARGE_TO_EXPORT));
         }
-        self.0.write(data)
+        self.cursor.write(data)
     }
 
     fn flush(&mut self) -> std::io::Result<()> {
-        self.0.flush()
+        self.cursor.flush()
     }
 }
 
 impl Seek for BackupWriter<'_> {
     fn seek(&mut self, position: std::io::SeekFrom) -> std::io::Result<u64> {
-        self.0.seek(position)
+        self.cursor.seek(position)
+    }
+}
+
+/// Every Forge file in the clear until it is encrypted in place, so it is
+/// wiped on the way out. Only the written length is wiped: `Zeroizing<Vec>`
+/// would also zero the untouched spare capacity and fault in the whole
+/// reservation.
+struct SecretBuffer(Vec<u8>);
+
+impl Drop for SecretBuffer {
+    fn drop(&mut self) {
+        zeroize::Zeroize::zeroize(self.0.as_mut_slice());
     }
 }
 
@@ -1567,25 +1594,48 @@ fn export_encrypted_backup_from(
     backup_path: &Path,
     password: &str,
 ) -> Result<(), String> {
-    use std::io::Cursor;
+    export_encrypted_backup_capped(notes_dir, backup_path, password, MAX_BACKUP_BYTES)
+}
 
-    let mut zip_data = Zeroizing::new(Vec::new());
-    write_archive(BackupWriter(Cursor::new(&mut zip_data)), notes_dir)?;
-
-    let zip_b64 = Zeroizing::new(base64::Engine::encode(
-        &base64::engine::general_purpose::STANDARD,
-        zip_data.as_slice(),
-    ));
-    drop(zip_data);
-    let encrypted = encryption::encrypt_content(&zip_b64, password)?;
-    drop(zip_b64);
-
-    let backup_content = format!("MOLDAVITE_ENCRYPTED_BACKUP_V1\n{}", encrypted);
-    if backup_content.len() as u64 > MAX_BACKUP_BYTES {
-        return Err("Encrypted backup too large. Export a ZIP instead.".into());
+/// Builds the backup in one buffer: the ZIP, its base64, the AES-GCM
+/// ciphertext and the base64 of that each overwrite the previous stage, so
+/// the peak is about one backup's size. The capacity is reserved up front so
+/// the buffer never reallocates (a reallocation would free a plaintext copy
+/// without wiping it); pages are only committed as they are written.
+fn export_encrypted_backup_capped(
+    notes_dir: &Path,
+    backup_path: &Path,
+    password: &str,
+    cap: u64,
+) -> Result<(), String> {
+    let mut buffer = SecretBuffer(Vec::with_capacity(cap as usize));
+    write_archive(
+        BackupWriter {
+            cursor: std::io::Cursor::new(&mut buffer.0),
+            cap,
+        },
+        notes_dir,
+    )
+    .map_err(|e| {
+        if e.contains(BACKUP_TOO_LARGE_TO_EXPORT) {
+            BACKUP_TOO_LARGE_TO_EXPORT.to_string()
+        } else {
+            e
+        }
+    })?;
+    let zip_len = buffer.0.len();
+    let total = backup_len(zip_len);
+    if total as u64 > cap {
+        return Err(BACKUP_TOO_LARGE_TO_EXPORT.into());
     }
+    let body = BACKUP_HEADER.len() + encryption::SEALED_PREFIX_LEN;
+    buffer.0.resize(total, 0);
+    buffer.0.copy_within(0..zip_len, body);
+    let encoded = encryption::encode_base64_in_place(&mut buffer.0[body..], zip_len);
+    encryption::encrypt_content_in_place(&mut buffer.0[BACKUP_HEADER.len()..], encoded, password)?;
+    buffer.0[..BACKUP_HEADER.len()].copy_from_slice(BACKUP_HEADER);
 
-    crate::persist::write_atomic(backup_path, backup_content.as_bytes(), Some(0o600))
+    crate::persist::write_atomic(backup_path, &buffer.0, Some(0o600))
         .map_err(|e| format!("Failed to write backup file: {}", e))?;
     Ok(())
 }
@@ -1613,38 +1663,39 @@ pub(crate) async fn import_encrypted_backup(
 }
 
 fn read_backup(backup_path: &Path, password: &str) -> Result<Zeroizing<Vec<u8>>, String> {
-    let file = fs::File::open(backup_path).map_err(|e| e.to_string())?;
-    if file.metadata().map_err(|e| e.to_string())?.len() > MAX_BACKUP_BYTES {
-        return Err("Encrypted backup too large".into());
+    read_backup_capped(backup_path, password, MAX_BACKUP_BYTES)
+}
+
+/// Reads, decrypts and decodes the backup within one buffer the size of the
+/// file (see `export_encrypted_backup_capped`), returning the ZIP.
+fn read_backup_capped(
+    backup_path: &Path,
+    password: &str,
+    cap: u64,
+) -> Result<Zeroizing<Vec<u8>>, String> {
+    let mut file = fs::File::open(backup_path).map_err(|e| e.to_string())?;
+    let len = file.metadata().map_err(|e| e.to_string())?.len();
+    if len > cap {
+        return Err(BACKUP_TOO_LARGE_TO_OPEN.into());
     }
-    let mut backup_content = String::new();
-    file.take(MAX_BACKUP_BYTES + 1)
-        .read_to_string(&mut backup_content)
-        .map_err(|e| e.to_string())?;
-    if backup_content.len() as u64 > MAX_BACKUP_BYTES {
-        return Err("Encrypted backup too large".into());
+    let mut data = Zeroizing::new(vec![0u8; len as usize]);
+    file.read_exact(&mut data).map_err(|e| e.to_string())?;
+    if file.read(&mut [0u8; 1]).map_err(|e| e.to_string())? != 0 {
+        return Err("The backup changed while it was being read".into());
     }
-    let encrypted = backup_content
-        .strip_prefix("MOLDAVITE_ENCRYPTED_BACKUP_V1\n")
-        .ok_or("Invalid backup file format")?;
-    if encrypted.bytes().filter(|&b| b == b'$').take(3).count() != 2 {
+    if !data.starts_with(BACKUP_HEADER) {
         return Err("Invalid backup file format".into());
     }
-
-    // Decrypted, so this is every note in the backup in the clear. Same
-    // reasoning as the export side: wipe both buffers on the way out.
-    let zip_b64 = Zeroizing::new(encryption::decrypt_content(encrypted, password)?);
-
-    drop(backup_content);
-    let zip_data = Zeroizing::new(
-        base64::Engine::decode(
-            &base64::engine::general_purpose::STANDARD,
-            zip_b64.as_bytes(),
-        )
-        .map_err(|e| format!("Failed to decode backup data: {}", e))?,
-    );
-
-    Ok(zip_data)
+    let encrypted = &mut data[BACKUP_HEADER.len()..];
+    if encrypted.iter().filter(|&&b| b == b'$').take(3).count() != 2 {
+        return Err("Invalid backup file format".into());
+    }
+    let encoded = encryption::decrypt_content_in_place(encrypted, password)?;
+    let zip_len = encryption::decode_base64_in_place(encrypted, 0..encoded, 0)
+        .map_err(|e| format!("Failed to decode backup data: {}", e))?;
+    data.truncate(BACKUP_HEADER.len() + zip_len);
+    data.drain(..BACKUP_HEADER.len());
+    Ok(data)
 }
 
 /// Write a settings JSON file to a user-chosen path.
