@@ -285,6 +285,39 @@ mod tests {
 
         let _ = fs::remove_dir_all(dir);
     }
+
+    #[test]
+    fn finding_2_a_template_note_never_replaces_a_note_that_appears_first() {
+        let dir = std::env::temp_dir().join(format!(
+            "moldavite-template-race-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let notes = dir.join("notes");
+        let daily = dir.join("daily");
+        fs::create_dir_all(&notes).unwrap();
+        fs::create_dir_all(&daily).unwrap();
+        let appear: fn(&Path) = |path| fs::write(path, "theirs").unwrap();
+
+        crate::commands::notes::BEFORE_NEW_NOTE.set(Some(appear));
+        let name = create_template_note_in(&notes, "Plan.md", "template", false).unwrap();
+        assert_eq!(fs::read_to_string(notes.join("Plan.md")).unwrap(), "theirs");
+        assert_eq!(name, "Plan (2).md");
+        assert_eq!(fs::read_to_string(notes.join(&name)).unwrap(), "template");
+
+        crate::commands::notes::BEFORE_NEW_NOTE.set(Some(appear));
+        assert!(create_template_note_in(&daily, "2026-01-01.md", "template", true).is_err());
+        assert_eq!(
+            fs::read_to_string(daily.join("2026-01-01.md")).unwrap(),
+            "theirs"
+        );
+        crate::commands::notes::BEFORE_NEW_NOTE.set(None);
+
+        let _ = fs::remove_dir_all(dir);
+    }
 }
 
 #[tauri::command]
@@ -354,25 +387,50 @@ pub(crate) fn create_note_from_template(
         fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
     }
 
-    // A dated note's name is its date, so a taken one stays a refusal.
-    let filename = if is_daily || is_weekly {
-        filename
-    } else {
-        unique_standalone_name(&dir, &filename)
-    };
-    let path = template_note_destination(&dir, &filename)?;
-
     let template = get_template(template_id)?;
     let day = dated_note_day(&filename, is_daily, is_weekly);
     let content = replace_template_variables_on(template.content, day);
 
-    crate::persist::write_atomic(&path, content.as_bytes(), Some(0o600))?;
+    let filename = create_template_note_in(&dir, &filename, &content, is_daily || is_weekly)?;
     crate::activity_log::record(
         crate::activity_log::Action::Created,
         &crate::semantic::note_rel_path(&filename, is_daily, is_weekly),
     );
 
     Ok(filename)
+}
+
+/// Write `content` as the new note `filename` under `dir`. A dated note's name
+/// is its date, so a taken one stays a refusal; a standalone note steps to the
+/// next free name. Returns the name used.
+fn create_template_note_in(
+    dir: &Path,
+    filename: &str,
+    content: &str,
+    dated: bool,
+) -> Result<String, String> {
+    let filename = if dated {
+        filename.to_string()
+    } else {
+        unique_standalone_name(dir, filename)
+    };
+    let path = template_note_destination(dir, &filename)?;
+    let (parent, leaf) = path
+        .parent()
+        .zip(path.file_name().and_then(|leaf| leaf.to_str()))
+        .ok_or_else(|| "Invalid note path".to_string())?;
+    let leaf = crate::commands::notes::create_note_exclusively(
+        dir,
+        parent,
+        leaf,
+        content.as_bytes(),
+        !dated,
+    )?
+    .ok_or_else(|| "A note with this name already exists".to_string())?;
+    Ok(match filename.rsplit_once('/') {
+        Some((folder, _)) => format!("{folder}/{leaf}"),
+        None => leaf,
+    })
 }
 
 fn unique_standalone_name(dir: &Path, filename: &str) -> String {

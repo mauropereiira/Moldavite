@@ -194,6 +194,67 @@ fn publish_new_note_with(
     Err("Cannot find a free name for the note".to_string())
 }
 
+#[cfg(test)]
+thread_local! {
+    /// Runs once between choosing a new note's name and publishing it.
+    pub(crate) static BEFORE_NEW_NOTE: std::cell::Cell<Option<fn(&Path)>> =
+        const { std::cell::Cell::new(None) };
+}
+
+pub(crate) fn before_new_note(_path: &Path) {
+    #[cfg(test)]
+    if let Some(hook) = BEFORE_NEW_NOTE.take() {
+        hook(_path);
+    }
+}
+
+/// Publish `contents` as a new note named `leaf` in `dir`, a folder within the
+/// category folder `base`, inside the same file coordination, Forge lock and
+/// save mutex as a save. The name is claimed only while it is free, so a note
+/// that appeared after the name was chosen is never replaced. With
+/// `next_free`, a taken name steps to the next free one; without it, a taken
+/// name returns `None`. Returns the leaf used.
+pub(crate) fn create_note_exclusively(
+    base: &Path,
+    dir: &Path,
+    leaf: &str,
+    contents: &[u8],
+    next_free: bool,
+) -> Result<Option<String>, String> {
+    let forge_root = base.parent().ok_or("Invalid note directory")?;
+    let stem = leaf.strip_suffix(".md").unwrap_or(leaf);
+    let mut name = leaf.to_string();
+    for _ in 0..32 {
+        let path = dir.join(&name);
+        let locked = locked_sibling(&path);
+        validate_path_within_base(&path, base).map_err(|_| "Invalid note path".to_string())?;
+        before_new_note(&path);
+        let published =
+            note_file_access::transaction(&[Access::write(&path), Access::write(&locked)], || {
+                let _forge = crate::persist::lock_forge(forge_root)?;
+                validate_path_within_base(&path, base)
+                    .map_err(|_| "Invalid note path".to_string())?;
+                validate_path_within_base(&locked, base)
+                    .map_err(|_| "Invalid note path".to_string())?;
+                let _guard = conflict_copy_lock()
+                    .lock()
+                    .map_err(|_| "Conflict-copy lock poisoned".to_string())?;
+                if note_name_is_taken(&path) {
+                    return Ok(false);
+                }
+                crate::persist::write_new(&path, contents, Some(0o600))
+            })?;
+        if published {
+            return Ok(Some(name));
+        }
+        if !next_free {
+            return Ok(None);
+        }
+        name = unique_unlocked_filename(dir, stem);
+    }
+    Err("Cannot find a free name for the note".to_string())
+}
+
 /// SHA-256 hex digest of a note body. The frontend keeps the hash from its
 /// last read and sends it back on save so we can tell whether the disk copy
 /// changed underneath it (external editor, sync tool, git…).
@@ -960,8 +1021,8 @@ pub(crate) fn list_notes_in(forge_root: &Path) -> Vec<NoteFile> {
     let mut notes = Vec::new();
 
     // List daily notes (non-recursive, daily notes are only at root level)
-    let daily_dir = forge_root.join("daily");
-    if daily_dir.exists() {
+    let category = |name| crate::paths::category_dir(forge_root, name).ok();
+    if let Some(daily_dir) = category("daily").filter(|dir| dir.exists()) {
         if let Ok(entries) = fs::read_dir(&daily_dir) {
             for entry in entries.flatten() {
                 let path = entry.path();
@@ -992,8 +1053,7 @@ pub(crate) fn list_notes_in(forge_root: &Path) -> Vec<NoteFile> {
     }
 
     // List weekly notes (non-recursive, weekly notes are only at root level)
-    let weekly_dir = forge_root.join("weekly");
-    if weekly_dir.exists() {
+    if let Some(weekly_dir) = category("weekly").filter(|dir| dir.exists()) {
         if let Ok(entries) = fs::read_dir(&weekly_dir) {
             for entry in entries.flatten() {
                 let path = entry.path();
@@ -1024,8 +1084,7 @@ pub(crate) fn list_notes_in(forge_root: &Path) -> Vec<NoteFile> {
     }
 
     // List standalone notes (recursive to support folders)
-    let standalone_dir = forge_root.join("notes");
-    if standalone_dir.exists() {
+    if let Some(standalone_dir) = category("notes").filter(|dir| dir.exists()) {
         scan_notes_recursive(&standalone_dir, "", &mut notes);
     }
 
@@ -1582,14 +1641,13 @@ fn duplicate_note_in(dir: &Path, filename: &str) -> Result<(String, String), Str
         .ok_or_else(|| "Invalid note path".to_string())?;
     let new_base = portable_derived_stem(source_stem, " (copy)");
     let new_leaf = unique_unlocked_filename(source_parent, &new_base);
-    let new_path = source_parent.join(&new_leaf);
-    validate_path_within_base(&new_path, dir).map_err(|_| "Invalid note path".to_string())?;
+    let new_leaf =
+        create_note_exclusively(dir, source_parent, &new_leaf, content.as_bytes(), true)?
+            .ok_or("Cannot find a free name for the note")?;
     let new_filename = match filename.rsplit_once('/') {
         Some((parent, _)) => format!("{parent}/{new_leaf}"),
         None => new_leaf,
     };
-
-    write_atomic(&new_path, content.as_bytes(), Some(0o600))?;
     Ok((new_filename, content))
 }
 
@@ -3814,6 +3872,58 @@ mod tests {
         assert_eq!(
             (copy.as_str(), body.as_str()),
             ("work (copy).md", "old body")
+        );
+    }
+
+    #[test]
+    fn finding_2_a_duplicate_never_replaces_a_note_that_appears_first() {
+        let tmp = TempDir::new("duplicate-race");
+        let notes = tmp.path().join("notes");
+        fs::create_dir_all(&notes).unwrap();
+        fs::write(notes.join("plan.md"), "mine").unwrap();
+        BEFORE_NEW_NOTE.set(Some(|path| fs::write(path, "theirs").unwrap()));
+
+        let (copy, body) = duplicate_note_in(&notes, "plan.md").unwrap();
+        BEFORE_NEW_NOTE.set(None);
+
+        assert_eq!(
+            fs::read_to_string(notes.join("plan (copy).md")).unwrap(),
+            "theirs"
+        );
+        assert_ne!(copy, "plan (copy).md");
+        assert_eq!(body, "mine");
+        assert_eq!(fs::read_to_string(notes.join(&copy)).unwrap(), "mine");
+        assert_eq!(files_in(&notes).len(), 3);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn finding_2_a_linked_category_folder_is_neither_listed_nor_used() {
+        let tmp = TempDir::new("linked-category");
+        let other = tmp.path().join("Other");
+        for category in ["notes", "daily", "weekly"] {
+            fs::create_dir_all(other.join(category)).unwrap();
+        }
+        fs::write(other.join("notes/secret.md"), "other forge").unwrap();
+        fs::write(other.join("daily/2026-01-01.md"), "other forge").unwrap();
+        fs::write(other.join("weekly/2026-W01.md"), "other forge").unwrap();
+        let forge = tmp.path().join("Forge");
+        fs::create_dir_all(&forge).unwrap();
+        for category in ["notes", "daily", "weekly"] {
+            std::os::unix::fs::symlink(other.join(category), forge.join(category)).unwrap();
+            assert!(crate::paths::category_dir(&forge, category).is_err());
+        }
+        assert!(list_notes_in(&forge).is_empty());
+
+        let plain = tmp.path().join("Plain");
+        fs::create_dir_all(plain.join("notes")).unwrap();
+        assert_eq!(
+            crate::paths::category_dir(&plain, "notes").unwrap(),
+            plain.join("notes")
+        );
+        assert_eq!(
+            crate::paths::category_dir(&plain, "daily").unwrap(),
+            plain.join("daily")
         );
     }
 

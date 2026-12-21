@@ -191,6 +191,9 @@ fn waits_on_save_locks(command: &str) -> bool {
             | "write_binary_file"
             | "export_notes"
             | "export_encrypted_backup"
+            | "duplicate_note"
+            | "create_note_from_template"
+            | "create_note_from_link"
     )
 }
 
@@ -788,6 +791,9 @@ mod tests {
             "unlock_note",
             "permanently_unlock_note",
             "set_note_color",
+            "duplicate_note",
+            "create_note_from_template",
+            "create_note_from_link",
         ] {
             assert!(super::runs_off_main(command), "{command}");
         }

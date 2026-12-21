@@ -68,6 +68,8 @@ All notable changes to Moldavite are documented here.
 - Saving keeps trailing blank lines in multiline YAML values.
 - Locking a note waits for saves from Moldavite and MCP agents on the same device, stops if a note is edited while it is being encrypted, and keeps an edit another app saves at the same moment.
 - Deleting a note you cleared no longer erases text an MCP agent added to it a moment earlier, and a note you create never replaces one an agent created with the same name.
+- Duplicating a note, making one from a template or creating one from a link never replaces a note another app or device created under that name a moment earlier. Duplicates and template notes take the next free name instead.
+- A Forge whose notes, daily or weekly folder is a link to another folder no longer lists or creates notes in that other folder.
 - Backlinks, Linked mentions, the graph and the Trash keep a locked note private when a lock was interrupted or sync left a plaintext copy beside it. Opening or duplicating that note, and MCP agents, can't read the plaintext copy either until you unlock the note.
 - On a Mac, notes and folders with accented names, such as Café, can be locked, unlocked, moved and deleted again instead of failing with "A file moved during this operation".
 - Notes and folders stay where they are if the Trash cannot record their details.

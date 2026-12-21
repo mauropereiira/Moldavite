@@ -128,16 +128,29 @@ fn local_notes_dir_from(config: crate::types::AppConfig) -> PathBuf {
     get_default_notes_dir()
 }
 
+/// A Forge's `notes`, `daily` or `weekly` folder. A link there is refused: it
+/// would list and create notes in whatever folder it points at, another
+/// Forge's included.
+pub(crate) fn category_dir(forge_root: &Path, category: &str) -> Result<PathBuf, String> {
+    let dir = forge_root.join(category);
+    if is_link(&dir) {
+        return Err(format!(
+            "This Forge's {category} folder is a link to another folder, which Moldavite doesn't follow"
+        ));
+    }
+    Ok(dir)
+}
+
 pub(crate) fn get_daily_dir() -> Result<PathBuf, String> {
-    Ok(get_notes_dir()?.join("daily"))
+    category_dir(&get_notes_dir()?, "daily")
 }
 
 pub(crate) fn get_standalone_dir() -> Result<PathBuf, String> {
-    Ok(get_notes_dir()?.join("notes"))
+    category_dir(&get_notes_dir()?, "notes")
 }
 
 pub(crate) fn get_weekly_dir() -> Result<PathBuf, String> {
-    Ok(get_notes_dir()?.join("weekly"))
+    category_dir(&get_notes_dir()?, "weekly")
 }
 
 pub(crate) fn get_images_dir() -> Result<PathBuf, String> {
