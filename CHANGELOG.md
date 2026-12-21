@@ -2,7 +2,7 @@
 
 All notable changes to Moldavite are documented here.
 
-## [Unreleased]
+## [2.13.0] - 2026-12-22
 
 ### Added
 
@@ -48,6 +48,9 @@ All notable changes to Moldavite are documented here.
 - A note open on one device updates in place when you change it on another iPhone, iPad or Mac, keeping your place, and says "Updated from another device".
 - Moldavite checks the open note again when you come back to the app, without mistaking your own last save for a change made elsewhere.
 - If another device locks a note you have open, Moldavite closes it, or keeps your unsaved text with a warning, instead of showing it empty.
+- A note renamed on another device or by another app stays open under its new name, keeping your place, and an edit still being saved follows it there.
+- On iPhone and iPad, backlinks and search catch up with notes changed outside Moldavite when you come back to the app.
+- Tab and Escape stay inside an open dialog, and closing a save or open panel returns focus to the button that opened it.
 - On iPhone and iPad, notes added or removed outside Moldavite in a Forge on the device show in the Index when you come back to the app.
 - iCloud notes changed elsewhere, or out of date when the app opened, are fetched as soon as iCloud has them instead of when you next open them.
 - On iPhone and iPad, the note list, backlinks and search pick up notes added or changed on another device, and opening the synced Forge after using a local one fetches what changed in the meantime.
