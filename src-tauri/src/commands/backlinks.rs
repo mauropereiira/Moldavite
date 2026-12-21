@@ -41,9 +41,7 @@ pub(crate) fn get_backlinks(
     filename: String,
     index: State<'_, Arc<BacklinksIndex>>,
 ) -> Result<Vec<BacklinkInfo>, String> {
-    index.ensure_built();
-    let note_stem = filename.trim_end_matches(".md");
-    Ok(index.get(&filename, note_stem))
+    Ok(index.query(&filename))
 }
 
 #[tauri::command]

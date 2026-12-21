@@ -252,10 +252,7 @@ pub(crate) fn refresh_active_forge(
         Err(e) => log::warn!("[forge] watcher respawn failed: {}", e),
     }
     // Rebuild the backlinks index off-thread so the UI doesn't block.
-    let idx = index;
-    tauri::async_runtime::spawn_blocking(move || {
-        idx.rebuild_from_disk();
-    });
+    tauri::async_runtime::spawn_blocking(index.prepare_rebuild(target.clone()));
     // Swap the semantic index over to the new Forge (async, no-op if the
     // feature is disabled).
     crate::commands::semantic::on_forge_switched(app.clone());
