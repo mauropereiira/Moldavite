@@ -46,7 +46,10 @@ const BUDGETS = [
   // theme, visible control edges, thicker focus rings, wider scrollbars, note
   // tints that follow the theme with a hex fallback, the Forge transfer
   // dialog). Measured 146.0 KB / 26.4 KB gz.
-  { pattern: /^index-.*\.css$/, rawKb: 149, gzipKb: 28 },
+  // 152 / 28 (2026-12-21): Vite 8's Lightning CSS keeps more of the Safari 15
+  // prefixes than esbuild did (about 3 KB raw, 0.1 KB gz), which left 0.1 KB
+  // under the cap. Measured 148.9 KB / 26.6 KB gz.
+  { pattern: /^index-.*\.css$/, rawKb: 152, gzipKb: 28 },
   // Mobile CSS loads only on mobile, before the first render.
   // 22: pinning the onboarding step indicator and footer needs a real flex
   // column rather than an auto-height centred sheet, which is ~0.4 KB raw.
