@@ -241,7 +241,15 @@ impl BacklinksIndex {
         let mut new_entries: Vec<(String, Entry)> = Vec::new();
 
         for raw in &link_names {
-            let resolved = resolver(raw);
+            let target = raw.trim();
+            let stem = match target.rsplit_once('.') {
+                Some((stem, ext)) if ext.eq_ignore_ascii_case("md") => stem.trim_end(),
+                _ => target,
+            };
+            if stem.is_empty() {
+                continue;
+            }
+            let resolved = resolver(stem);
             let context = get_link_context(content, raw);
 
             let entry = Entry {
@@ -258,7 +266,7 @@ impl BacklinksIndex {
             // Also key by the raw name stem (e.g. "Meeting Notes") so that
             // consumers searching by bare note-name stem can find entries
             // even when the target isn't resolvable on disk yet.
-            let stem_key = format!("__stem__:{}", raw);
+            let stem_key = format!("__stem__:{stem}");
             new_entries.push((stem_key, entry));
         }
 
@@ -447,6 +455,35 @@ fn collect_md_files(dir: &Path, rel_dir: &str, recursive: bool, out: &mut Vec<(S
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn rebuild_indexes_explicit_and_legacy_links_under_the_bare_target() {
+        let root = std::env::temp_dir().join(format!("moldavite-links-{}", rand::random::<u64>()));
+        fs::create_dir_all(root.join("notes")).unwrap();
+        fs::write(root.join("notes/target.md"), "# Target").unwrap();
+        fs::write(root.join("notes/plain.md"), "See [[target.md]]").unwrap();
+        fs::write(
+            root.join("notes/legacy.md"),
+            r#"See <wiki-link data-target="target.md">Label</wiki-link>"#,
+        )
+        .unwrap();
+        fs::write(root.join("notes/both.md"), "[[target]] [[Label|target.MD]]").unwrap();
+        let index = BacklinksIndex::new();
+        index.rebuild_from(|| Ok(root.clone()));
+        fs::remove_dir_all(root).unwrap();
+
+        let mut rows = index.get("target.md", "target");
+        rows.sort_by_key(|row| row.from_path.clone());
+        assert_eq!(
+            rows.iter()
+                .map(|row| row.from_path.as_str())
+                .collect::<Vec<_>>(),
+            ["notes/both.md", "notes/legacy.md", "notes/plain.md"]
+        );
+        assert!(rows[1].context.contains("Label"));
+        assert!(rows[2].context.contains("[[target.md]]"));
+        assert!(index.get("targetmd.md", "targetmd").is_empty());
+    }
 
     #[test]
     fn safety_backlinks_collects_paths_without_bodies() {

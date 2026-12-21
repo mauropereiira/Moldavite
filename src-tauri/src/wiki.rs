@@ -17,16 +17,21 @@ use crate::validation::is_safe_existing_filename;
 lazy_static! {
     // Matches [[Note Name]] or [[Display|note-name]]
     static ref WIKI_LINK_REGEX: Regex = Regex::new(r"\[\[([^\]|]+)(?:\|([^\]]+))?\]\]").unwrap();
+    static ref PARSED_LINK_REGEX: Regex = Regex::new(&format!(
+        r#"{}|(?i:<wiki-link(?:\s[^<>]*?)?\sdata-target\s*=\s*"([^"<>]+)"[^<>]*>)"#,
+        WIKI_LINK_REGEX.as_str()
+    )).unwrap();
 }
 
 /// Return link targets in source order, using the right side of piped links.
 pub(crate) fn parse_wiki_links(content: &str) -> Vec<String> {
     let mut links = Vec::new();
 
-    for cap in WIKI_LINK_REGEX.captures_iter(content) {
+    for cap in PARSED_LINK_REGEX.captures_iter(content) {
         let target = cap
             .get(2)
             .or_else(|| cap.get(1))
+            .or_else(|| cap.get(3))
             .map(|m| m.as_str().to_string())
             .unwrap_or_default();
 
@@ -302,39 +307,38 @@ fn ceil_char_boundary(s: &str, mut i: usize) -> usize {
 }
 
 pub(crate) fn get_link_context(content: &str, link_text: &str) -> String {
-    // Try both with and without pipe syntax
-    let search_patterns = vec![format!("[[{}]]", link_text), format!("[[{}|", link_text)];
-
-    for search in search_patterns {
-        if let Some(pos) = content.find(&search) {
-            let start = floor_char_boundary(content, pos.saturating_sub(50));
-            let end = ceil_char_boundary(content, pos + search.len() + 50);
-
-            let actual_end = if search.ends_with('|') {
-                content[pos..]
-                    .find("]]")
-                    .map(|p| ceil_char_boundary(content, pos + p + 2 + 50))
-                    .unwrap_or(end)
-            } else {
-                end
-            };
-
-            let context = &content[start..actual_end];
-
-            let mut result = String::new();
-            if start > 0 {
-                result.push_str("...");
+    let plain = format!("[[{link_text}]]");
+    let alias = format!("[[{link_text}|");
+    let range = content
+        .find(&plain)
+        .map(|pos| pos..pos + plain.len())
+        .or_else(|| {
+            let pos = content.find(&alias)?;
+            let end = content[pos..].find("]]")?;
+            Some(pos..pos + end + 2)
+        })
+        .or_else(|| {
+            if !content.contains('<') {
+                return None;
             }
-            result.push_str(context);
-            if actual_end < content.len() {
-                result.push_str("...");
-            }
-
-            return result;
-        }
+            PARSED_LINK_REGEX.captures_iter(content).find_map(|cap| {
+                (cap.get(3)?.as_str() == link_text).then(|| cap.get(0).unwrap().range())
+            })
+        });
+    let Some(range) = range else {
+        return String::new();
+    };
+    let start = floor_char_boundary(content, range.start.saturating_sub(50));
+    let end = ceil_char_boundary(content, range.end + 50);
+    let mut result = String::new();
+    if start > 0 {
+        result.push_str("...");
     }
-
-    String::new()
+    result.push_str(&content[start..end]);
+    if end < content.len() {
+        result.push_str("...");
+    }
+    result
 }
 
 #[cfg(test)]
@@ -439,6 +443,15 @@ mod tests {
     fn parse_wiki_links_plain() {
         let links = parse_wiki_links("See [[Meeting Notes]] and [[Project Plan]].");
         assert_eq!(links, vec!["Meeting Notes", "Project Plan"]);
+    }
+
+    #[test]
+    fn parse_wiki_links_keeps_legacy_and_markdown_targets_in_source_order() {
+        let links = parse_wiki_links(
+            r#"[[first.md]] <wiki-link class="ref" data-target="target.md">Label</wiki-link>
+               <span data-target="ignored"></span> [[Shown|last]]"#,
+        );
+        assert_eq!(links, ["first.md", "target.md", "last"]);
     }
 
     #[test]
