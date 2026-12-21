@@ -127,11 +127,10 @@ pub(crate) fn rewrite_links_for_rename(
         return None;
     }
     let old_slug = note_name_to_filename(old_stem);
-    let body = crate::frontmatter::split_frontmatter(content)
-        .map_or_else(|| content.trim_start_matches('\u{feff}'), |(_, body)| body);
+    let body = crate::frontmatter::parse_note(content).body;
     let mut out = String::new();
     let mut copied = 0;
-    visit_prose(body, |offset, span| {
+    visit_prose(&body, |offset, span| {
         let start = content.len() - body.len() + offset;
         for caps in WIKI_LINK_REGEX.captures_iter(span) {
             if escaped(&span[..caps.get(0).unwrap().start()]) {
@@ -161,57 +160,125 @@ fn escaped(before: &str) -> bool {
     before.bytes().rev().take_while(|&b| b == b'\\').count() % 2 == 1
 }
 
-fn visit_prose(body: &str, mut visit: impl FnMut(usize, &str)) {
-    let mut fence = None;
-    let mut inline = 0;
-    let mut offset = 0;
-    for line in body.split_inclusive('\n') {
-        let base = offset;
-        offset += line.len();
-        let trimmed = line.trim_start_matches([' ', '\t', '>']);
-        if let Some((marker, width)) = fence {
-            let rest = trimmed.trim_start_matches(marker);
-            if trimmed.len() - rest.len() >= width && rest.trim().is_empty() {
-                fence = None;
-            }
+fn visit_inline(block: &str, offset: usize, visit: &mut impl FnMut(usize, &str)) {
+    if !block.contains('`') {
+        visit(offset, block);
+        return;
+    }
+    lazy_static! {
+        static ref TICKS: Regex = Regex::new(r"`+").unwrap();
+    }
+    let last: std::collections::HashMap<_, _> = TICKS
+        .find_iter(block)
+        .map(|run| (run.len(), run.start()))
+        .collect();
+    let mut runs = TICKS.find_iter(block);
+    let mut start = 0;
+    while let Some(open) = runs.next() {
+        let at = open.start() + usize::from(escaped(&block[..open.start()]));
+        let width = open.end() - at;
+        if last.get(&width).is_none_or(|&end| end <= at) {
             continue;
         }
-        if let Some(marker @ ('`' | '~')) = trimmed.chars().next() {
-            let width = trimmed.len() - trimmed.trim_start_matches(marker).len();
-            if width >= 3 {
-                fence = Some((marker, width));
-                inline = 0;
+        if let Some(close) = runs.find(|run| run.len() == width) {
+            visit(offset + start, &block[start..at]);
+            start = close.end();
+        }
+    }
+    visit(offset + start, &block[start..]);
+}
+
+fn indentation(line: &str) -> (usize, &str) {
+    let text = line.trim_start_matches([' ', '\t']);
+    let columns = line[..line.len() - text.len()]
+        .bytes()
+        .fold(0, |col, byte| {
+            col + if byte == b'\t' { 4 - col % 4 } else { 1 }
+        });
+    (columns, text)
+}
+
+fn visit_prose(body: &str, mut visit: impl FnMut(usize, &str)) {
+    lazy_static! {
+        static ref ITEM: Regex = Regex::new(r"^(?:[-+*]|[0-9]{1,9}[.)])(?:[ \t]|$)").unwrap();
+        static ref HEADING: Regex = Regex::new(r"^#{1,6}(?:[ \t]|$)").unwrap();
+    }
+    let mut fence = None;
+    let mut margins = vec![0];
+    let mut quotes = 0;
+    let mut paragraph = None;
+    let mut flush = |start: &mut Option<usize>, end| {
+        if let Some(from) = start.take() {
+            visit_inline(&body[from..end], from, &mut visit);
+        }
+    };
+    let mut offset = 0;
+    for line in body.split_inclusive('\n') {
+        let begin = offset;
+        offset += line.len();
+        let (mut indent, mut text) = indentation(line.trim_end_matches(['\r', '\n']));
+        let mut depth = 0;
+        while indent < 4 && text.starts_with('>') && (fence.is_none() || depth < quotes) {
+            depth += 1;
+            let rest = &text[1..];
+            (indent, text) = indentation(rest.strip_prefix(' ').unwrap_or(rest));
+        }
+        if depth != quotes {
+            flush(&mut paragraph, begin);
+            margins.truncate(1);
+            quotes = depth;
+            fence = None;
+        }
+        if text.is_empty() {
+            flush(&mut paragraph, begin);
+            continue;
+        }
+        if let Some((marker, width, margin)) = fence {
+            if indent >= margin {
+                let rest = text.trim_start_matches(marker);
+                if indent < margin + 4 && text.len() - rest.len() >= width && rest.trim().is_empty()
+                {
+                    fence = None;
+                }
+                continue;
+            }
+            fence = None;
+        }
+        while indent < *margins.last().unwrap() {
+            margins.pop();
+        }
+        while indent < margins.last().unwrap() + 4 {
+            let Some(item) = ITEM.find(text) else { break };
+            flush(&mut paragraph, begin);
+            let marker = item.as_str().trim_end().len();
+            let (spaces, rest) = indentation(&text[marker..]);
+            let padding = if (1..=4).contains(&spaces) { spaces } else { 1 };
+            margins.push(indent + marker + padding);
+            indent += marker + spaces.max(1);
+            text = rest;
+        }
+        let margin = *margins.last().unwrap();
+        if indent >= margin + 4 && paragraph.is_none() {
+            continue;
+        }
+        if let Some(marker @ ('`' | '~')) = text.chars().next() {
+            let rest = text.trim_start_matches(marker);
+            let width = text.len() - rest.len();
+            if indent < margin + 4 && width >= 3 && (marker == '~' || !rest.contains('`')) {
+                flush(&mut paragraph, begin);
+                fence = Some((marker, width, margin));
                 continue;
             }
         }
-        if trimmed.is_empty() {
-            inline = 0;
-            continue;
-        }
-        if line.starts_with("    ") || line.starts_with('\t') {
-            continue;
-        }
-        let mut rest = line;
-        while let Some(pos) = rest.find('`') {
-            let ticks = &rest[pos..];
-            let after = ticks.trim_start_matches('`');
-            let width = ticks.len() - after.len();
-            if inline == 0 {
-                visit(base + line.len() - rest.len(), &rest[..pos]);
-                if escaped(&rest[..pos]) {
-                    rest = &ticks[1..];
-                    continue;
-                }
-                inline = width;
-            } else if inline == width {
-                inline = 0;
-            }
-            rest = after;
-        }
-        if inline == 0 {
-            visit(base + line.len() - rest.len(), rest);
+        if HEADING.is_match(text) || matches!(text.trim_end(), "---" | "***" | "___") {
+            flush(&mut paragraph, begin);
+            paragraph = Some(begin);
+            flush(&mut paragraph, offset);
+        } else {
+            paragraph.get_or_insert(begin);
         }
     }
+    flush(&mut paragraph, offset);
 }
 
 /// Largest char boundary at or below `i`. The context window below is sized in
@@ -273,6 +340,76 @@ pub(crate) fn get_link_context(content: &str, link_text: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn safety_rename_nested_list() {
+        assert_eq!(
+            rewrite_links_for_rename("- parent\n    - [[plan]]", "plan", "cost", false),
+            Some("- parent\n    - [[cost]]".into())
+        );
+    }
+
+    #[test]
+    fn safety_rename_unpaired_backticks() {
+        let raw = "a ` [[plan]]\n\n[[plan]] `";
+        assert_eq!(
+            rewrite_links_for_rename(raw, "plan", "cost", false),
+            Some("a ` [[cost]]\n\n[[cost]] `".into())
+        );
+    }
+
+    #[test]
+    fn safety_rename_list_fence() {
+        let code = "- ```md\n  [[plan]]\n  ```\n";
+        assert_eq!(
+            rewrite_links_for_rename(&format!("{code}[[plan]]"), "plan", "cost", false),
+            Some(format!("{code}[[cost]]"))
+        );
+    }
+
+    #[test]
+    fn safety_rename_malformed_frontmatter_is_prose() {
+        let raw = "---\nbroken: [\n[[plan]]\n---\n";
+        assert_eq!(crate::frontmatter::parse_note(raw).body, raw);
+        assert_eq!(
+            rewrite_links_for_rename(raw, "plan", "cost", false),
+            Some(raw.replace("plan", "cost"))
+        );
+    }
+
+    #[test]
+    fn safety_rename_respects_list_and_heading_boundaries() {
+        for raw in [
+            "- one `\n- [[plan]] `",
+            "# heading `\n[[plan]] `",
+            "- one\n\n    - [[plan]]",
+            "``x` [[plan]]",
+            "a ` [[plan]]",
+        ] {
+            assert_eq!(
+                rewrite_links_for_rename(raw, "plan", "cost", false),
+                Some(raw.replace("plan", "cost")),
+                "{raw}"
+            );
+        }
+    }
+
+    #[test]
+    fn safety_rename_keeps_indented_code_and_quoted_fences() {
+        for raw in [
+            "Example:\n\n    [[plan]]",
+            "- one\n\n      [[plan]]",
+            "> ~~~\n> [[plan]]\n> ~~~",
+            "~~~\n> [[plan]]\n~~~",
+            "1. step\n   ```\n   [[plan]]\n   ```",
+        ] {
+            assert_eq!(
+                rewrite_links_for_rename(raw, "plan", "cost", false),
+                None,
+                "{raw}"
+            );
+        }
+    }
 
     #[test]
     fn safety_rename_preserves_escaped_examples_and_multiline_code() {
