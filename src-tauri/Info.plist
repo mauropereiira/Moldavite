@@ -8,6 +8,12 @@
 	     requires this key for; the legacy key above still covers macOS 13 and older. -->
 	<key>NSCalendarsFullAccessUsageDescription</key>
 	<string>Moldavite needs access to your calendar to display your events in the timeline.</string>
+	<key>NSBonjourServices</key>
+	<array>
+		<string>_moldavite._tcp</string>
+	</array>
+	<key>NSLocalNetworkUsageDescription</key>
+	<string>Moldavite finds your other devices on this network so you can send notes to them over Wi-Fi.</string>
 	<key>NSUbiquitousContainers</key>
 	<dict>
 		<key>iCloud.app.moldavite</key>

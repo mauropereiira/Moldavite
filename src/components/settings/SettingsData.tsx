@@ -1,5 +1,5 @@
 import { useLayoutEffect, useRef, useState } from 'react';
-import { Download, Upload, Lock, Shield, Eye, EyeOff } from 'lucide-react';
+import { Download, Upload, Lock, Shield, Eye, EyeOff, Wifi } from 'lucide-react';
 import { createPortal } from 'react-dom';
 import { settleOwedWritesFor } from '@/lib/autosaveFlush';
 import { useForgeStore } from '@/stores/forgeStore';
@@ -25,6 +25,8 @@ import { isMobilePlatform } from '@/lib/platform';
 import { Group, Row } from './common';
 import { ImportSection } from './sections/ImportSection';
 import { DangerZone } from './sections/DangerZone';
+import { WifiReceiveSheet, WifiSendSheet } from './WifiTransfer';
+import { discardReceived } from '@/lib/transfer/wifiTransfer';
 
 // Per-Forge keys are namespaced (`<key>:<forge>`) and address the active
 // Forge's slot. Resolved per call, never once at module load: the active-Forge
@@ -87,6 +89,7 @@ export function SettingsData() {
   const [pendingBackupPath, setPendingBackupPath] = useState<string | null>(null);
   const [importPw, setImportPw] = useState('');
   const [showImportPw, setShowImportPw] = useState(false);
+  const [wifi, setWifi] = useState<'send' | 'receive' | null>(null);
 
   const handleExportNotes = async (share = false) => {
     try {
@@ -102,6 +105,7 @@ export function SettingsData() {
   };
 
   const cancel = () => {
+    if (pending?.source.received && !result) void discardReceived();
     setPending(null);
     setResult(null);
     setError('');
@@ -111,6 +115,15 @@ export function SettingsData() {
   const showPreview = async (source: Source) => {
     const preview = await previewForge(source);
     setPending({ source, preview });
+  };
+  const handleReceived = async () => {
+    setWifi(null);
+    try {
+      await showPreview({ path: 'Wi-Fi', received: true });
+    } catch (error) {
+      void discardReceived();
+      toast.error(`Cannot preview the received notes: ${String(error)}`);
+    }
   };
   const handleSelectZip = async () => {
     try {
@@ -334,6 +347,17 @@ export function SettingsData() {
           </button>
         </Row>
 
+        <Row id="wifi-transfer" stack>
+          <button className="settings-btn mobile:min-h-11" onClick={() => setWifi('send')}>
+            <Wifi className="w-4 h-4" aria-hidden="true" />
+            Send over Wi-Fi…
+          </button>
+          <button className="settings-btn mobile:min-h-11" onClick={() => setWifi('receive')}>
+            <Wifi className="w-4 h-4" aria-hidden="true" />
+            Receive over Wi-Fi…
+          </button>
+        </Row>
+
         <Row id="encrypted-backup" stack>
           <button
             onClick={() => {
@@ -403,6 +427,11 @@ export function SettingsData() {
 
       <DangerZone />
 
+      {wifi === 'send' && <WifiSendSheet onClose={() => setWifi(null)} />}
+      {wifi === 'receive' && (
+        <WifiReceiveSheet onClose={() => setWifi(null)} onReceived={handleReceived} />
+      )}
+
       {pending &&
         preview &&
         createPortal(
@@ -456,7 +485,16 @@ export function SettingsData() {
               ) : (
                 <>
                   <p>{summary(preview.counts)}</p>
-                  {preview.selection && (
+                  {preview.otherFiles > 0 && (
+                    <p>
+                      Includes {preview.otherFiles}{' '}
+                      {preview.otherFiles === 1
+                        ? 'file that isn’t a note'
+                        : 'files that aren’t notes'}
+                      .
+                    </p>
+                  )}
+                  {preview.selection && preview.otherFiles === 0 && (
                     <p>This selection contains Markdown only. Images are excluded.</p>
                   )}
                   {preview.legacy && <p>Older ZIP. It may contain only part of a Forge.</p>}

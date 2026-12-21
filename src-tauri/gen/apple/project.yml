@@ -64,6 +64,9 @@ targets:
             NSUbiquitousContainerIsDocumentScopePublic: true
             NSUbiquitousContainerName: Moldavite
             NSUbiquitousContainerSupportedFolderLevels: Any
+        # Wi-Fi transfer: the Local Network prompt and the one Bonjour type it browses and publishes.
+        NSLocalNetworkUsageDescription: Moldavite finds your other devices on this network so you can send notes to them over Wi-Fi.
+        NSBonjourServices: [_moldavite._tcp]
         # `moldavite://` links (the widget's `moldavite://today`, note and plugin
         # links). Keep in sync with the restoration after Build Rust Code below.
         CFBundleURLTypes:

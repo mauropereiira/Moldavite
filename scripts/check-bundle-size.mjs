@@ -227,7 +227,13 @@ const BUDGETS = [
 // 758 / 233: the mobile reading round (full-screen notes, line spacing steps,
 // Compact on mobile, rename from the top bar, the keyboard hold on long press)
 // for 5.0 KB raw / 1.6 KB gz. Measured 752.5 KB / 230.2 KB gz locally.
-const APP_JS_BUDGET = { rawKb: 758, gzipKb: 233 };
+// 766 / 233: Wi-Fi transfer (the Send and Receive sheets, their status hook
+// and the selection entry) for 10.0 KB raw / 2.9 KB gz. Measured 760.4 KB /
+// 229.4 KB gz locally against 750.4 / 226.5 on main after the Vite 8 update,
+// so only the raw budget moves. Networking and crypto are in Rust, so no new
+// JS dependencies. A lazy chunk counts here too, so splitting the sheets out
+// would not lower this total.
+const APP_JS_BUDGET = { rawKb: 766, gzipKb: 233 };
 
 async function main() {
   let entries;

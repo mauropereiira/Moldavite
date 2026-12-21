@@ -190,7 +190,6 @@ fn export_note_source(notes: &Path, path: &str) -> Result<PathBuf, String> {
     Ok(source)
 }
 
-#[cfg(any(target_os = "ios", test))]
 fn export_selected_mobile_notes(
     notes: &Path,
     destination: &Path,
@@ -348,6 +347,11 @@ const BACKUP_TOO_LARGE_TO_EXPORT: &str =
 const BACKUP_TOO_LARGE_TO_OPEN: &str =
     "This encrypted backup is too large to open (512 MB at most).";
 const MAX_DIRECTORY_BYTES: u64 = 16 * 1024 * 1024;
+/// The largest archive file the caps above allow: every entry at its limit,
+/// plus local headers about the size of the central directory, and the end
+/// record with the longest comment.
+pub(crate) const MAX_ARCHIVE_FILE_BYTES: u64 =
+    MAX_TOTAL_UNCOMPRESSED_SIZE + 2 * MAX_DIRECTORY_BYTES + 22 + 65_535;
 
 #[derive(Default)]
 struct Inventory {
@@ -606,6 +610,7 @@ pub(crate) struct Preview {
     selection: bool,
     can_replace: bool,
     legacy: bool,
+    other_files: u32,
     fingerprint: String,
 }
 
@@ -690,13 +695,15 @@ fn preflight_archive<R: IoRead + Seek>(
     }
     let mut inventory = Inventory::default();
     let mut conflicts = 0;
+    let mut other_files = 0;
     let mut has_note = false;
     let mut fingerprint = Sha256::new();
     fingerprint.update(notes.as_os_str().as_encoded_bytes());
     fingerprint.update(archive.comment());
+    let mut not_images = 0;
     for i in 0..archive.len() {
-        let entry = archive.by_index(i).map_err(|e| e.to_string())?;
-        let name = entry.name().map_err(|e| e.to_string())?;
+        let mut entry = archive.by_index(i).map_err(|e| e.to_string())?;
+        let name = entry.name().map_err(|e| e.to_string())?.into_owned();
         let bare = name.strip_suffix('/').unwrap_or(&name);
         if entry.is_symlink()
             || (entry.is_dir() && entry.size() != 0)
@@ -719,6 +726,22 @@ fn preflight_archive<R: IoRead + Seek>(
         {
             has_note = true;
         }
+        if !entry.is_dir()
+            && category != "images"
+            && !(name.ends_with(".md") || name.ends_with(".md.locked"))
+        {
+            other_files += 1;
+        }
+        if !entry.is_dir() && category == "images" {
+            let mut head = Vec::with_capacity(16);
+            (&mut entry)
+                .take(16)
+                .read_to_end(&mut head)
+                .map_err(|e| e.to_string())?;
+            if !looks_like_image(&name, &head) {
+                not_images += 1;
+            }
+        }
         if !entry.is_dir() && destination_is_taken(&destination) {
             conflicts += 1;
         }
@@ -739,15 +762,18 @@ fn preflight_archive<R: IoRead + Seek>(
     }
     let (current_notes, current_images, live) = live_inventory(notes)?;
     fingerprint.update(live);
+    let mut counts = inventory.counts;
+    counts.images -= not_images;
     Ok((
         Preview {
-            counts: inventory.counts,
+            counts,
             conflicts,
             current_notes,
             current_images,
             selection,
             can_replace: has_note && !selection,
             legacy: marker.is_none(),
+            other_files: other_files + not_images,
             new_name: new_forge_name(root, path)?,
             current_name: notes
                 .file_name()
@@ -758,6 +784,24 @@ fn preflight_archive<R: IoRead + Seek>(
         },
         live,
     ))
+}
+
+/// Whether an entry under images/ is an image type the app saves, judged by
+/// its first bytes as well as its name, so the preview never counts some
+/// other file as an image.
+fn looks_like_image(name: &str, head: &[u8]) -> bool {
+    let extension = name.rsplit_once('.').map(|(_, e)| e.to_ascii_lowercase());
+    match extension.as_deref() {
+        Some("png") => head.starts_with(b"\x89PNG"),
+        Some("jpg" | "jpeg") => head.starts_with(&[0xff, 0xd8, 0xff]),
+        Some("gif") => head.starts_with(b"GIF87a") || head.starts_with(b"GIF89a"),
+        Some("webp") => head.len() >= 12 && head.starts_with(b"RIFF") && &head[8..12] == b"WEBP",
+        Some("svg") => String::from_utf8_lossy(head)
+            .trim_start_matches('\u{feff}')
+            .trim_start()
+            .starts_with('<'),
+        _ => false,
+    }
 }
 
 fn live_inventory(notes: &Path) -> Result<(u32, u32, [u8; 32]), String> {
@@ -1399,6 +1443,90 @@ fn transfer_file(
     }
 }
 
+/// Write the archive a Wi-Fi transfer sends, exactly as Export Forge or the
+/// selection export would, and read its counts back from the marker.
+pub(crate) fn write_transfer_archive(
+    notes: &Path,
+    destination: &Path,
+    selection: Option<&[String]>,
+) -> Result<ImportResult, String> {
+    match selection {
+        Some(paths) => export_selected_mobile_notes(notes, destination, paths)?,
+        None => {
+            require_local_files(notes)?;
+            export_notes_from(notes, destination)?;
+        }
+    }
+    let archive = open_archive(fs::File::open(destination).map_err(|e| e.to_string())?)?;
+    let marker = archive
+        .comment()
+        .strip_prefix(MARKER.as_bytes())
+        .ok_or("Archive has no Moldavite marker")?;
+    let info: serde_json::Value = serde_json::from_slice(marker).map_err(|e| e.to_string())?;
+    serde_json::from_value(info["counts"].clone()).map_err(|e| e.to_string())
+}
+
+/// A note name the selection export can write: Markdown directly in daily/ or
+/// weekly/, or anywhere under notes/.
+fn selection_entry_allowed(name: &str) -> bool {
+    let Some((category, relative)) = name.split_once('/') else {
+        return false;
+    };
+    matches!(category, "notes" | "daily" | "weekly")
+        && relative.ends_with(".md")
+        && (category == "notes" || !relative.contains('/'))
+        && archive_path_allowed(relative, cfg!(windows))
+}
+
+/// What a Wi-Fi receiver checks before keeping an archive: a current marker
+/// of the offered kind, whose counts match both the entries and the offer, and
+/// for a selection only Markdown notes the selection export could have written.
+pub(crate) fn check_received(
+    path: &Path,
+    selection: bool,
+    offered: &ImportResult,
+) -> Result<(), String> {
+    let mut archive = open_archive(fs::File::open(path).map_err(|e| e.to_string())?)?;
+    let marker = archive
+        .comment()
+        .strip_prefix(MARKER.as_bytes())
+        .ok_or("The archive has no Moldavite marker")?;
+    let info: serde_json::Value =
+        serde_json::from_slice(marker).map_err(|_| "The archive marker is not valid")?;
+    if info["version"] != 1 || info["kind"] != if selection { "selection" } else { "forge" } {
+        return Err("The archive is not the kind that was offered".into());
+    }
+    let mut inventory = Inventory::default();
+    for i in 0..archive.len() {
+        let entry = archive.by_index(i).map_err(|e| e.to_string())?;
+        let name = entry.name().map_err(|e| e.to_string())?;
+        if entry.is_symlink() || (selection && (entry.is_dir() || !selection_entry_allowed(&name)))
+        {
+            return Err("The archive holds an entry its kind can't have".into());
+        }
+        inventory.record(&name, entry.size())?;
+    }
+    if info["entries"] != inventory.entries
+        || info["counts"] != serde_json::json!(inventory.counts)
+        || inventory.counts != *offered
+    {
+        return Err("The archive doesn't match its marker or the offer".into());
+    }
+    Ok(())
+}
+
+/// A received archive comes from app storage, never from a path the frontend
+/// supplies, so it skips the picker checks but nothing after them.
+pub(crate) fn transfer_received(
+    notes: &Path,
+    root: &Path,
+    path: &Path,
+    transfer: Transfer,
+) -> Result<Outcome, String> {
+    let archive = open_archive(fs::File::open(path).map_err(|e| e.to_string())?)?;
+    process_archive(archive, notes, root, path, Some(transfer), false)
+}
+
 #[cfg(test)]
 fn import_notes_into(notes: &Path, path: &Path, merge: bool) -> Result<ImportResult, String> {
     let Outcome::Imported { counts, .. } =
@@ -1577,25 +1705,63 @@ async fn run_import(
     if transfer.is_none() && !merge {
         return Err("Preview the archive before replacing this Forge".into());
     }
+    run_transfer(
+        transfer,
+        app,
+        recent,
+        index,
+        move |notes, root, transfer| {
+            transfer_file(
+                notes,
+                root,
+                Path::new(&path),
+                password.as_ref().map(|p| p.as_str()),
+                transfer,
+                merge,
+            )
+        },
+    )
+    .await
+}
+
+pub(crate) async fn import_received(
+    path: PathBuf,
+    transfer: Transfer,
+    app: &tauri::AppHandle,
+    recent: &Arc<RecentWrites>,
+    index: &Arc<BacklinksIndex>,
+) -> Result<Outcome, String> {
+    run_transfer(
+        Some(transfer),
+        app,
+        recent,
+        index,
+        move |notes, root, transfer| {
+            transfer_received(notes, root, &path, transfer.ok_or("Preview first")?)
+        },
+    )
+    .await
+}
+
+async fn run_transfer(
+    transfer: Option<Transfer>,
+    app: &tauri::AppHandle,
+    recent: &Arc<RecentWrites>,
+    index: &Arc<BacklinksIndex>,
+    work: impl FnOnce(&Path, &Path, Option<Transfer>) -> Result<Outcome, String> + Send + 'static,
+) -> Result<Outcome, String> {
     let notes = get_notes_dir()?;
     let root = crate::paths::get_forges_root()?;
     let refresh = matches!(
         transfer,
         None | Some(Transfer::Merge { .. } | Transfer::Replace { .. })
     );
-    let work = notes.clone();
+    let forge = notes.clone();
     let result = tauri::async_runtime::spawn_blocking(move || {
         if matches!(transfer, Some(Transfer::Replace { .. })) {
-            require_local_files(&work)?;
+            require_local_files(&forge)?;
         }
-        transfer_file(
-            &work,
-            &root,
-            Path::new(&path),
-            password.as_ref().map(|p| p.as_str()),
-            transfer,
-            merge,
-        )
+        work(&forge, &root, transfer)
     })
     .await
     .map_err(|e| e.to_string())?;
@@ -2191,7 +2357,7 @@ mod tests {
         }
         fs::write(source.join("weekly/2020-W53.md"), "week 53").unwrap();
         fs::write(source.join("templates/large.json"), "template").unwrap();
-        fs::write(source.join("images/pixel.bin"), [0_u8, 1, 2, 3]).unwrap();
+        fs::write(source.join("images/pixel.png"), b"\x89PNG\r\n\x1a\n").unwrap();
         let archive = tmp.0.join("vault.zip");
 
         let started = Instant::now();

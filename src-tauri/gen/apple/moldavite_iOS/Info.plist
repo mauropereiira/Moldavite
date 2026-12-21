@@ -31,10 +31,16 @@
 	<string>2.12.0</string>
 	<key>LSRequiresIPhoneOS</key>
 	<true/>
+	<key>NSBonjourServices</key>
+	<array>
+		<string>_moldavite._tcp</string>
+	</array>
 	<key>NSCalendarsFullAccessUsageDescription</key>
 	<string>Moldavite needs access to your calendar to display your events in the timeline.</string>
 	<key>NSCalendarsUsageDescription</key>
 	<string>Moldavite needs access to your calendar to display your events in the timeline.</string>
+	<key>NSLocalNetworkUsageDescription</key>
+	<string>Moldavite finds your other devices on this network so you can send notes to them over Wi-Fi.</string>
 	<key>NSUbiquitousContainers</key>
 	<dict>
 		<key>iCloud.app.moldavite</key>

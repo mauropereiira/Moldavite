@@ -152,7 +152,9 @@ Markdown tables you edit in place, daily and weekly notes, an Agenda with Apple 
 iPhone and iPad; Google everywhere), a Timeline of what happened to your notes, note locking with AES-256-GCM, export to Markdown, PDF, a ZIP archive or
 an encrypted archive, Export Forge and Import Forge to move a whole Forge to
 another device without iCloud (previewed first, and added as a new Forge unless
-you choose otherwise), a one-time Obsidian importer that copies rather than
+you choose otherwise), Send over Wi-Fi to hand a Forge or selected notes
+straight to another Mac, PC, iPhone or iPad on the same network (a one-time
+code, end-to-end encrypted, accepted on the receiving device), a one-time Obsidian importer that copies rather than
 moves, and sandboxed plugins that run in a Worker with no network unless you
 grant it. Plugins come from a community directory the maintainer reviews, or
 from a file you pick, and a safe mode starts Moldavite without them if one
