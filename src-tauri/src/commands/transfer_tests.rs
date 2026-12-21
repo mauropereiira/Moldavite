@@ -1066,7 +1066,7 @@ fn an_end_record_hidden_in_the_comment_is_still_ambiguous() {
     zip.write_all(b"# One\n").unwrap();
     let mut fake = String::from("PK\x05\x06");
     fake.push_str(&"\0".repeat(18));
-    zip.set_comment(fake);
+    zip.set_comment(fake).unwrap();
     zip.finish().unwrap();
     let message =
         transfer_file(&tmp.0, &tmp.0, &path, None, Some(Transfer::Preview), false).unwrap_err();
