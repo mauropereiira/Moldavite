@@ -90,10 +90,10 @@ Decline, Chunk (1 byte to 64 KiB), End, Received, Cancel.
   truncated stream is detected by the End frame and the exact size from the
   offer.
 - Keys, the code, the SPAKE2 output and plaintext buffers are held in
-  `Zeroizing`. The AES key schedule is wiped on drop on every backend (`aes`
-  `zeroize`). The GHASH state is wiped on drop only where POLYVAL uses its
-  portable backend, which includes Apple silicon builds (`polyval` `zeroize`,
-  checked by a test on aarch64). On x86_64 with CLMUL the state is not wiped.
+  `Zeroizing`. The AES key schedule and the GHASH state are wiped on drop on
+  every backend, through the `zeroize` feature of `aes-gcm` that note locking
+  already enables (it turns on `aes`, `ghash` and `polyval` `zeroize`; a test
+  checks the AES half).
   The SPAKE2 crate does not zeroize its internal scalars or its copies of the
   code. They live only until `finish`. Memory wiping is best effort, not a
   guarantee against someone who can read the process's memory.
@@ -126,18 +126,21 @@ Decline, Chunk (1 byte to 64 KiB), End, Received, Cancel.
   Only stable releases are used: `spake2` 0.4.0 on curve25519-dalek 4.1.3.
   RustSec flags that dalek version (RUSTSEC-2026-0620) for a scalar
   multiplication bug in its AVX-512 IFMA backend, fixed in 5.1. dalek selects
-  that backend only on a nightly compiler for x86*64, and Moldavite builds with
-  stable Rust, which the advisory names as the workaround. So
+  that backend only on a nightly compiler for `x86_64`, and Moldavite builds
+  with stable Rust, which the advisory names as the workaround. So
   `src-tauri/.cargo/audit.toml` ignores exactly that advisory, with this
   reasoning, and `scripts/check-rust-toolchain.sh` runs after every Rust
-  toolchain setup in CI and release. It fails on a non-stable `rustc`; on any
-  override of the compiler Cargo uses (`RUSTC`, `RUSTC_WRAPPER`,
-  `RUSTC_WORKSPACE_WRAPPER` or their `CARGO_BUILD*_`forms, or`rustc`,
-a wrapper or `rustflags`in any Cargo config file); on target-specific`CARGO*TARGET*_\_RUSTFLAGS`; on a `curve25519_dalek_backend`cfg in the Rust
-flags; on a`Cargo.lock`that doesn't satisfy`Cargo.toml` (`cargo metadata
-  --locked`); and on any dalek version other than 4.1.3, so the exception is
-reviewed again when dalek moves. It can't see a `--config`argument or a`cargo +toolchain` in a later step, and the workflows use neither. A
-known-answer test (`wire_format_matches_version_1`) pins the SPAKE2 messages,
+  toolchain setup in CI and release. It fails on a non-stable `rustc`. It fails
+  on any override of the compiler Cargo uses: `RUSTC`, `RUSTC_WRAPPER`,
+  `RUSTC_WORKSPACE_WRAPPER`, their `CARGO_BUILD_RUSTC` style forms, or `rustc`,
+  a wrapper or `rustflags` in any Cargo config file. It fails on a
+  target-specific `CARGO_TARGET_<triple>_RUSTFLAGS`, on a
+  `curve25519_dalek_backend` cfg in the Rust flags, on a `Cargo.lock` that
+  doesn't satisfy `Cargo.toml` (`cargo metadata --locked`), and on any dalek
+  version other than 4.1.3, so the exception is reviewed again when dalek
+  moves. It can't see a `--config` argument or a `cargo +toolchain` in a later
+  step, and the workflows use neither. A known-answer test
+  (`wire_format_matches_version_1`) pins the SPAKE2 messages,
   confirmation tags and first sealed frame, so a future upgrade can't silently
   change the wire format.
 
