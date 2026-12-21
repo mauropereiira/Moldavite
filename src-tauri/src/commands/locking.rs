@@ -20,10 +20,14 @@ use crate::note_file_access::{self, Access};
 use crate::paths::get_notes_dir;
 use crate::security;
 use crate::validation::{
-    is_safe_existing_filename, is_safe_existing_note_path, validate_path_within_base,
+    is_plaintext_note_ref, is_safe_existing_filename, is_safe_existing_note_path,
+    validate_path_within_base,
 };
 
 fn is_valid_note_ref(filename: &str, is_daily: bool, is_weekly: bool) -> bool {
+    if !is_plaintext_note_ref(filename) {
+        return false;
+    }
     if is_daily || is_weekly {
         is_safe_existing_filename(filename)
     } else {

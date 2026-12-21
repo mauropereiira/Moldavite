@@ -324,6 +324,7 @@ fn is_valid_template_note_name(filename: &str, dated: bool) -> bool {
         _ => (None, filename),
     };
     parent.is_none_or(is_safe_existing_note_path)
+        && crate::validation::is_plaintext_note_ref(leaf)
         && is_safe_filename(leaf)
         && is_linkable_note_name(leaf)
 }

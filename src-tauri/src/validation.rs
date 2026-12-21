@@ -159,6 +159,28 @@ pub(crate) fn is_safe_existing_note_path(path: &str) -> bool {
             .all(|part| !part.is_empty() && !part.starts_with('.'))
 }
 
+/// Whether a plaintext note command may address `path`: its last component
+/// must be a `.md` name. A locked note's ciphertext belongs to the locking
+/// commands alone, and a case-insensitive volume (APFS, NTFS) resolves any
+/// spelling of its suffix, `Note.md.LOCKED` included, to `Note.md.locked`, so
+/// a check for the exact `.locked` suffix lets a plaintext save replace it.
+pub(crate) fn is_plaintext_note_ref(path: &str) -> bool {
+    let leaf = path.rsplit('/').next().unwrap_or(path);
+    // NTFS reads `Note.md.locked:x.md` as a stream of the locked file.
+    #[cfg(windows)]
+    if leaf.contains(':') {
+        return false;
+    }
+    leaf.len() > ".md".len() && leaf.ends_with(".md")
+}
+
+/// Whether a file name ends in `.locked` in any letter case.
+pub(crate) fn has_locked_suffix(name: &str) -> bool {
+    name.len() >= ".locked".len()
+        && name.is_char_boundary(name.len() - ".locked".len())
+        && name[name.len() - ".locked".len()..].eq_ignore_ascii_case(".locked")
+}
+
 /// Accept a visible slash-separated path relative to the standalone notes root.
 ///
 /// Each component must be non-empty, non-hidden, and portable to Windows;

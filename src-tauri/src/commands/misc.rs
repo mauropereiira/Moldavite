@@ -194,7 +194,10 @@ fn forge_opener(os: &str, dir: &Path) -> Result<std::process::Command, String> {
 
 fn resolve_note_path_from(root: &Path, note_path: &str) -> Option<PathBuf> {
     let (category, relative) = note_path.split_once('/')?;
-    if !matches!(category, "daily" | "weekly" | "notes") || !is_safe_note_path(relative) {
+    if !matches!(category, "daily" | "weekly" | "notes")
+        || !is_safe_note_path(relative)
+        || !crate::validation::is_plaintext_note_ref(relative)
+    {
         return None;
     }
     Some(root.join(category).join(relative))
@@ -225,8 +228,12 @@ pub(crate) fn set_note_color(
     let (category, relative) = note_path
         .split_once('/')
         .ok_or_else(|| "Invalid note path".to_string())?;
+    if crate::validation::has_locked_suffix(relative) {
+        return Err("Cannot set color on locked note".to_string());
+    }
     if !matches!(category, "daily" | "weekly" | "notes")
         || !crate::validation::is_safe_existing_note_path(relative)
+        || !crate::validation::is_plaintext_note_ref(relative)
     {
         return Err("Invalid note path".to_string());
     }

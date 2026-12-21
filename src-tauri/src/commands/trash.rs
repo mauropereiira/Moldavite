@@ -303,11 +303,12 @@ fn trash_note_on_disk(
     id: &str,
     trashed_at: i64,
 ) -> Result<TrashedNoteMetadata, String> {
-    let valid_source = if bare_filename {
-        is_safe_existing_filename(filename)
-    } else {
-        is_safe_existing_note_path(filename)
-    };
+    let valid_source = crate::validation::is_plaintext_note_ref(filename)
+        && if bare_filename {
+            is_safe_existing_filename(filename)
+        } else {
+            is_safe_existing_note_path(filename)
+        };
     if !valid_source {
         return Err("Invalid filename".to_string());
     }
@@ -1049,9 +1050,12 @@ mod tests {
         let trash = tmp.0.join("trash");
         fs::write(notes.join("plan.md"), "private").unwrap();
         fs::write(notes.join("plan.md.locked"), "locked").unwrap();
-        for name in ["plan.md", "plan.md.locked"] {
+        let result = trash_note_on_disk(&notes, &trash, "plan.md", false, false, false, "1", 0);
+        assert!(result.unwrap_err().contains("unlock"));
+        // The ciphertext's own name is never a plaintext note address.
+        for name in ["plan.md.locked", "plan.md.LOCKED"] {
             let result = trash_note_on_disk(&notes, &trash, name, false, false, false, "1", 0);
-            assert!(result.unwrap_err().contains("unlock"));
+            assert_eq!(result.unwrap_err(), "Invalid filename");
         }
         assert!(notes.join("plan.md").is_file());
         assert!(notes.join("plan.md.locked").is_file());

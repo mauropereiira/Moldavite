@@ -24,19 +24,19 @@ use crate::paths::{
 use crate::persist::{generate_unique_filename, write_atomic};
 use crate::types::{NoteFile, NoteRead, NoteWriteResult};
 use crate::validation::{
-    is_linkable_note_name, is_safe_existing_filename, is_safe_existing_note_path, is_safe_filename,
-    sanitize_note_name, validate_path_within_base, MAX_PORTABLE_FILENAME_LENGTH,
+    has_locked_suffix, is_linkable_note_name, is_plaintext_note_ref, is_safe_existing_filename,
+    is_safe_existing_note_path, is_safe_filename, sanitize_note_name, validate_path_within_base,
+    MAX_PORTABLE_FILENAME_LENGTH,
 };
 
 /// Standalone notes may live in folders and are addressed by a notes/-relative
 /// path; daily and weekly notes are always addressed by a bare filename.
 fn is_valid_existing_note_ref(filename: &str, is_daily: bool, is_weekly: bool) -> bool {
-    // A note is addressed by its plaintext name whether it is locked or not;
-    // the `.locked` ciphertext belongs to the locking commands alone. Accepting
-    // it here would let a save replace an encrypted note with plaintext, since
-    // the "is this locked" probe looks for a `.locked` suffix that such a ref
-    // already carries.
-    if filename.ends_with(".locked") {
+    // A note is addressed by its plaintext name whether it is locked or not.
+    // Accepting the ciphertext's name, in any case, would let a save replace
+    // an encrypted note with plaintext, since the "is this locked" probe looks
+    // for a `.locked` suffix that such a ref already carries.
+    if !is_plaintext_note_ref(filename) {
         return false;
     }
     if is_daily || is_weekly {
@@ -47,6 +47,9 @@ fn is_valid_existing_note_ref(filename: &str, is_daily: bool, is_weekly: bool) -
 }
 
 fn is_valid_new_note_ref(dir: &Path, filename: &str, is_daily: bool, is_weekly: bool) -> bool {
+    if !is_plaintext_note_ref(filename) {
+        return false;
+    }
     if is_daily || is_weekly {
         return is_safe_filename(filename);
     }
@@ -125,13 +128,12 @@ pub(super) fn locked_file_exists(locked: &Path) -> Result<bool, String> {
             let wanted = locked.file_name().ok_or("Missing note name")?;
             for entry in fs::read_dir(parent).map_err(|e| e.to_string())? {
                 let name = entry.map_err(|e| e.to_string())?.file_name();
-                // NTFS matches names without regard to case, as the lookup above did.
-                #[cfg(windows)]
-                let same = name.to_string_lossy().to_lowercase()
-                    == wanted.to_string_lossy().to_lowercase();
-                #[cfg(not(windows))]
-                let same = name == wanted;
-                if same {
+                // NTFS and APFS match names without regard to case, as the
+                // lookup above did. On a case-sensitive volume this can only
+                // over-report a lock, which refuses the write instead of
+                // replacing ciphertext.
+                if name.to_string_lossy().to_lowercase() == wanted.to_string_lossy().to_lowercase()
+                {
                     return Ok(true);
                 }
             }
@@ -688,7 +690,8 @@ where
 }
 
 fn ensure_note_is_writable(path: &Path) -> Result<(), String> {
-    if has_locked_sibling(path) {
+    let name = path.file_name().map(|name| name.to_string_lossy());
+    if !name.is_some_and(|name| is_plaintext_note_ref(&name)) || has_locked_sibling(path) {
         return Err("Note is locked".to_string());
     }
     Ok(())
@@ -1751,10 +1754,10 @@ fn move_note_in(
     note_path: &str,
     to_folder: Option<&str>,
 ) -> Result<(String, String, String, PathBuf), String> {
-    if note_path.ends_with(".locked") {
+    if has_locked_suffix(note_path) {
         return Err("Unlock this note before moving it".into());
     }
-    if !is_safe_existing_note_path(note_path) {
+    if !is_plaintext_note_ref(note_path) || !is_safe_existing_note_path(note_path) {
         return Err("Invalid note path".to_string());
     }
     if let Some(folder) = to_folder {
@@ -3203,6 +3206,44 @@ mod tests {
         ));
         assert!(is_valid_existing_note_ref("secret.md", false, false));
         assert!(is_valid_existing_note_ref("2026-01-01.md", true, false));
+    }
+
+    #[test]
+    fn finding_9_no_letter_case_of_the_locked_suffix_addresses_the_ciphertext() {
+        for alias in [
+            "secret.md.LOCKED",
+            "secret.md.Locked",
+            "Projects/secret.md.lockeD",
+            "secret.md.loc\u{212A}ed",
+            "secret.txt",
+        ] {
+            assert!(!is_valid_existing_note_ref(alias, false, false), "{alias}");
+            assert!(
+                !is_valid_new_note_ref(Path::new("."), alias, false, false),
+                "{alias}"
+            );
+        }
+        assert!(!is_valid_existing_note_ref(
+            "2026-01-01.md.LOCKED",
+            true,
+            false
+        ));
+        assert!(move_note_in(Path::new("."), "secret.md.LOCKED", None)
+            .unwrap_err()
+            .contains("Unlock"));
+
+        // Below the command checks, the write itself refuses such a path, and
+        // on a case-insensitive volume it would otherwise reach the ciphertext.
+        let tmp = TempDir::new("case-alias-locked");
+        let notes = tmp.path().join("notes");
+        fs::create_dir_all(&notes).unwrap();
+        fs::write(notes.join("secret.md.locked"), "ciphertext").unwrap();
+        let alias = notes.join("secret.md.LOCKED");
+        assert!(save_note_with_conflict_in(&notes, &alias, None, "plain", None).is_err());
+        assert_eq!(
+            fs::read_to_string(notes.join("secret.md.locked")).unwrap(),
+            "ciphertext"
+        );
     }
 
     #[test]
