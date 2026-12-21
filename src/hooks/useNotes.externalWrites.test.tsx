@@ -1,11 +1,12 @@
-import { act, renderHook, waitFor } from '@testing-library/react';
+import { act, fireEvent, render, renderHook, screen, waitFor } from '@testing-library/react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import { getLastPersistedMarkdown, readNoteWithMeta } from '@/lib/fileSystem';
+import { getLastPersistedMarkdown, markdownToHtml, readNoteWithMeta } from '@/lib/fileSystem';
 import {
   beginAutosavePathChange,
   commitAutosavePathChange,
   flushPendingAutosave,
   getPendingAutosaveNoteId,
+  registerAutosaveCloseGuard,
 } from '@/lib/autosaveFlush';
 import { useForgeStore } from '@/stores/forgeStore';
 import { useNoteColorsStore } from '@/stores/noteColorsStore';
@@ -27,6 +28,7 @@ vi.mock('@/lib/ipc', () => ({
 import { initializeNotes, useNotes } from './useNotes';
 import { autoSaveTiming, discardPendingAutosaveForNote, useAutoSave } from './useAutoSave';
 import { useTrash } from './useTrash';
+import { ExternalChangeBanner } from '@/components/editor/ExternalChangeBanner';
 
 beforeEach(() => {
   localStorage.clear();
@@ -135,6 +137,101 @@ describe('useNotes external-write bases', () => {
     await waitFor(() => expect(readCount).toBe(2));
 
     expect(getLastPersistedMarkdown(daily.name, true, false)).toBe('editor base');
+  });
+
+  describe('with the conflict dialog open over a held autosave', () => {
+    const synced: Note = {
+      id: 'notes/Synced.md',
+      title: 'Synced',
+      content: markdownToHtml('saved body'),
+      createdAt: new Date(0),
+      updatedAt: new Date(0),
+      isDaily: false,
+      isWeekly: false,
+    };
+    const other: Note = { ...synced, id: 'notes/Other.md', title: 'Other' };
+    const writesOf = (text: string) =>
+      invokeMock.mock.calls.filter(
+        ([command, args]) => command === 'write_note' && String(args?.content).includes(text)
+      );
+
+    async function openDialogOverHeldEdit() {
+      invokeMock.mockImplementation(async (command: string) => {
+        if (command === 'read_note') {
+          return { content: 'their body', color: null, contentHash: 'theirs' };
+        }
+        if (command === 'preserve_buffer_copy') return 'Synced (conflict 2026-12-21 1200).md';
+        if (command === 'write_note') return { contentHash: 'mine', conflictCopy: null };
+        if (command === 'list_notes') return [];
+        return undefined;
+      });
+      useNoteStore.setState({
+        notes: [],
+        openTabs: [synced, other],
+        activeTabId: synced.id,
+        currentNote: synced,
+      });
+      autoSaveTiming.delayMs = 10;
+      const hook = renderHook(() => useAutoSave());
+      render(<ExternalChangeBanner />);
+      act(() => {
+        useNoteStore.getState().updateNoteContent(markdownToHtml('my unsaved words'), synced.id);
+        useNoteStore.getState().markExternallyChanged(synced.id);
+      });
+      await act(() => new Promise((resolve) => setTimeout(resolve, 80)));
+      expect(writesOf('my unsaved words')).toHaveLength(0);
+      return hook;
+    }
+
+    it('Use disk version leaves the disk text, one copy of the edit and no later write of it', async () => {
+      const hook = await openDialogOverHeldEdit();
+
+      fireEvent.click(screen.getByText('Use disk version'));
+      await waitFor(() =>
+        expect(useNoteStore.getState().currentNote?.content).toContain('their body')
+      );
+      await act(() => new Promise((resolve) => setTimeout(resolve, 80)));
+      await act(() => flushPendingAutosave());
+      act(() => useNoteStore.getState().switchTab(other.id));
+      await act(() => new Promise((resolve) => setTimeout(resolve, 80)));
+      hook.unmount();
+
+      const copies = invokeMock.mock.calls.filter(
+        ([command]) => command === 'preserve_buffer_copy'
+      );
+      expect(copies).toHaveLength(1);
+      expect(copies[0][1]).toMatchObject({ filename: 'Synced.md', content: 'my unsaved words' });
+      expect(writesOf('my unsaved words')).toHaveLength(0);
+      expect(getPendingAutosaveNoteId()).toBeNull();
+    });
+
+    it('saves the edit when the user leaves the note with the dialog still open', async () => {
+      const hook = await openDialogOverHeldEdit();
+
+      act(() => useNoteStore.getState().switchTab(other.id));
+      await waitFor(() => expect(writesOf('my unsaved words')).toHaveLength(1));
+      hook.unmount();
+    });
+
+    it('saves the edit when the window closes with the dialog still open', async () => {
+      const hook = await openDialogOverHeldEdit();
+      let close: ((event: { preventDefault: () => void }) => void | Promise<void>) | undefined;
+      const destroy = vi.fn(async () => {});
+      const stop = await registerAutosaveCloseGuard({
+        onCloseRequested: async (handler) => {
+          close = handler;
+          return () => {};
+        },
+        destroy,
+      });
+
+      await act(async () => close?.({ preventDefault: () => {} }));
+      stop();
+      hook.unmount();
+
+      expect(writesOf('my unsaved words')).toHaveLength(1);
+      expect(destroy).toHaveBeenCalledTimes(1);
+    });
   });
 
   it('holds the debounced write while the conflict dialog is open, then saves on Keep my version', async () => {
