@@ -49,6 +49,7 @@ export function NoteColorPicker({
 }: NoteColorPickerProps) {
   const [isOpen, setIsOpen] = useState(false);
   const containerRef = useRef<HTMLDivElement>(null);
+  const buttonRef = useRef<HTMLButtonElement>(null);
   const closeMenus = useCloseMenus();
 
   useEffect(() => {
@@ -69,6 +70,7 @@ export function NoteColorPicker({
     const handleKeyDown = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
         e.preventDefault();
+        if (containerRef.current?.contains(document.activeElement)) buttonRef.current?.focus();
         setIsOpen(false);
       }
     };
@@ -84,6 +86,7 @@ export function NoteColorPicker({
   return (
     <div ref={containerRef} className="relative">
       <button
+        ref={buttonRef}
         onClick={(event) => {
           if (!isOpen) captureImpactOrigin(event.currentTarget);
           setIsOpen(!isOpen);
@@ -91,6 +94,7 @@ export function NoteColorPicker({
         className="toolbar-button"
         title="Note background color"
         aria-label="Change note background color"
+        aria-haspopup="true"
         aria-expanded={isOpen}
       >
         <Palette className="w-4 h-4" />

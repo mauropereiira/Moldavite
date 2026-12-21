@@ -47,6 +47,22 @@ describe('useFocusTrap', () => {
     expect(document.activeElement).toBe(screen.getByLabelText('field'));
   });
 
+  it('leaves focus on a button the dialog focused itself as it mounted', async () => {
+    function ButtonHarness() {
+      const ref = useRef<HTMLDivElement | null>(null);
+      useFocusTrap(ref, true);
+      return (
+        <div ref={ref} tabIndex={-1}>
+          <button>close</button>
+          <button autoFocus>cancel</button>
+        </div>
+      );
+    }
+    render(<ButtonHarness />);
+    await new Promise((r) => requestAnimationFrame(() => r(null)));
+    expect(document.activeElement).toBe(screen.getByText('cancel'));
+  });
+
   // The phone's Index closes as a new note hands its title the focus, which
   // keeps the keyboard up; restoring the focus from before would drop it.
   it('leaves focus that an action moved outside the trap where it went', async () => {

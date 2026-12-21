@@ -24,6 +24,10 @@ function rule(selector: string): string {
 }
 
 describe('index.css', () => {
+  it('defines the shell height on every platform, so desktop needs no fallback for it', () => {
+    expect(CSS).toMatch(/:root \{[^}]*--app-height: 100vh;/);
+  });
+
   it("squares Tailwind's bare rounded utility, which ignores the radius tokens", () => {
     expect(rule('.rounded')).toContain('border-radius: 0');
   });

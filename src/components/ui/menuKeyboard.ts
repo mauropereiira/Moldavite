@@ -1,10 +1,16 @@
-const ITEM = '[role="menuitem"]:not(:disabled):not([aria-disabled="true"])';
+const ENABLED = ':not(:disabled):not([aria-disabled="true"])';
+const ITEM = ['[role="menuitem"]', '[aria-haspopup] button', 'button[aria-haspopup]']
+  .map((selector) => selector + ENABLED)
+  .join(', ');
 
-/** The enabled items of `menu` itself, leaving out those of a menu nested in it. */
+/**
+ * The enabled items of `menu` itself: its own choices and the rows that open
+ * a menu nested in it, leaving out that nested menu's items.
+ */
 export function menuItems(menu: HTMLElement): HTMLElement[] {
-  return Array.from(menu.querySelectorAll<HTMLElement>(ITEM)).filter(
-    (item) => item.closest('[role="menu"]') === menu
-  );
+  return Array.from(menu.querySelectorAll<HTMLElement>(ITEM))
+    .filter((item) => item.closest('[role="menu"]') === menu)
+    .sort((a, b) => (a.compareDocumentPosition(b) & Node.DOCUMENT_POSITION_FOLLOWING ? -1 : 1));
 }
 
 /** Moves focus for an arrow, Home or End key. Returns whether the key was one of those. */

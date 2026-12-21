@@ -61,6 +61,38 @@ export function Layout() {
   const isMobile = isMobilePlatform();
   useVisualViewportHeight();
 
+  const [shell, setShell] = useState<HTMLDivElement | null>(null);
+  const windowWidth = useElementWidth(shell);
+
+  // A column wider than this folds both columns away, and their resize handles
+  // with them, leaving no way to narrow it again.
+  const widestLeft =
+    windowWidth === null
+      ? LEFT_SIDEBAR_MAX
+      : Math.max(
+          LEFT_SIDEBAR_MIN,
+          Math.min(
+            LEFT_SIDEBAR_MAX,
+            windowWidth -
+              RAIL_WIDTH -
+              EDITOR_MIN_WIDTH -
+              (agendaMode === 'pinned' ? rightPanelWidth : 0)
+          )
+        );
+  const widestRight =
+    windowWidth === null
+      ? RIGHT_PANEL_MAX
+      : Math.max(
+          RIGHT_PANEL_MIN,
+          Math.min(
+            RIGHT_PANEL_MAX,
+            windowWidth -
+              RAIL_WIDTH -
+              EDITOR_MIN_WIDTH -
+              (indexMode === 'pinned' ? sidebarWidth : 0)
+          )
+        );
+
   const [isResizing, setIsResizing] = useState<ResizeTarget>(null);
   const [isHovering, setIsHovering] = useState<ResizeTarget>(null);
   const startXRef = useRef(0);
@@ -88,19 +120,19 @@ export function Layout() {
 
       if (isResizing === 'left') {
         const newWidth = Math.min(
-          LEFT_SIDEBAR_MAX,
+          widestLeft,
           Math.max(LEFT_SIDEBAR_MIN, startWidthRef.current + delta)
         );
         setSidebarWidth(newWidth);
       } else if (isResizing === 'right') {
         const newWidth = Math.min(
-          RIGHT_PANEL_MAX,
+          widestRight,
           Math.max(RIGHT_PANEL_MIN, startWidthRef.current - delta)
         );
         setRightPanelWidth(newWidth);
       }
     },
-    [isResizing, railOnRight, setSidebarWidth, setRightPanelWidth]
+    [isResizing, railOnRight, setSidebarWidth, setRightPanelWidth, widestLeft, widestRight]
   );
 
   const handleMouseUp = useCallback(() => {
@@ -142,8 +174,6 @@ export function Layout() {
    * columns are still "pinned", just not showing — so the user's own choice
    * survives the resize, which is what `unfoldForWideWindow` restores.
    */
-  const [shell, setShell] = useState<HTMLDivElement | null>(null);
-  const windowWidth = useElementWidth(shell);
   const tabletSplit = isMobile && isTabletPlatform() && windowWidth !== null && windowWidth >= 700;
   const leftWidth = isMobile ? 280 : sidebarWidth;
 
@@ -193,8 +223,8 @@ export function Layout() {
   const resizeByKey = (target: Exclude<ResizeTarget, null>) => (e: React.KeyboardEvent) => {
     const [width, min, max, setWidth] =
       target === 'left'
-        ? ([sidebarWidth, LEFT_SIDEBAR_MIN, LEFT_SIDEBAR_MAX, setSidebarWidth] as const)
-        : ([rightPanelWidth, RIGHT_PANEL_MIN, RIGHT_PANEL_MAX, setRightPanelWidth] as const);
+        ? ([sidebarWidth, LEFT_SIDEBAR_MIN, widestLeft, setSidebarWidth] as const)
+        : ([rightPanelWidth, RIGHT_PANEL_MIN, widestRight, setRightPanelWidth] as const);
     // The same directions as a drag: the handle moves with the arrow.
     const grows = (target === 'left') !== railOnRight ? 'ArrowRight' : 'ArrowLeft';
     let next: number;
@@ -213,8 +243,8 @@ export function Layout() {
 
   const resetWidth = (target: Exclude<ResizeTarget, null>) => () =>
     target === 'left'
-      ? setSidebarWidth(LEFT_SIDEBAR_DEFAULT)
-      : setRightPanelWidth(RIGHT_PANEL_DEFAULT);
+      ? setSidebarWidth(Math.min(widestLeft, LEFT_SIDEBAR_DEFAULT))
+      : setRightPanelWidth(Math.min(widestRight, RIGHT_PANEL_DEFAULT));
 
   const resizeHandles = (target: Exclude<ResizeTarget, null>, edge: 'left' | 'right') => (
     <>
@@ -224,7 +254,7 @@ export function Layout() {
         aria-label={target === 'left' ? 'Resize Index' : 'Resize Agenda'}
         aria-valuenow={target === 'left' ? sidebarWidth : rightPanelWidth}
         aria-valuemin={target === 'left' ? LEFT_SIDEBAR_MIN : RIGHT_PANEL_MIN}
-        aria-valuemax={target === 'left' ? LEFT_SIDEBAR_MAX : RIGHT_PANEL_MAX}
+        aria-valuemax={target === 'left' ? widestLeft : widestRight}
         tabIndex={0}
         onKeyDown={resizeByKey(target)}
         onDoubleClick={resetWidth(target)}

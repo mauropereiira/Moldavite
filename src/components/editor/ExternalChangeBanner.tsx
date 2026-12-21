@@ -11,6 +11,7 @@ import { flushPendingAutosave, resetAutosaveBaseline } from '@/lib/autosaveFlush
 import { useNoteStore } from '@/stores/noteStore';
 import { ConfirmDialog } from '@/components/ui';
 import { isLooseNote } from '@/lib/looseId';
+import { noteBackendAddress } from '@/lib/cloudNotes';
 
 export function ExternalChangeBanner() {
   const currentNote = useNoteStore((state) => state.currentNote);
@@ -22,13 +23,7 @@ export function ExternalChangeBanner() {
     return null;
   }
 
-  const filename = currentNote.isDaily
-    ? `${currentNote.date}.md`
-    : currentNote.isWeekly
-      ? `${currentNote.week}.md`
-      : currentNote.id.startsWith('notes/')
-        ? currentNote.id.slice('notes/'.length)
-        : `${currentNote.title}.md`;
+  const { filename } = noteBackendAddress(currentNote);
   const client = externallyChanged.get(currentNote.id);
 
   const keepBuffer = async () => {

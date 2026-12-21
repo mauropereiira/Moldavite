@@ -92,6 +92,54 @@ describe('Toast timing', () => {
   });
 });
 
+describe('Toast held two ways at once', () => {
+  const error = {
+    id: 'toast-3',
+    type: 'error' as const,
+    message: 'Failed to save',
+    duration: 4000,
+  };
+  const wait = (ms: number) =>
+    act(() => {
+      vi.advanceTimersByTime(ms);
+    });
+
+  it('stays while Dismiss has keyboard focus, even after the pointer leaves', () => {
+    vi.useFakeTimers();
+    const onDismiss = vi.fn();
+    render(<Toast toast={error} onDismiss={onDismiss} />);
+    const toast = screen.getByRole('alert');
+    const dismiss = screen.getByRole('button', { name: 'Dismiss' });
+
+    fireEvent.mouseEnter(toast);
+    fireEvent.focus(dismiss);
+    fireEvent.mouseLeave(toast);
+    wait(60_000);
+    wait(1000);
+    expect(onDismiss).not.toHaveBeenCalled();
+
+    fireEvent.blur(dismiss);
+    wait(4000);
+    wait(1000);
+    expect(onDismiss).toHaveBeenCalledWith('toast-3');
+  });
+
+  it('stays while the pointer is over it, even after focus leaves', () => {
+    vi.useFakeTimers();
+    const onDismiss = vi.fn();
+    render(<Toast toast={error} onDismiss={onDismiss} />);
+    const toast = screen.getByRole('alert');
+    const dismiss = screen.getByRole('button', { name: 'Dismiss' });
+
+    fireEvent.focus(dismiss);
+    fireEvent.mouseEnter(toast);
+    fireEvent.blur(dismiss);
+    wait(60_000);
+    wait(1000);
+    expect(onDismiss).not.toHaveBeenCalled();
+  });
+});
+
 describe('Toast announcement', () => {
   it('interrupts for an error and waits its turn for a success', () => {
     const { rerender } = render(

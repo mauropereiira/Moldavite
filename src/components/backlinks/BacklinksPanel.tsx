@@ -54,7 +54,12 @@ export function BacklinksPanel() {
   // Toggling isSaving gives us a natural "after every save" refresh trigger.
   // We rely on the hook's internal debounce (500ms) to coalesce bursts.
   const refreshKey = `${filename ?? ''}:${isSaving ? '1' : '0'}`;
-  const { backlinks, loading } = useBacklinks(filename, refreshKey);
+  const { backlinks: indexed, loading } = useBacklinks(filename, refreshKey);
+  const backlinks = useMemo(() => {
+    if (!indexed.length) return indexed;
+    const readable = new Set(notes.filter((note) => !note.isLocked).map((note) => note.path));
+    return indexed.filter((link) => readable.has(link.fromPath));
+  }, [indexed, notes]);
   // Also refresh Related after a (re)index completes: indexedCount changes.
   const { related, loading: relatedLoading } = useRelatedNotes(
     relPath,
@@ -64,7 +69,7 @@ export function BacklinksPanel() {
 
   const handleRowClick = (bl: Backlink) => {
     const target: NoteFile | undefined = notes.find((n) => n.path === bl.fromPath);
-    if (target) {
+    if (target && !target.isLocked) {
       loadNote(target);
     }
   };

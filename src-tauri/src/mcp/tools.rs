@@ -16,7 +16,7 @@ use serde_json::{json, Value};
 use walkdir::WalkDir;
 
 use crate::activity_log::Action;
-use crate::commands::notes::{save_markdown_with_conflict_using, sha256_hex};
+use crate::commands::notes::{save_markdown_with_conflict_using, sha256_hex, with_note_write_lock};
 use crate::commands::search::search_notes_content_in;
 use crate::persist::write_atomic;
 use crate::validation::{
@@ -334,21 +334,18 @@ impl ToolContext {
         let rel = validated_new_note_path(required_string(arguments, "path")?)?;
         let content = required_string(arguments, "content")?;
         let path = self.prepare_note_destination(forge_root, &rel)?;
-        if locked_path(&path).exists() {
-            return Err("Refusing to create a locked note".to_string());
-        }
-        if path.exists() {
-            return Err("Note already exists; use write_note to replace it".to_string());
-        }
-        self.write_agent_note(forge_root, &rel, content, || {
-            write_atomic(&path, content.as_bytes(), Some(0o600))
+        with_note_write_lock(forge_root, &path, || {
+            if crate::persist::name_is_taken(forge_root, &rel) {
+                return Err("Note already exists; use write_note to replace it".to_string());
+            }
+            self.write_agent_note(forge_root, &rel, content, || {
+                write_atomic(&path, content.as_bytes(), Some(0o600))
+            })
         })?;
         self.note_changed(forge_root, &rel, Action::Created);
         Ok(json!({ "path": rel, "created": true }))
     }
 
-    /// This append-only contract intentionally carries no base hash. A concurrent
-    /// full-file write can still interleave with its read-modify-write sequence.
     fn append_to_daily_note(&self, forge_root: &Path, arguments: &Value) -> Result<Value, String> {
         let content = required_string(arguments, "content")?;
         let date = match arguments.get("date") {
@@ -362,22 +359,20 @@ impl ToolContext {
         };
         let rel = format!("daily/{}.md", date.format("%Y-%m-%d"));
         let path = self.prepare_note_destination(forge_root, &rel)?;
-        if locked_path(&path).exists() {
-            return Err("Refusing to append to a locked note".to_string());
-        }
-        let created = !path.exists();
-        let mut existing = if !created {
-            fs::read_to_string(&path)
-                .map_err(|error| format!("Failed to read daily note: {error}"))?
-        } else {
-            String::new()
-        };
-        if !existing.is_empty() && !existing.ends_with('\n') {
-            existing.push('\n');
-        }
-        existing.push_str(content);
-        self.write_agent_note(forge_root, &rel, &existing, || {
-            write_atomic(&path, existing.as_bytes(), Some(0o600))
+        let created = with_note_write_lock(forge_root, &path, || {
+            let (mut existing, created) = match fs::read_to_string(&path) {
+                Ok(text) => (text, false),
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => (String::new(), true),
+                Err(error) => return Err(format!("Failed to read daily note: {error}")),
+            };
+            if !existing.is_empty() && !existing.ends_with('\n') {
+                existing.push('\n');
+            }
+            existing.push_str(content);
+            self.write_agent_note(forge_root, &rel, &existing, || {
+                write_atomic(&path, existing.as_bytes(), Some(0o600))
+            })?;
+            Ok(created)
         })?;
         self.note_changed(
             forge_root,
@@ -398,14 +393,19 @@ impl ToolContext {
         // Resolve through the permissive existing-note check: a note already on
         // disk may carry a name we would refuse to create today.
         let path = self.checked_existing_note(forge_root, &rel)?;
-        let conflict_copy =
-            save_markdown_with_conflict_using(&path, base_hash, content, |path, serialized| {
+        let conflict_copy = save_markdown_with_conflict_using(
+            forge_root,
+            &path,
+            base_hash,
+            content,
+            |path, serialized| {
                 self.write_agent_note(forge_root, &rel, serialized, || {
                     write_atomic(path, serialized.as_bytes(), Some(0o600))
                 })
-            })?
-            .conflict
-            .map(|(conflict_name, _)| conflict_name);
+            },
+        )?
+        .conflict
+        .map(|(conflict_name, _)| conflict_name);
         self.note_changed(forge_root, &rel, Action::Edited);
         if let Some(conflict_name) = conflict_copy.as_deref() {
             let copy = match rel.rsplit_once('/') {

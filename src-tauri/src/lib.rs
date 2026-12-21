@@ -77,6 +77,7 @@ pub(crate) mod wordpress;
 pub(crate) mod backlinks_index;
 pub(crate) mod cloud_forge;
 pub(crate) mod commands;
+pub(crate) mod note_colors;
 pub(crate) mod paths;
 pub(crate) mod persist;
 /// Persistent keyword search: one SQLite FTS5 index per Forge.
@@ -383,6 +384,10 @@ pub fn run() {
                 plugin_safety::has_safe_mode_flag(&std::env::args().collect::<Vec<_>>()),
             ));
             cloud_forge::initialize(app.handle().clone());
+            #[cfg(target_os = "ios")]
+            if let Ok(cache) = app.path().app_cache_dir() {
+                commands::export_import::sweep_stale_exports(&cache);
+            }
             // Register before WebView hydration. Live URLs wake the frontend;
             // cold-start URLs remain queued until React drains them.
             let app_handle = app.handle().clone();
@@ -665,6 +670,7 @@ pub fn run() {
             get_note_color,
             set_note_color,
             get_all_note_colors,
+            note_colors::get_note_colors,
             // Binary file write (PDF export)
             write_binary_file,
             // Settings JSON export / import

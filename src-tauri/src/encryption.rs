@@ -11,8 +11,8 @@
 //! does not. Temporary key material is zeroized as soon as the cipher exists.
 
 use aes_gcm::{
-    aead::{Aead, KeyInit, Payload},
-    Aes256Gcm, Nonce,
+    aead::{Aead, AeadInPlace, KeyInit, Payload},
+    Aes256Gcm, Nonce, Tag,
 };
 use argon2::{
     password_hash::{PasswordHasher, SaltString},
@@ -20,9 +20,11 @@ use argon2::{
 };
 use base64::{engine::general_purpose::STANDARD as BASE64, Engine};
 use rand::rngs::OsRng;
-use zeroize::Zeroize;
+use std::ops::Range;
+use zeroize::{Zeroize, Zeroizing};
 
 const NONCE_LENGTH: usize = 12;
+const TAG_LENGTH: usize = 16;
 const NOTE_FORMAT_V2: &str = "v2";
 const NOTE_FORMAT_V3: &str = "v3";
 const NOTE_AAD_DOMAIN: &[u8] = b"moldavite-note-v2\0";
@@ -193,6 +195,10 @@ fn decrypt_payload(
 /// its original parameters rather than risking collision with the V2/V3
 /// prefix namespace used by note locks (see `decrypt_note_content`'s legacy
 /// fallback, which calls this function directly).
+///
+/// Backups are now written by [`encrypt_content_in_place`]; this stays as
+/// the reference the tests hold that format to.
+#[cfg(test)]
 pub fn encrypt_content(content: &str, password: &str) -> Result<String, String> {
     encrypt_payload(content, password, &[], None, &legacy_argon2())
 }
@@ -212,6 +218,137 @@ pub fn decrypt_content(encrypted: &str, password: &str) -> Result<String, String
         &[],
         &legacy_argon2(),
     )
+}
+
+/// Length of the `salt$nonce$` prefix [`encrypt_content_in_place`] writes:
+/// a 16-byte salt and a 12-byte nonce, both base64.
+pub const SEALED_PREFIX_LEN: usize = 22 + 1 + 16 + 1;
+
+/// Total length of the legacy format for a plaintext of `len` bytes.
+pub fn sealed_len(len: usize) -> usize {
+    SEALED_PREFIX_LEN + base64::encoded_len(len + TAG_LENGTH, true).expect("backup length overflow")
+}
+
+const BASE64_CHUNK: usize = 3 * 1024;
+const BASE64_TEXT_CHUNK: usize = 4 * 1024;
+
+/// Base64-encodes `buf[..len]` over itself, returning the encoded length.
+/// `buf` must hold the encoded length. Chunks run from the end so each one
+/// only overwrites input that has already been encoded.
+pub fn encode_base64_in_place(buf: &mut [u8], len: usize) -> usize {
+    let encoded = base64::encoded_len(len, true).expect("backup length overflow");
+    assert!(buf.len() >= encoded, "base64 buffer too small");
+    let mut input = Zeroizing::new([0u8; BASE64_CHUNK]);
+    for index in (0..len.div_ceil(BASE64_CHUNK)).rev() {
+        let start = index * BASE64_CHUNK;
+        let end = (start + BASE64_CHUNK).min(len);
+        input[..end - start].copy_from_slice(&buf[start..end]);
+        BASE64
+            .encode_slice(&input[..end - start], &mut buf[index * BASE64_TEXT_CHUNK..])
+            .expect("base64 buffer too small");
+    }
+    encoded
+}
+
+/// Decodes the padded base64 in `buf[source]` to `buf[destination..]`,
+/// returning the decoded length. `destination` must not be after
+/// `source.start`, so every write lands on text that was already read.
+pub fn decode_base64_in_place(
+    buf: &mut [u8],
+    source: Range<usize>,
+    destination: usize,
+) -> Result<usize, base64::DecodeSliceError> {
+    assert!(destination <= source.start);
+    let mut output = Zeroizing::new([0u8; BASE64_CHUNK]);
+    let mut written = destination;
+    let mut read = source.start;
+    while read < source.end {
+        let end = (read + BASE64_TEXT_CHUNK).min(source.end);
+        let decoded = BASE64.decode_slice(&buf[read..end], &mut output[..])?;
+        if end < source.end && decoded != BASE64_CHUNK {
+            return Err(base64::DecodeError::InvalidPadding.into());
+        }
+        buf[written..written + decoded].copy_from_slice(&output[..decoded]);
+        written += decoded;
+        read = end;
+    }
+    Ok(written - destination)
+}
+
+/// Encrypts `buf[SEALED_PREFIX_LEN..][..len]` into the legacy
+/// `salt$nonce$ciphertext` format over the same buffer, byte for byte what
+/// [`encrypt_content`] returns for that plaintext, without a second copy.
+/// `buf` must hold [`sealed_len`]`(len)` bytes; returns that length.
+pub fn encrypt_content_in_place(
+    buf: &mut [u8],
+    len: usize,
+    password: &str,
+) -> Result<usize, String> {
+    let total = sealed_len(len);
+    if buf.len() < total {
+        return Err("Encryption buffer too small".to_string());
+    }
+    let salt = SaltString::generate(&mut OsRng);
+    let cipher = cipher_from_password(password, &salt, &legacy_argon2())?;
+    let mut nonce_bytes = [0u8; NONCE_LENGTH];
+    rand::Rng::fill(&mut OsRng, &mut nonce_bytes);
+    let body = &mut buf[SEALED_PREFIX_LEN..total];
+    let tag = cipher
+        .encrypt_in_place_detached(Nonce::from_slice(&nonce_bytes), &[], &mut body[..len])
+        .map_err(|e| format!("Encryption failed: {}", e))?;
+    body[len..len + TAG_LENGTH].copy_from_slice(&tag);
+    encode_base64_in_place(body, len + TAG_LENGTH);
+    let prefix = format!("{}${}$", salt.as_str(), BASE64.encode(nonce_bytes));
+    nonce_bytes.zeroize();
+    if prefix.len() != SEALED_PREFIX_LEN {
+        return Err("Unexpected salt length".to_string());
+    }
+    buf[..SEALED_PREFIX_LEN].copy_from_slice(prefix.as_bytes());
+    Ok(total)
+}
+
+/// Decrypts the legacy `salt$nonce$ciphertext` format held in `buf` over
+/// the same buffer, accepting exactly what [`decrypt_content`] accepts. The
+/// plaintext ends up at `buf[..returned length]`.
+pub fn decrypt_content_in_place(buf: &mut [u8], password: &str) -> Result<usize, String> {
+    let invalid = || "Invalid encrypted format".to_string();
+    let first = buf.iter().position(|&b| b == b'$').ok_or_else(invalid)?;
+    let second = first
+        + 1
+        + buf[first + 1..]
+            .iter()
+            .position(|&b| b == b'$')
+            .ok_or_else(invalid)?;
+    if buf[second + 1..].contains(&b'$') {
+        return Err(invalid());
+    }
+    let mut nonce_bytes = BASE64
+        .decode(&buf[first + 1..second])
+        .map_err(|e| format!("Failed to decode nonce: {}", e))?;
+    let salt = std::str::from_utf8(&buf[..first])
+        .map_err(|e| e.to_string())
+        .and_then(|salt| SaltString::from_b64(salt).map_err(|e| e.to_string()))
+        .map_err(|e| format!("Failed to parse salt: {}", e))?;
+    let ciphertext_len = decode_base64_in_place(buf, second + 1..buf.len(), 0)
+        .map_err(|e| format!("Failed to decode ciphertext: {}", e))?;
+    let cipher = cipher_from_password(password, &salt, &legacy_argon2())?;
+    if nonce_bytes.len() != NONCE_LENGTH {
+        nonce_bytes.zeroize();
+        return Err("Invalid nonce length".to_string());
+    }
+    let failed = || "Decryption failed - wrong password or corrupted data".to_string();
+    let plaintext_len = ciphertext_len.checked_sub(TAG_LENGTH).ok_or_else(failed)?;
+    let (body, tag) = buf[..ciphertext_len].split_at_mut(plaintext_len);
+    let result = cipher
+        .decrypt_in_place_detached(
+            Nonce::from_slice(&nonce_bytes),
+            &[],
+            body,
+            Tag::from_slice(tag),
+        )
+        .map_err(|_| failed());
+    nonce_bytes.zeroize();
+    result.map(|()| plaintext_len)
 }
 
 fn note_aad(note_id: &str) -> Vec<u8> {
@@ -396,5 +533,74 @@ mod tests {
             decrypt_note_content(&relocked, password, note_id).unwrap(),
             content
         );
+    }
+
+    #[test]
+    fn base64_in_place_matches_the_standard_engine_across_chunks() {
+        for len in [0, 1, 2, 3, 3071, 3072, 3073, 6144, 9217, 20_000] {
+            let input: Vec<u8> = (0..len).map(|i| (i * 7 + 3) as u8).collect();
+            let expected = BASE64.encode(&input);
+            let mut buf = input.clone();
+            buf.resize(expected.len(), 0);
+            assert_eq!(encode_base64_in_place(&mut buf, len), expected.len());
+            assert_eq!(buf, expected.as_bytes());
+
+            let mut shifted = vec![b'#'; 5];
+            shifted.extend_from_slice(expected.as_bytes());
+            let decoded = decode_base64_in_place(&mut shifted, 5..5 + expected.len(), 0).unwrap();
+            assert_eq!(&shifted[..decoded], input.as_slice());
+        }
+    }
+
+    #[test]
+    fn base64_in_place_rejects_what_the_standard_engine_rejects() {
+        let mut padded_mid_stream = b"QQ==".to_vec();
+        padded_mid_stream.extend(std::iter::repeat_n(b'Q', BASE64_TEXT_CHUNK));
+        let mut cases = vec![padded_mid_stream, b"QQ".to_vec(), b"QQ=Q".to_vec()];
+        let mut chunk_ends_padded = vec![b'Q'; BASE64_TEXT_CHUNK - 4];
+        chunk_ends_padded.extend_from_slice(b"QQ==QUFB");
+        cases.push(chunk_ends_padded);
+        for mut case in cases {
+            assert!(BASE64.decode(&case).is_err());
+            let len = case.len();
+            assert!(decode_base64_in_place(&mut case, 0..len, 0).is_err());
+        }
+    }
+
+    #[test]
+    fn in_place_backup_encryption_is_the_legacy_format() {
+        for len in [0, 1, 5000] {
+            let content: String = (0..len).map(|i| (b'a' + (i % 26) as u8) as char).collect();
+            let mut buf = vec![0u8; sealed_len(len)];
+            buf[SEALED_PREFIX_LEN..SEALED_PREFIX_LEN + len].copy_from_slice(content.as_bytes());
+            assert_eq!(
+                encrypt_content_in_place(&mut buf, len, "pw").unwrap(),
+                buf.len()
+            );
+            let sealed = String::from_utf8(buf.clone()).unwrap();
+            assert_eq!(decrypt_content(&sealed, "pw").unwrap(), content);
+
+            let mut old = encrypt_content(&content, "pw").unwrap().into_bytes();
+            assert_eq!(old.len(), sealed_len(len));
+            let plain = decrypt_content_in_place(&mut old, "pw").unwrap();
+            assert_eq!(&old[..plain], content.as_bytes());
+
+            assert!(decrypt_content_in_place(&mut buf, "wrong").is_err());
+        }
+    }
+
+    #[test]
+    fn in_place_backup_decryption_rejects_malformed_input() {
+        let sealed = encrypt_content("body", "pw").unwrap();
+        for bad in [
+            sealed.replacen('$', "", 1),
+            format!("{sealed}$"),
+            format!("{sealed}\n"),
+            sealed[..sealed.len() - 4].to_string(),
+            String::new(),
+        ] {
+            assert!(decrypt_content(&bad, "pw").is_err());
+            assert!(decrypt_content_in_place(&mut bad.into_bytes(), "pw").is_err());
+        }
     }
 }

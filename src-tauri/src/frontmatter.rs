@@ -46,7 +46,7 @@ fn strip_bom(input: &str) -> &str {
     input.strip_prefix('\u{FEFF}').unwrap_or(input)
 }
 
-pub(crate) fn split_frontmatter(raw: &str) -> Option<(&str, &str)> {
+fn split_frontmatter(raw: &str) -> Option<(&str, &str)> {
     let text = strip_bom(raw);
     let rest = text
         .strip_prefix("---\r\n")

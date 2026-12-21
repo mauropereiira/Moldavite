@@ -6,15 +6,20 @@
 //! backups wrap the archive as one authenticated payload and keep passwords and
 //! plaintext buffers in zeroizing containers where possible.
 
+use std::collections::HashMap;
 use std::fs;
 use std::io::{Read as IoRead, Seek, Write as IoWrite};
 use std::path::Path;
 use std::path::PathBuf;
 use std::sync::Arc;
+use unicode_normalization::UnicodeNormalization;
 use walkdir::WalkDir;
 use zeroize::Zeroizing;
 use zip::write::SimpleFileOptions;
 use zip::ZipArchive;
+
+#[path = "transfer_publish.rs"]
+mod transfer_publish;
 
 use crate::backlinks_index::BacklinksIndex;
 use crate::encryption;
@@ -66,6 +71,25 @@ struct PreparedExport {
 impl Drop for PreparedExport {
     fn drop(&mut self) {
         let _ = fs::remove_dir_all(&self.directory);
+    }
+}
+
+/// A share sheet the app was killed behind never drops its guard; nothing is
+/// being shared at launch, so every staged export left in the cache is stale.
+#[cfg(any(target_os = "ios", test))]
+pub(crate) fn sweep_stale_exports(cache: &Path) {
+    let Ok(entries) = fs::read_dir(cache) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let stale = entry
+            .file_name()
+            .to_string_lossy()
+            .starts_with("moldavite-export-")
+            && entry.file_type().is_ok_and(|kind| kind.is_dir());
+        if stale {
+            let _ = fs::remove_dir_all(entry.path());
+        }
     }
 }
 
@@ -131,7 +155,8 @@ fn prepare_mobile_export(
         }
         MobileExport::Note { path } => {
             let source = export_note_source(notes, &path)?;
-            let content = fs::read(source).map_err(|e| e.to_string())?;
+            let content =
+                with_unlocked_source(&source, || fs::read(&source).map_err(|e| e.to_string()))?;
             crate::persist::write_atomic(&prepared.file, &content, Some(0o600))?;
         }
         MobileExport::Selection { paths } => {
@@ -190,7 +215,9 @@ fn export_selected_mobile_notes(
     let mut archive = zip::ZipWriter::new(file);
     let mut inventory = Inventory::default();
     for (relative, source) in paths.iter().zip(sources) {
-        add_file(&mut archive, &mut inventory, &source, relative)?;
+        with_unlocked_source(&source, || {
+            add_file(&mut archive, &mut inventory, &source, relative)
+        })?;
     }
     inventory.mark(&mut archive, "selection")?;
     archive
@@ -251,6 +278,23 @@ fn is_acceptable_entry_name(name: &str) -> bool {
     has_safe_relative_path_syntax(name)
 }
 
+fn archive_path_allowed(rest: &str, windows: bool) -> bool {
+    crate::validation::is_safe_existing_note_path(rest)
+        && rest.split('/').all(|part| {
+            if part.chars().any(|c| c.is_control() || matches!(c, '\u{061c}' | '\u{200e}' | '\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}')) {
+                return false;
+            }
+            if !windows {
+                return true;
+            }
+            let stem = part.split('.').next().unwrap_or_default().trim_end_matches(' ');
+            !part.ends_with(['.', ' '])
+                && !part.contains([':', '*', '?', '"', '<', '>', '|'])
+                && !crate::validation::is_windows_reserved(stem)
+                && !matches!(stem.to_ascii_uppercase().as_str(), "CONIN$" | "CONOUT$" | "COM¹" | "COM²" | "COM³" | "LPT¹" | "LPT²" | "LPT³")
+        })
+}
+
 /// Existing-name rules, not portable ones: a backup holds whatever names the
 /// Forge had (`Q3: plan.md`), so it must import them back. Hidden and `..`
 /// components stay refused.
@@ -260,8 +304,8 @@ fn validated_archive_destination(notes_dir: &Path, name: &str) -> Option<(String
     }
     let (subdir, rest) = name.split_once('/')?;
     if !TREES.contains(&subdir)
-        || (cfg!(windows) && !crate::validation::is_safe_note_path(rest))
-        || !crate::validation::is_safe_existing_note_path(rest)
+        || (matches!(subdir, "daily" | "weekly") && rest.contains('/'))
+        || !archive_path_allowed(rest, cfg!(windows))
     {
         return None;
     }
@@ -295,12 +339,23 @@ fn ensure_import_parent(notes_dir: &Path, destination: &Path) -> Result<(), Stri
 
 const TREES: [&str; 5] = ["daily", "weekly", "notes", "images", "templates"];
 const MARKER: &str = "moldavite-archive.json\n";
+/// The same on every platform, so a backup made on one device opens on all
+/// of them. Export and import peak at about the backup's size plus 40 MiB
+/// (`mobile_backup_peak_memory`: 537 MiB for a 500 MiB backup), well inside
+/// the roughly 2 GB an iPhone 11-class device allows before jetsam.
 const MAX_BACKUP_BYTES: u64 = 512 * 1024 * 1024;
+const BACKUP_TOO_LARGE_TO_EXPORT: &str =
+    "This Forge is too large for an encrypted backup (512 MB at most). Export a ZIP instead.";
+const BACKUP_TOO_LARGE_TO_OPEN: &str =
+    "This encrypted backup is too large to open (512 MB at most).";
+const MAX_DIRECTORY_BYTES: u64 = 16 * 1024 * 1024;
 
 #[derive(Default)]
 struct Inventory {
     counts: ImportResult,
     entries: usize,
+    directory_bytes: u64,
+    folders: DirectoryNames,
 }
 
 impl Inventory {
@@ -311,6 +366,11 @@ impl Inventory {
                 "Archive has too many entries (maximum {MAX_ARCHIVE_ENTRIES})"
             ));
         }
+        self.directory_bytes += 46 + name.len() as u64;
+        if self.directory_bytes > MAX_DIRECTORY_BYTES {
+            return Err("ZIP central directory too large".into());
+        }
+        self.folders.check(name)?;
         if size > MAX_ENTRY_UNCOMPRESSED_SIZE {
             return Err(format!(
                 "Archive entry '{name}' exceeds per-file size limit"
@@ -340,7 +400,7 @@ impl Inventory {
     ) -> Result<(), String> {
         let marker = serde_json::json!({
             "version": 1, "kind": kind, "appVersion": env!("CARGO_PKG_VERSION"),
-            "created": chrono::Utc::now().to_rfc3339(), "counts": self.counts, "entries": self.entries
+            "created": chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Secs, true), "counts": self.counts, "entries": self.entries
         });
         zip.set_comment(format!("{MARKER}{marker}"))
             .map_err(|e| e.to_string())
@@ -438,6 +498,51 @@ fn write_archive<W: IoWrite + Seek>(writer: W, notes: &Path) -> Result<(), Strin
     Ok(())
 }
 
+pub(super) fn read_export_source(source: &Path) -> Result<String, String> {
+    if crate::cloud_forge::is_remote_only(source) {
+        return Err(crate::cloud_forge::NOT_DOWNLOADED.into());
+    }
+    crate::note_file_access::read(source, |path| {
+        if path != source {
+            return Err("The note moved during export".into());
+        }
+        with_unlocked_source(path, || fs::read_to_string(path).map_err(|e| e.to_string()))
+    })
+}
+
+fn with_unlocked_source<T>(
+    source: &Path,
+    read: impl FnOnce() -> Result<T, String>,
+) -> Result<T, String> {
+    let _guard = super::notes::conflict_copy_lock()
+        .lock()
+        .map_err(|_| "Save lock poisoned")?;
+    if has_locked_twin(source)? {
+        return Err("Unlock the selected note before exporting".into());
+    }
+    let body = read()?;
+    if has_locked_twin(source)? {
+        return Err("Unlock the selected note before exporting".into());
+    }
+    Ok(body)
+}
+
+pub(super) fn write_export(
+    destination: &str,
+    extension: &str,
+    content: &[u8],
+) -> Result<(), String> {
+    if let Some(path) = destination.strip_prefix("bulk:") {
+        let path = Path::new(path);
+        validate_user_export_path(path, extension)?;
+        transfer_publish::write_new(path, content)
+    } else {
+        let path = Path::new(destination);
+        validate_user_export_path(path, extension)?;
+        crate::persist::write_atomic(path, content, Some(0o600))
+    }
+}
+
 fn has_locked_twin(source: &Path) -> Result<bool, String> {
     let locked = source.with_extension("md.locked");
     match fs::symlink_metadata(&locked) {
@@ -517,7 +622,12 @@ pub(crate) enum Transfer {
 #[serde(untagged)]
 pub(crate) enum Outcome {
     Preview(Preview),
-    Imported(ImportResult),
+    Imported {
+        #[serde(flatten)]
+        counts: ImportResult,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        warning: Option<String>,
+    },
 }
 
 fn new_forge_name(root: &Path, path: &Path) -> Result<String, String> {
@@ -545,12 +655,46 @@ fn new_forge_name(root: &Path, path: &Path) -> Result<String, String> {
     Err("No available Forge name".into())
 }
 
+#[derive(Default)]
+struct DirectoryNames(HashMap<(usize, String), (usize, String)>);
+
+fn folded(name: &str) -> String {
+    name.nfc().collect::<String>().to_lowercase()
+}
+
+impl DirectoryNames {
+    fn check(&mut self, name: &str) -> Result<(), String> {
+        let mut parent = 0;
+        let mut components = name.split('/').peekable();
+        while let Some(folder) = components.next() {
+            if components.peek().is_none() {
+                break;
+            }
+            let next = self.0.len() + 1;
+            let (id, original) = self
+                .0
+                .entry((parent, folded(folder)))
+                .or_insert_with(|| (next, folder.to_owned()));
+            if *id > MAX_ARCHIVE_ENTRIES {
+                return Err("Too many archive folders".into());
+            }
+            if original != folder {
+                return Err(format!(
+                    "Archive folders collide: '{original}' and '{folder}'"
+                ));
+            }
+            parent = *id;
+        }
+        Ok(())
+    }
+}
+
 fn preflight_archive<R: IoRead + Seek>(
     archive: &mut ZipArchive<R>,
     notes: &Path,
     root: &Path,
     path: &Path,
-) -> Result<Preview, String> {
+) -> Result<(Preview, [u8; 32]), String> {
     use sha2::{Digest, Sha256};
     if archive.len() > MAX_ARCHIVE_ENTRIES {
         return Err(format!(
@@ -582,7 +726,8 @@ fn preflight_archive<R: IoRead + Seek>(
         }
         let (category, destination) = validated_archive_destination(notes, bare)
             .ok_or_else(|| format!("Archive contains unsafe entry path '{name}'"))?;
-        if matches!(category.as_str(), "daily" | "weekly" | "notes")
+        if !entry.is_dir()
+            && matches!(category.as_str(), "daily" | "weekly" | "notes")
             && (name.ends_with(".md") || name.ends_with(".md.locked"))
         {
             has_note = true;
@@ -605,6 +750,32 @@ fn preflight_archive<R: IoRead + Seek>(
             return Err("Incomplete Moldavite archive".into());
         }
     }
+    let (current_notes, current_images, live) = live_inventory(notes)?;
+    fingerprint.update(live);
+    Ok((
+        Preview {
+            counts: inventory.counts,
+            conflicts,
+            current_notes,
+            current_images,
+            selection,
+            can_replace: has_note && !selection,
+            legacy: marker.is_none(),
+            new_name: new_forge_name(root, path)?,
+            current_name: notes
+                .file_name()
+                .unwrap_or_default()
+                .to_string_lossy()
+                .into_owned(),
+            fingerprint: format!("{:x}", fingerprint.finalize()),
+        },
+        live,
+    ))
+}
+
+fn live_inventory(notes: &Path) -> Result<(u32, u32, [u8; 32]), String> {
+    use sha2::{Digest, Sha256};
+    let mut fingerprint = Sha256::new();
     let mut current_notes = 0;
     let mut current_images = 0;
     for category in TREES {
@@ -614,16 +785,33 @@ fn preflight_archive<R: IoRead + Seek>(
         }
         for item in walk_tree(&dir) {
             let item = item?;
-            if !item.file_type().is_file() {
+            let relative = item.path().strip_prefix(notes).map_err(|e| e.to_string())?;
+            let name = relative.as_os_str().as_encoded_bytes();
+            fingerprint.update(name.len().to_le_bytes());
+            fingerprint.update(name);
+            fingerprint.update([u8::from(item.file_type().is_dir())]);
+            if item.file_type().is_dir() {
                 continue;
             }
-            fingerprint.update(item.path().as_os_str().as_encoded_bytes());
+            if !item.file_type().is_file() {
+                return Err("Unsupported file in Forge".into());
+            }
             let metadata = item.metadata().map_err(|e| e.to_string())?;
             fingerprint.update(metadata.len().to_le_bytes());
-            if let Ok(when) = metadata.modified() {
-                if let Ok(elapsed) = when.duration_since(std::time::UNIX_EPOCH) {
-                    fingerprint.update(elapsed.as_nanos().to_le_bytes());
-                }
+            let modified = metadata.modified().map_err(|e| e.to_string())?;
+            fingerprint.update(
+                modified
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .unwrap_or_default()
+                    .as_nanos()
+                    .to_le_bytes(),
+            );
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::MetadataExt;
+                fingerprint.update(metadata.ino().to_le_bytes());
+                fingerprint.update(metadata.ctime().to_le_bytes());
+                fingerprint.update(metadata.ctime_nsec().to_le_bytes());
             }
             if category == "images" {
                 current_images += 1;
@@ -632,22 +820,17 @@ fn preflight_archive<R: IoRead + Seek>(
             }
         }
     }
-    Ok(Preview {
-        counts: inventory.counts,
-        conflicts,
-        current_notes,
-        current_images,
-        selection,
-        can_replace: has_note && !selection,
-        legacy: marker.is_none(),
-        new_name: new_forge_name(root, path)?,
-        current_name: notes
-            .file_name()
-            .unwrap_or_default()
-            .to_string_lossy()
-            .into_owned(),
-        fingerprint: format!("{:x}", fingerprint.finalize()),
-    })
+    Ok((current_notes, current_images, fingerprint.finalize().into()))
+}
+
+fn write_staged(
+    staging: &Path,
+    destination: &Path,
+    write: impl FnOnce(&mut fs::File) -> Result<(), String>,
+) -> Result<(), String> {
+    let short = staging.join(".entry");
+    crate::persist::write_atomic_with(&short, Some(0o600), write)?;
+    fs::rename(short, destination).map_err(|e| format!("Cannot stage archive file: {e}"))
 }
 
 fn extract_archive<R: IoRead + Seek>(
@@ -684,7 +867,7 @@ fn extract_archive<R: IoRead + Seek>(
             return Err(format!("Archive paths collide: '{previous}' and '{name}'"));
         }
         let size = file.size();
-        crate::persist::write_atomic_with(&destination, Some(0o600), |out| {
+        write_staged(staging, &destination, |out| {
             let copied =
                 std::io::copy(&mut (&mut file).take(size + 1), out).map_err(|e| e.to_string())?;
             if copied != size {
@@ -716,6 +899,8 @@ fn identical_images(left: &Path, right: &Path) -> std::io::Result<bool> {
 fn merge_staged(staging: &Path, notes: &Path) -> Result<ImportResult, String> {
     let mut inventory = Inventory::default();
     let mut publish = Vec::new();
+    let mut scanned = std::collections::HashSet::new();
+    let mut folders = HashMap::new();
     for item in walk_tree(staging) {
         let item = item?;
         let relative = item
@@ -723,6 +908,32 @@ fn merge_staged(staging: &Path, notes: &Path) -> Result<ImportResult, String> {
             .strip_prefix(staging)
             .map_err(|e| e.to_string())?;
         let dest = notes.join(relative);
+        if item.file_type().is_dir() {
+            let parent = dest.parent().unwrap();
+            if scanned.insert(parent.to_owned()) && tree_exists(parent)? {
+                for entry in fs::read_dir(parent).map_err(|e| e.to_string())? {
+                    let entry = entry.map_err(|e| e.to_string())?;
+                    if entry.file_type().map_err(|e| e.to_string())?.is_dir() {
+                        let name = entry.file_name();
+                        folders.insert((parent.to_owned(), folded(&name.to_string_lossy())), name);
+                    }
+                }
+            }
+            let existing = folders.get(&(
+                parent.to_owned(),
+                folded(&item.file_name().to_string_lossy()),
+            ));
+            if (tree_exists(&dest)? || existing.is_some())
+                && existing.map(|s| s.as_os_str()) != Some(item.file_name())
+            {
+                return Err(format!(
+                    "Folder spelling conflict at '{}'",
+                    relative.display()
+                ));
+            }
+        } else if dest.is_dir() || dest.is_symlink() {
+            return Err(format!("A directory blocks '{}'", relative.display()));
+        }
         if item.file_type().is_file() && destination_is_taken(&dest) {
             if relative.starts_with("images") {
                 validate_path_within_base(&dest, notes)?;
@@ -743,29 +954,41 @@ fn merge_staged(staging: &Path, notes: &Path) -> Result<ImportResult, String> {
     }
     let images = notes.join("images");
     publish.sort_by_key(|(_, dest)| !dest.starts_with(&images));
-    let mut written = 0;
+    let mut installed = Vec::new();
     let result = (|| -> Result<(), String> {
         for (item, dest) in publish {
             if item.file_type().is_dir() {
-                ensure_import_parent(notes, &dest.join("child"))?;
+                if !tree_exists(&dest)? {
+                    ensure_import_parent(notes, &dest.join("child"))?;
+                    installed.push(format!("{}/", dest.strip_prefix(notes).unwrap().display()));
+                }
                 continue;
             }
             ensure_import_parent(notes, &dest)?;
             if destination_is_taken(&dest) {
                 return Err("Destination changed during import".into());
             }
-            fs::hard_link(item.path(), &dest).map_err(|e| e.to_string())?;
-            written += 1;
             let name = dest
                 .strip_prefix(notes)
                 .map_err(|e| e.to_string())?
                 .to_string_lossy()
                 .replace(std::path::MAIN_SEPARATOR, "/");
             inventory.record(&name, item.metadata().map_err(|e| e.to_string())?.len())?;
+            transfer_publish::install(item.path(), &dest)
+                .map_err(|e| format!("Cannot add '{name}': {e}"))?;
+            installed.push(name);
+            #[cfg(test)]
+            tests::transfer::HOOK.get()("merged", notes, staging);
         }
         Ok(())
     })();
-    result.map_err(|e| format!("Merge stopped after adding {written} files: {e}"))?;
+    result.map_err(|e| {
+        if installed.is_empty() {
+            format!("Merge stopped before adding files: {e}")
+        } else {
+            format!("Merge stopped: {e}. Installed: {}", installed.join(", "))
+        }
+    })?;
     Ok(inventory.counts)
 }
 
@@ -781,7 +1004,7 @@ fn preserve_templates(staging: &Path, notes: &Path) -> Result<(), String> {
             ensure_import_parent(staging, &dest.join("child"))?;
         } else if !dest.is_file() {
             ensure_import_parent(staging, &dest)?;
-            crate::persist::write_atomic_with(&dest, Some(0o600), |out| {
+            write_staged(staging, &dest, |out| {
                 let mut file = fs::File::open(item.path()).map_err(|e| e.to_string())?;
                 std::io::copy(&mut file, out).map_err(|e| e.to_string())?;
                 Ok(())
@@ -836,16 +1059,29 @@ fn create_import_staging_dir(notes_dir: &Path) -> Result<PathBuf, String> {
     Err("Failed to reserve an import staging directory".to_string())
 }
 
-fn rollback_swapped_subdirs(notes_dir: &Path, staging_root: &Path, swapped: &[&str]) {
+fn rollback_swapped_subdirs(
+    notes_dir: &Path,
+    staging_root: &Path,
+    swapped: &[&str],
+    unpublished: Option<&str>,
+    mut error: String,
+) -> String {
     let rollback_root = staging_root.join(".rollback");
-    for subdir in swapped.iter().rev() {
+    for subdir in unpublished.into_iter().chain(swapped.iter().rev().copied()) {
         let live = notes_dir.join(subdir);
         let staged = staging_root.join(subdir);
         let backup = rollback_root.join(subdir);
-        if fs::rename(&live, &staged).is_ok() {
-            let _ = fs::rename(&backup, &live);
+        let restore = (|| {
+            if Some(subdir) != unpublished {
+                fs::rename(&live, &staged)?;
+            }
+            fs::rename(&backup, &live)
+        })();
+        if let Err(reason) = restore {
+            error.push_str(&format!(". Could not restore {subdir}: {reason}"));
         }
     }
+    error
 }
 
 fn swap_import_subdirs(notes_dir: &Path, staging_root: &Path) -> Result<(), String> {
@@ -858,7 +1094,7 @@ fn swap_import_subdirs(notes_dir: &Path, staging_root: &Path) -> Result<(), Stri
         let staged = staging_root.join(subdir);
         fs::create_dir_all(&staged)
             .map_err(|e| format!("Failed to prepare staged {subdir}: {e}"))?;
-        if !live.exists() {
+        if !tree_exists(&live)? {
             fs::create_dir_all(&live)
                 .map_err(|e| format!("Failed to prepare live {subdir}: {e}"))?;
         }
@@ -877,17 +1113,26 @@ fn swap_import_subdirs(notes_dir: &Path, staging_root: &Path) -> Result<(), Stri
         let staged = staging_root.join(subdir);
         let backup = rollback_root.join(subdir);
         if let Err(error) = fs::rename(&live, &backup) {
-            rollback_swapped_subdirs(notes_dir, staging_root, &swapped);
-            return Err(format!(
-                "Failed to stage existing {subdir} for replacement: {error}"
+            return Err(rollback_swapped_subdirs(
+                notes_dir,
+                staging_root,
+                &swapped,
+                None,
+                format!("Failed to stage existing {subdir} for replacement: {error}"),
             ));
         }
         if let Err(error) = fs::rename(&staged, &live) {
-            let _ = fs::rename(&backup, &live);
-            rollback_swapped_subdirs(notes_dir, staging_root, &swapped);
-            return Err(format!("Failed to publish imported {subdir}: {error}"));
+            return Err(rollback_swapped_subdirs(
+                notes_dir,
+                staging_root,
+                &swapped,
+                Some(subdir),
+                format!("Failed to publish imported {subdir}: {error}"),
+            ));
         }
         swapped.push(subdir);
+        #[cfg(test)]
+        tests::transfer::HOOK.get()(subdir, notes_dir, staging_root);
     }
     Ok(())
 }
@@ -900,7 +1145,7 @@ fn process_archive<R: IoRead + Seek>(
     transfer: Option<Transfer>,
     merge: bool,
 ) -> Result<Outcome, String> {
-    let preview = preflight_archive(&mut archive, notes, root, path)?;
+    let (preview, confirmed) = preflight_archive(&mut archive, notes, root, path)?;
     let new = matches!(transfer, Some(Transfer::New { .. }));
     let merge = match transfer {
         Some(Transfer::Preview) => return Ok(Outcome::Preview(preview)),
@@ -928,30 +1173,118 @@ fn process_archive<R: IoRead + Seek>(
         notes.to_owned()
     };
     let staging = create_import_staging_dir(&destination)?;
+    let recovery = format!(
+        "Recovery folder next to the Forge: {}",
+        staging.file_name().unwrap().to_string_lossy()
+    );
+    let mut swapping = false;
     let result = (|| {
         extract_archive(&mut archive, &staging)?;
+        #[cfg(test)]
+        tests::transfer::HOOK.get()("extracted", notes, &staging);
         if new {
             super::forges::scaffold_forge(&staging)?;
             if destination.try_exists().map_err(|e| e.to_string())? || destination.is_symlink() {
                 return Err("Forge already exists. Preview again.".into());
             }
             fs::rename(&staging, &destination).map_err(|e| format!("Cannot publish Forge: {e}"))?;
-        } else if merge {
-            return merge_staged(&staging, notes).map(Outcome::Imported);
         } else {
+            let _guard = super::notes::conflict_copy_lock()
+                .lock()
+                .map_err(|_| "Save lock poisoned")?;
+            if merge {
+                return merge_staged(&staging, notes);
+            }
+            if super::notes::list_notes_in(&staging).is_empty() {
+                return Err("The archive contains no visible notes".into());
+            }
             preserve_templates(&staging, notes)?;
+            if live_inventory(notes)?.2 != confirmed {
+                return Err("The Forge changed during extraction. Preview it again.".into());
+            }
+            swapping = true;
             swap_import_subdirs(notes, &staging)?;
         }
-        Ok(Outcome::Imported(preview.counts))
+        Ok(preview.counts)
     })();
-    if result.is_err() && staging.join(".rollback").is_dir() {
-        return result.map_err(|e| format!("{e}. Staged recovery data was retained for safety."));
-    }
-    if !new || result.is_err() {
+    let rollback = staging.join(".rollback");
+    let counts = match result {
+        Err(err) if swapping => {
+            return Err(format!(
+                "{err}. {recovery}. Previous trees are in .rollback where available."
+            ))
+        }
+        Err(err) => {
+            return match fs::remove_dir_all(&staging) {
+                Ok(()) => Err(err),
+                Err(cleanup) => Err(format!("{err}. Cleanup failed: {cleanup}. {recovery}")),
+            };
+        }
+        Ok(counts) => counts,
+    };
+    let warning = if new {
+        None
+    } else if !merge
+        && !matches!(live_inventory(&rollback), Ok((_, _, digest)) if digest == confirmed)
+    {
+        Some(format!(
+            "The previous files changed or could not be verified. {recovery}/.rollback"
+        ))
+    } else {
         fs::remove_dir_all(&staging)
-            .map_err(|e| format!("Failed to clean up import staging: {e}"))?;
+            .err()
+            .map(|e| format!("Import complete, but cleanup failed: {e}. {recovery}"))
+    };
+    Ok(Outcome::Imported { counts, warning })
+}
+
+fn open_archive<R: IoRead + Seek>(mut reader: R) -> Result<ZipArchive<R>, String> {
+    use std::io::SeekFrom;
+    let length = reader.seek(SeekFrom::End(0)).map_err(|e| e.to_string())?;
+    let start = length.saturating_sub(22 + 65536);
+    reader
+        .seek(SeekFrom::Start(start))
+        .map_err(|e| e.to_string())?;
+    // For a decrypted backup this holds note paths and possibly note content.
+    let mut tail = Zeroizing::new(vec![0; (length - start) as usize]);
+    reader.read_exact(&mut tail).map_err(|e| e.to_string())?;
+    // Only a record whose comment runs exactly to the end of the file counts,
+    // so note bytes that happen to spell the signature don't make it ambiguous.
+    let mut records = (0..tail.len().saturating_sub(21)).filter(|&pos| {
+        tail[pos..pos + 4] == *b"PK\x05\x06"
+            && pos + 22 + usize::from(u16::from_le_bytes([tail[pos + 20], tail[pos + 21]]))
+                == tail.len()
+    });
+    let pos = records.next().ok_or("Missing ZIP central directory")?;
+    let end = &tail[pos..];
+    if records.next().is_some() {
+        return Err("Ambiguous ZIP central directory".into());
     }
-    result
+    let field = |i| u16::from_le_bytes([end[i], end[i + 1]]);
+    let count = usize::from(field(10));
+    let size = u32::from_le_bytes(end[12..16].try_into().unwrap());
+    let offset = u32::from_le_bytes(end[16..20].try_into().unwrap());
+    if count > MAX_ARCHIVE_ENTRIES {
+        return Err(format!(
+            "Archive has too many entries (maximum {MAX_ARCHIVE_ENTRIES})"
+        ));
+    }
+    if u64::from(size) > MAX_DIRECTORY_BYTES
+        || offset == u32::MAX
+        || field(4) != 0
+        || field(6) != 0
+        || field(8) != field(10)
+        || end.len() != 22 + usize::from(field(20))
+        || u64::from(offset) + u64::from(size) != start + pos as u64
+        || (size as usize) < count * 46
+    {
+        return Err("Invalid or oversized ZIP central directory".into());
+    }
+    let mut archive = ZipArchive::new(reader).map_err(|e| format!("Invalid ZIP archive: {e}"))?;
+    archive
+        .validate_header_consistency()
+        .map_err(|e| e.to_string())?;
+    Ok(archive)
 }
 
 fn transfer_file(
@@ -963,22 +1296,27 @@ fn transfer_file(
     merge: bool,
 ) -> Result<Outcome, String> {
     if let Some(password) = password {
+        #[cfg(target_os = "ios")]
+        static IMPORT: std::sync::Mutex<()> = std::sync::Mutex::new(());
+        #[cfg(target_os = "ios")]
+        let _guard = IMPORT
+            .try_lock()
+            .map_err(|_| "Another backup is being opened")?;
         let path = picker_path(input, "moldavite-backup")?;
         let data = read_backup(&path, password)?;
-        let archive = ZipArchive::new(std::io::Cursor::new(data.as_slice()))
-            .map_err(|e| format!("Invalid backup: {e}"))?;
+        let archive = open_archive(std::io::Cursor::new(data.as_slice()))?;
         process_archive(archive, notes, root, &path, transfer, merge)
     } else {
         let path = picker_path(input, "zip")?;
         let file = fs::File::open(&path).map_err(|e| e.to_string())?;
-        let archive = ZipArchive::new(file).map_err(|e| format!("Invalid ZIP archive: {e}"))?;
+        let archive = open_archive(file)?;
         process_archive(archive, notes, root, &path, transfer, merge)
     }
 }
 
 #[cfg(test)]
 fn import_notes_into(notes: &Path, path: &Path, merge: bool) -> Result<ImportResult, String> {
-    let Outcome::Imported(counts) =
+    let Outcome::Imported { counts, .. } =
         transfer_file(notes, notes.parent().unwrap(), path, None, None, merge)?
     else {
         unreachable!()
@@ -993,7 +1331,7 @@ fn import_encrypted_backup_into(
     password: &str,
     merge: bool,
 ) -> Result<ImportResult, String> {
-    let Outcome::Imported(counts) = transfer_file(
+    let Outcome::Imported { counts, .. } = transfer_file(
         notes,
         notes.parent().unwrap(),
         path,
@@ -1008,7 +1346,7 @@ fn import_encrypted_backup_into(
 }
 
 #[tauri::command]
-pub(crate) fn check_bulk_export(path: String, destination: String) -> Result<(), String> {
+pub(crate) fn check_bulk_export(path: String, destination: String) -> Result<String, String> {
     let target = Path::new(&destination);
     let ext = target
         .extension()
@@ -1019,8 +1357,12 @@ pub(crate) fn check_bulk_export(path: String, destination: String) -> Result<(),
     if destination_is_taken(target) {
         return Err("A file with this name already exists".into());
     }
-    export_note_source(&get_notes_dir()?, &path)?;
-    Ok(())
+    let source = export_note_source(&get_notes_dir()?, &path)?;
+    if ext == "md" {
+        return Ok(String::new());
+    }
+    let raw = read_export_source(&source)?;
+    Ok(crate::frontmatter::parse_note(&raw).body)
 }
 
 #[derive(serde::Serialize)]
@@ -1121,7 +1463,7 @@ fn export_notes_from(notes_dir: &Path, zip_path: &Path) -> Result<(), String> {
 }
 
 #[tauri::command]
-pub(crate) fn import_notes(
+pub(crate) async fn import_notes(
     zip_path: String,
     merge: bool,
     transfer: Option<Transfer>,
@@ -1129,27 +1471,45 @@ pub(crate) fn import_notes(
     recent: tauri::State<'_, Arc<RecentWrites>>,
     index: tauri::State<'_, Arc<BacklinksIndex>>,
 ) -> Result<Outcome, String> {
+    run_import(zip_path, None, merge, transfer, &app, &recent, &index).await
+}
+
+async fn run_import(
+    path: String,
+    password: Option<Zeroizing<String>>,
+    merge: bool,
+    transfer: Option<Transfer>,
+    app: &tauri::AppHandle,
+    recent: &Arc<RecentWrites>,
+    index: &Arc<BacklinksIndex>,
+) -> Result<Outcome, String> {
     if transfer.is_none() && !merge {
         return Err("Preview the archive before replacing this Forge".into());
     }
     let notes = get_notes_dir()?;
-    if matches!(transfer, Some(Transfer::Replace { .. })) {
-        require_local_files(&notes)?;
-    }
+    let root = crate::paths::get_forges_root();
     let refresh = matches!(
         transfer,
         None | Some(Transfer::Merge { .. } | Transfer::Replace { .. })
     );
-    let result = transfer_file(
-        &notes,
-        &crate::paths::get_forges_root(),
-        Path::new(&zip_path),
-        None,
-        transfer,
-        merge,
-    );
-    if refresh {
-        refresh_after_import(&app, &recent, &index, notes);
+    let work = notes.clone();
+    let result = tauri::async_runtime::spawn_blocking(move || {
+        if matches!(transfer, Some(Transfer::Replace { .. })) {
+            require_local_files(&work)?;
+        }
+        transfer_file(
+            &work,
+            &root,
+            Path::new(&path),
+            password.as_ref().map(|p| p.as_str()),
+            transfer,
+            merge,
+        )
+    })
+    .await
+    .map_err(|e| e.to_string())?;
+    if refresh && get_notes_dir().as_ref() == Ok(&notes) {
+        refresh_after_import(app, recent, index, notes);
     }
     result
 }
@@ -1187,26 +1547,49 @@ fn export_encrypted_backup_to(
     export_encrypted_backup_from(notes_dir, backup_path, password)
 }
 
-struct BackupWriter<'a>(std::io::Cursor<&'a mut Vec<u8>>);
+const BACKUP_HEADER: &[u8] = b"MOLDAVITE_ENCRYPTED_BACKUP_V1\n";
+
+fn backup_len(zip_len: usize) -> usize {
+    BACKUP_HEADER.len()
+        + encryption::sealed_len(
+            base64::encoded_len(zip_len, true).expect("backup length overflow"),
+        )
+}
+
+struct BackupWriter<'a> {
+    cursor: std::io::Cursor<&'a mut Vec<u8>>,
+    cap: u64,
+}
 
 impl IoWrite for BackupWriter<'_> {
     fn write(&mut self, data: &[u8]) -> std::io::Result<usize> {
-        if self.0.position().saturating_add(data.len() as u64) > MAX_BACKUP_BYTES / 2 {
-            return Err(std::io::Error::other(
-                "Encrypted backup too large. Export a ZIP instead.",
-            ));
+        let end = self.cursor.position().saturating_add(data.len() as u64);
+        if backup_len(end as usize) as u64 > self.cap {
+            return Err(std::io::Error::other(BACKUP_TOO_LARGE_TO_EXPORT));
         }
-        self.0.write(data)
+        self.cursor.write(data)
     }
 
     fn flush(&mut self) -> std::io::Result<()> {
-        self.0.flush()
+        self.cursor.flush()
     }
 }
 
 impl Seek for BackupWriter<'_> {
     fn seek(&mut self, position: std::io::SeekFrom) -> std::io::Result<u64> {
-        self.0.seek(position)
+        self.cursor.seek(position)
+    }
+}
+
+/// Every Forge file in the clear until it is encrypted in place, so it is
+/// wiped on the way out. Only the written length is wiped: `Zeroizing<Vec>`
+/// would also zero the untouched spare capacity and fault in the whole
+/// reservation.
+struct SecretBuffer(Vec<u8>);
+
+impl Drop for SecretBuffer {
+    fn drop(&mut self) {
+        zeroize::Zeroize::zeroize(self.0.as_mut_slice());
     }
 }
 
@@ -1215,31 +1598,54 @@ fn export_encrypted_backup_from(
     backup_path: &Path,
     password: &str,
 ) -> Result<(), String> {
-    use std::io::Cursor;
+    export_encrypted_backup_capped(notes_dir, backup_path, password, MAX_BACKUP_BYTES)
+}
 
-    let mut zip_data = Zeroizing::new(Vec::new());
-    write_archive(BackupWriter(Cursor::new(&mut zip_data)), notes_dir)?;
-
-    let zip_b64 = Zeroizing::new(base64::Engine::encode(
-        &base64::engine::general_purpose::STANDARD,
-        zip_data.as_slice(),
-    ));
-    drop(zip_data);
-    let encrypted = encryption::encrypt_content(&zip_b64, password)?;
-    drop(zip_b64);
-
-    let backup_content = format!("MOLDAVITE_ENCRYPTED_BACKUP_V1\n{}", encrypted);
-    if backup_content.len() as u64 > MAX_BACKUP_BYTES {
-        return Err("Encrypted backup too large. Export a ZIP instead.".into());
+/// Builds the backup in one buffer: the ZIP, its base64, the AES-GCM
+/// ciphertext and the base64 of that each overwrite the previous stage, so
+/// the peak is about one backup's size. The capacity is reserved up front so
+/// the buffer never reallocates (a reallocation would free a plaintext copy
+/// without wiping it); pages are only committed as they are written.
+fn export_encrypted_backup_capped(
+    notes_dir: &Path,
+    backup_path: &Path,
+    password: &str,
+    cap: u64,
+) -> Result<(), String> {
+    let mut buffer = SecretBuffer(Vec::with_capacity(cap as usize));
+    write_archive(
+        BackupWriter {
+            cursor: std::io::Cursor::new(&mut buffer.0),
+            cap,
+        },
+        notes_dir,
+    )
+    .map_err(|e| {
+        if e.contains(BACKUP_TOO_LARGE_TO_EXPORT) {
+            BACKUP_TOO_LARGE_TO_EXPORT.to_string()
+        } else {
+            e
+        }
+    })?;
+    let zip_len = buffer.0.len();
+    let total = backup_len(zip_len);
+    if total as u64 > cap {
+        return Err(BACKUP_TOO_LARGE_TO_EXPORT.into());
     }
+    let body = BACKUP_HEADER.len() + encryption::SEALED_PREFIX_LEN;
+    buffer.0.resize(total, 0);
+    buffer.0.copy_within(0..zip_len, body);
+    let encoded = encryption::encode_base64_in_place(&mut buffer.0[body..], zip_len);
+    encryption::encrypt_content_in_place(&mut buffer.0[BACKUP_HEADER.len()..], encoded, password)?;
+    buffer.0[..BACKUP_HEADER.len()].copy_from_slice(BACKUP_HEADER);
 
-    crate::persist::write_atomic(backup_path, backup_content.as_bytes(), Some(0o600))
+    crate::persist::write_atomic(backup_path, &buffer.0, Some(0o600))
         .map_err(|e| format!("Failed to write backup file: {}", e))?;
     Ok(())
 }
 
 #[tauri::command]
-pub(crate) fn import_encrypted_backup(
+pub(crate) async fn import_encrypted_backup(
     backup_path: String,
     password: String,
     merge: bool,
@@ -1248,64 +1654,52 @@ pub(crate) fn import_encrypted_backup(
     recent: tauri::State<'_, Arc<RecentWrites>>,
     index: tauri::State<'_, Arc<BacklinksIndex>>,
 ) -> Result<Outcome, String> {
-    let password = Zeroizing::new(password);
-    if transfer.is_none() && !merge {
-        return Err("Preview the archive before replacing this Forge".into());
-    }
-    let notes = get_notes_dir()?;
-    if matches!(transfer, Some(Transfer::Replace { .. })) {
-        require_local_files(&notes)?;
-    }
-    let refresh = matches!(
-        transfer,
-        None | Some(Transfer::Merge { .. } | Transfer::Replace { .. })
-    );
-    let result = transfer_file(
-        &notes,
-        &crate::paths::get_forges_root(),
-        Path::new(&backup_path),
-        Some(&password),
-        transfer,
+    run_import(
+        backup_path,
+        Some(Zeroizing::new(password)),
         merge,
-    );
-    if refresh {
-        refresh_after_import(&app, &recent, &index, notes);
-    }
-    result
+        transfer,
+        &app,
+        &recent,
+        &index,
+    )
+    .await
 }
 
 fn read_backup(backup_path: &Path, password: &str) -> Result<Zeroizing<Vec<u8>>, String> {
-    let file = fs::File::open(backup_path).map_err(|e| e.to_string())?;
-    if file.metadata().map_err(|e| e.to_string())?.len() > MAX_BACKUP_BYTES {
-        return Err("Encrypted backup too large".into());
-    }
-    let mut backup_content = String::new();
-    file.take(MAX_BACKUP_BYTES + 1)
-        .read_to_string(&mut backup_content)
-        .map_err(|e| e.to_string())?;
-    if backup_content.len() as u64 > MAX_BACKUP_BYTES {
-        return Err("Encrypted backup too large".into());
-    }
-    let lines: Vec<&str> = backup_content.splitn(2, '\n').collect();
-    if lines.len() != 2 || lines[0] != "MOLDAVITE_ENCRYPTED_BACKUP_V1" {
-        return Err("Invalid backup file format".to_string());
-    }
-    let encrypted = lines[1];
+    read_backup_capped(backup_path, password, MAX_BACKUP_BYTES)
+}
 
-    // Decrypted, so this is every note in the backup in the clear. Same
-    // reasoning as the export side: wipe both buffers on the way out.
-    let zip_b64 = Zeroizing::new(encryption::decrypt_content(encrypted, password)?);
-
-    drop(backup_content);
-    let zip_data = Zeroizing::new(
-        base64::Engine::decode(
-            &base64::engine::general_purpose::STANDARD,
-            zip_b64.as_bytes(),
-        )
-        .map_err(|e| format!("Failed to decode backup data: {}", e))?,
-    );
-
-    Ok(zip_data)
+/// Reads, decrypts and decodes the backup within one buffer the size of the
+/// file (see `export_encrypted_backup_capped`), returning the ZIP.
+fn read_backup_capped(
+    backup_path: &Path,
+    password: &str,
+    cap: u64,
+) -> Result<Zeroizing<Vec<u8>>, String> {
+    let mut file = fs::File::open(backup_path).map_err(|e| e.to_string())?;
+    let len = file.metadata().map_err(|e| e.to_string())?.len();
+    if len > cap {
+        return Err(BACKUP_TOO_LARGE_TO_OPEN.into());
+    }
+    let mut data = Zeroizing::new(vec![0u8; len as usize]);
+    file.read_exact(&mut data).map_err(|e| e.to_string())?;
+    if file.read(&mut [0u8; 1]).map_err(|e| e.to_string())? != 0 {
+        return Err("The backup changed while it was being read".into());
+    }
+    if !data.starts_with(BACKUP_HEADER) {
+        return Err("Invalid backup file format".into());
+    }
+    let encrypted = &mut data[BACKUP_HEADER.len()..];
+    if encrypted.iter().filter(|&&b| b == b'$').take(3).count() != 2 {
+        return Err("Invalid backup file format".into());
+    }
+    let encoded = encryption::decrypt_content_in_place(encrypted, password)?;
+    let zip_len = encryption::decode_base64_in_place(encrypted, 0..encoded, 0)
+        .map_err(|e| format!("Failed to decode backup data: {}", e))?;
+    data.truncate(BACKUP_HEADER.len() + zip_len);
+    data.drain(..BACKUP_HEADER.len());
+    Ok(data)
 }
 
 /// Write a settings JSON file to a user-chosen path.
@@ -1345,6 +1739,22 @@ mod tests {
     use super::*;
     use std::io::Write;
     use std::time::Instant;
+
+    #[test]
+    fn launch_sweep_removes_only_staged_exports() {
+        let cache = std::env::temp_dir().join(format!("moldavite-sweep-{}", rand::random::<u64>()));
+        fs::create_dir_all(cache.join("moldavite-export-abc/inner")).unwrap();
+        fs::write(cache.join("moldavite-export-abc/inner/a.zip"), "x").unwrap();
+        fs::create_dir_all(cache.join("other")).unwrap();
+        fs::write(cache.join("moldavite-export-file"), "keep").unwrap();
+        sweep_stale_exports(&cache);
+        let staged_gone = !cache.join("moldavite-export-abc").exists();
+        let other_kept =
+            cache.join("other").is_dir() && cache.join("moldavite-export-file").is_file();
+        fs::remove_dir_all(&cache).unwrap();
+        assert!(staged_gone);
+        assert!(other_kept);
+    }
 
     struct TempDir(PathBuf);
 
@@ -1917,7 +2327,7 @@ mod tests {
         assert_eq!(fs::read_dir(destination.join("notes")).unwrap().count(), 0);
     }
 
-    mod transfer {
+    pub(super) mod transfer {
         include!("transfer_tests.rs");
     }
 }

@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useLayoutEffect, useRef, useState } from 'react';
 import { Download, Upload, Lock, Shield, Eye, EyeOff } from 'lucide-react';
 import { createPortal } from 'react-dom';
 import { settleOwedWritesFor } from '@/lib/autosaveFlush';
@@ -66,6 +66,10 @@ export function SettingsData() {
   const [pending, setPending] = useState<{ source: Source; preview: Preview } | null>(null);
   const [destination, setDestination] = useState<Destination>('new');
   const [confirming, setConfirming] = useState(false);
+  const backButton = useRef<HTMLButtonElement>(null);
+  useLayoutEffect(() => {
+    if (confirming) backButton.current?.focus();
+  }, [confirming]);
   const [busy, setBusy] = useState(false);
   const [result, setResult] = useState<Counts | null>(null);
   const [error, setError] = useState('');
@@ -420,6 +424,7 @@ export function SettingsData() {
                     Imported into {destination === 'new' ? preview.newName : preview.currentName}
                   </p>
                   <p>{summary(result)}</p>
+                  {result.warning && <p role="alert">{result.warning}</p>}
                   <p>
                     {result.skipped} {result.skipped === 1 ? 'file' : 'files'} skipped
                   </p>
@@ -485,6 +490,7 @@ export function SettingsData() {
                     <button
                       className="btn min-h-11"
                       disabled={busy}
+                      ref={backButton}
                       onClick={confirming ? () => setConfirming(false) : cancel}
                     >
                       {confirming ? 'Back' : 'Cancel'}

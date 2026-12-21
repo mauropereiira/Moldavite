@@ -8,6 +8,7 @@ import { persist } from 'zustand/middleware';
 import { check, type Update } from '@tauri-apps/plugin-updater';
 import { relaunch } from '@tauri-apps/plugin-process';
 import { getBundleType, getVersion } from '@tauri-apps/api/app';
+import { CURRENT_PLATFORM } from '@/lib/shortcuts';
 import { settleOwedWritesFor } from '@/lib/autosaveFlush';
 
 export const INITIAL_UPDATE_CHECK_DELAY_MS = 15 * 1000;
@@ -96,14 +97,21 @@ function errorMessage(error: unknown, fallback: string): string {
 export const useUpdateStore = create<UpdateState>()(
   persist(
     (set, get) => {
-      const usesSystemPackage = async () => {
+      const skipInAppUpdate = async () => {
         if (get().linuxPackage === undefined) {
+          let type;
           try {
-            const type = await getBundleType();
-            set({ linuxPackage: type === 'deb' || type === 'rpm' ? type : null });
+            type = await getBundleType();
           } catch {
-            set({ linuxPackage: null });
+            type = null;
           }
+          if (!type && CURRENT_PLATFORM === 'linux') {
+            set({
+              error: 'Could not identify the Linux package. Try again or view releases on GitHub.',
+            });
+            return true;
+          }
+          set({ linuxPackage: type === 'deb' || type === 'rpm' ? type : null });
         }
         if (!get().linuxPackage) return false;
         set({ availableVersion: null, update: null, dismissed: false, progress: 0, error: null });
@@ -111,7 +119,7 @@ export const useUpdateStore = create<UpdateState>()(
       };
 
       const runCheck = async (silent: boolean) => {
-        if ((await usesSystemPackage()) || get().isChecking) return;
+        if ((await skipInAppUpdate()) || get().isChecking) return;
 
         set({ isChecking: true, error: null });
         try {
@@ -164,7 +172,7 @@ export const useUpdateStore = create<UpdateState>()(
         checkForUpdateSilently: () => runCheck(true),
 
         reconcileWithInstalledVersion: async () => {
-          if (await usesSystemPackage()) return;
+          if (await skipInAppUpdate()) return;
           const pending = get().availableVersion;
           if (!pending) return;
           let installed: string;
@@ -184,6 +192,7 @@ export const useUpdateStore = create<UpdateState>()(
           // installed app comes back with the old version still pending
           // (#125). Never act on a pending version the running app already has.
           await get().reconcileWithInstalledVersion();
+          if (get().linuxPackage !== null) return;
           let update = get().update;
           if (!update && !get().availableVersion) return;
 

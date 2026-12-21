@@ -4,13 +4,7 @@ import { settleOwedWritesFor } from '@/lib/autosaveFlush';
 import { safeInvoke } from '@/lib/ipc';
 import { join } from '@tauri-apps/api/path';
 import { open } from '@tauri-apps/plugin-dialog';
-import {
-  exportSingleNote,
-  exportNoteToPdf,
-  exportNoteAsPlaintext,
-  readNoteSnapshot,
-  noteFileBackendPath,
-} from '@/lib';
+import { exportSingleNote, exportNoteToPdf, stripMarkdown, noteFileBackendPath } from '@/lib';
 import { useNoteStore } from '@/stores';
 import { useNoteSelectionStore } from '@/stores';
 import { usePdfExportStore } from '@/stores';
@@ -120,37 +114,26 @@ export function BulkExportModal({ isOpen, onClose }: BulkExportModalProps) {
         const extension = format === 'markdown' ? 'md' : format === 'plaintext' ? 'txt' : 'pdf';
         const destination = await join(folder, `${stem}.${extension}`);
         const category = note.isWeekly ? 'weekly' : note.isDaily ? 'daily' : 'notes';
-        await safeInvoke('check_bulk_export', { path: `${category}/${backendPath}`, destination });
+        const body = await safeInvoke<string>('check_bulk_export', {
+          path: `${category}/${backendPath}`,
+          destination,
+        });
+        const exclusive = `bulk:${destination}`;
         if (format === 'markdown') {
           await exportSingleNote(
             backendPath,
-            destination,
+            exclusive,
             note.isDaily || false,
             note.isWeekly || false
           );
         } else if (format === 'plaintext') {
-          await exportNoteAsPlaintext(
-            backendPath,
-            destination,
-            note.isDaily || false,
-            note.isWeekly || false
-          );
-        } else {
-          // PDF — read the note (markdown), the exporter expects sanitized
-          // HTML so we let the existing path do the conversion through the
-          // editor renderer. For bulk we feed the markdown directly; html2pdf
-          // handles plain text reasonably and we already sanitize on the way
-          // in. (If a note uses heavy formatting that needs Tiptap parsing,
-          // the per-note PDF path from the editor remains available.)
-          const { content: md } = await readNoteSnapshot(
-            backendPath,
-            note.isDaily || false,
-            note.isWeekly || false
-          );
-          await exportNoteToPdf(stem, md, destination, {
-            pageSize,
-            margin,
+          await safeInvoke('write_binary_file', {
+            path: exclusive,
+            contents: Array.from(new globalThis.TextEncoder().encode(stripMarkdown(body))),
+            extension: 'txt',
           });
+        } else {
+          await exportNoteToPdf(stem, body, exclusive, { pageSize, margin });
         }
         succeeded += 1;
       } catch (error) {

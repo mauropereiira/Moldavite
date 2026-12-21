@@ -7,9 +7,9 @@ import { useNoteStore, useNoteSelectionStore } from '@/stores';
 const write = vi.hoisted(() => vi.fn());
 vi.mock('@tauri-apps/plugin-dialog', () => ({ open: async () => '/out', save: vi.fn() }));
 vi.mock('@tauri-apps/api/path', () => ({ join: async (...parts: string[]) => parts.join('/') }));
-vi.mock('@/lib', async (importOriginal) => ({
-  ...(await importOriginal<typeof import('@/lib')>()),
-  exportNoteAsPlaintext: write,
+vi.mock('@/lib/ipc', () => ({
+  safeInvoke: (command: string, args: { path: string }) =>
+    command === 'check_bulk_export' ? '# note' : write(args.path),
 }));
 
 beforeEach(() => vi.clearAllMocks());
@@ -39,5 +39,5 @@ it.each([
   ['notes/2026-01-01.md', 'daily/2026-01-01.md'],
 ])('disambiguates %s and %s', async (a, b) => {
   await exportPaths([a, b]);
-  expect(new Set(write.mock.calls.map((call) => call[1])).size).toBe(2);
+  expect(new Set(write.mock.calls.map((call) => call[0])).size).toBe(2);
 });

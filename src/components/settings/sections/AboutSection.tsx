@@ -66,7 +66,7 @@ function SoftwareUpdates() {
               <span className="settings-ok">Update available: v{availableVersion}</span>
             ) : isChecking ? (
               'Checking for updates...'
-            ) : (
+            ) : error ? null : (
               <>
                 You&apos;re up to date
                 {lastCheckedAt && `. Last checked ${new Date(lastCheckedAt).toLocaleString()}`}

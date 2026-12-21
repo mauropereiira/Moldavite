@@ -168,6 +168,13 @@ fn is_note_item(path: &str) -> bool {
 }
 
 #[cfg(any(target_os = "macos", target_os = "ios", test))]
+fn is_stale_note(item: &CloudItem) -> bool {
+    item.download_state == DownloadState::Downloaded
+        && !item.is_directory
+        && is_note_item(&item.path)
+}
+
+#[cfg(any(target_os = "macos", target_os = "ios", test))]
 fn apply_change(items: &mut BTreeMap<String, CloudItem>, change: &CloudChange) -> ChangeEffects {
     let mut effects = ChangeEffects::default();
     let conflicted =
@@ -182,6 +189,11 @@ fn apply_change(items: &mut BTreeMap<String, CloudItem>, change: &CloudChange) -
             effects.conflicts = items
                 .values()
                 .filter(|item| conflicted(item))
+                .map(|item| item.path.clone())
+                .collect();
+            effects.downloads = items
+                .values()
+                .filter(|item| is_stale_note(item))
                 .map(|item| item.path.clone())
                 .collect();
         }
@@ -209,11 +221,7 @@ fn apply_change(items: &mut BTreeMap<String, CloudItem>, change: &CloudChange) -
                     && previous.modified != item.modified)
                     || previous.download_state != item.download_state
                     || (previous.is_downloading && !item.is_downloading);
-                if item.download_state == DownloadState::Downloaded
-                    && previous.download_state != DownloadState::Downloaded
-                    && !item.is_directory
-                    && is_note_item(&item.path)
-                {
+                if is_stale_note(item) && previous.download_state != DownloadState::Downloaded {
                     effects.downloads.push(item.path.clone());
                 }
                 if was_local != is_local {
@@ -262,13 +270,14 @@ fn local_stamp(path: &Path) -> Option<Stamp> {
     })
 }
 
-/// Notes whose local bytes changed since the last metadata update that
-/// listed them. iCloud can move the content date before the new bytes land,
-/// and the update in which they land may change no metadata field the diff
-/// watches; iOS has no file watcher to notice the write instead.
+/// Notes whose local bytes changed, or appeared after being seen absent, since
+/// the last metadata update that listed them. iCloud can move the content date
+/// or call a note current before the new bytes land, and the update in which
+/// they land may change no metadata field the diff watches; iOS has no file
+/// watcher to notice the write instead.
 #[cfg(any(target_os = "macos", target_os = "ios", test))]
 fn landed_bytes(
-    stamps: &mut BTreeMap<String, Stamp>,
+    stamps: &mut BTreeMap<String, Option<Stamp>>,
     change: &CloudChange,
     stamp_of: impl Fn(&str) -> Option<Stamp>,
 ) -> Vec<String> {
@@ -283,22 +292,57 @@ fn landed_bytes(
         .items
         .iter()
         .filter(|item| !item.is_directory && is_note_item(&item.path))
-        .filter_map(|item| match stamp_of(&item.path) {
-            Some(stamp) => stamps
-                .insert(item.path.clone(), stamp)
-                .filter(|previous| *previous != stamp)
-                .map(|_| item.path.clone()),
-            None => {
-                stamps.remove(&item.path);
-                None
-            }
+        .filter_map(|item| {
+            let now = stamp_of(&item.path);
+            let previous = stamps.insert(item.path.clone(), now)?;
+            (now.is_some() && previous != now).then(|| item.path.clone())
         })
         .collect()
 }
 
+/// iOS has no file watcher, so notes iCloud downloads, changes or removes reach
+/// the search and backlinks indexes here, with a rebuild's guards: never a
+/// symlink, an evicted file, or a plaintext note that a locked copy replaced.
+/// Returns the notes semantic search must refresh.
+#[cfg(any(target_os = "ios", test))]
+fn index_cloud_changes(
+    root: &Path,
+    paths: &[String],
+    backlinks: Option<&crate::backlinks_index::BacklinksIndex>,
+) -> Vec<String> {
+    let mut stale = Vec::new();
+    for rel in paths {
+        let rel = rel.strip_suffix(".locked").unwrap_or(rel);
+        if !is_note_item(rel) {
+            continue;
+        }
+        let path = root.join(rel);
+        let body = (std::fs::symlink_metadata(&path).is_ok_and(|meta| meta.is_file())
+            && crate::validation::validate_path_within_base(&path, root).is_ok()
+            && has_local_bytes(&path)
+            && !crate::commands::notes::has_locked_sibling(&path))
+        .then(|| std::fs::read_to_string(&path).ok())
+        .flatten()
+        .map(|raw| crate::frontmatter::parse_note(&raw).body);
+        if body.is_some() {
+            crate::search_index::note_changed_in(rel, root.to_path_buf());
+        } else {
+            crate::search_index::note_removed_in(rel, root.to_path_buf());
+        }
+        if let Some(index) = backlinks.filter(|_| crate::backlinks_index::is_indexed_path(rel)) {
+            match &body {
+                Some(body) => index.update_note(rel, body),
+                None => index.remove_note(rel),
+            }
+        }
+        stale.push(rel.to_string());
+    }
+    stale
+}
+
 #[cfg(any(target_os = "macos", target_os = "ios"))]
 fn changed(change: CloudChange) {
-    static STAMPS: Mutex<BTreeMap<String, Stamp>> = Mutex::new(BTreeMap::new());
+    static STAMPS: Mutex<BTreeMap<String, Option<Stamp>>> = Mutex::new(BTreeMap::new());
     let mut effects = match ITEMS.lock() {
         Ok(mut items) => apply_change(&mut items, &change),
         Err(_) => return,
@@ -339,15 +383,24 @@ fn changed(change: CloudChange) {
     }
     // Existing reconciliation protects dirty open buffers. A metadata
     // update must request a read, never synthesize an empty note body.
-    for path in &effects.modified {
-        if let (Ok(root), Some(recent)) = (
-            root(),
-            app.try_state::<std::sync::Arc<crate::forge_watcher::RecentWrites>>(),
-        ) {
-            if recent.matches_current_content(&root.join(path)) {
-                continue;
-            }
-        }
+    let external: Vec<&String> = effects
+        .modified
+        .iter()
+        .filter(|path| {
+            let own = root()
+                .ok()
+                .zip(app.try_state::<std::sync::Arc<crate::forge_watcher::RecentWrites>>());
+            !own.is_some_and(|(root, recent)| recent.matches_current_content(&root.join(path)))
+        })
+        .collect();
+    #[cfg(target_os = "ios")]
+    if let Ok(root) = root() {
+        let paths: Vec<String> = external.iter().map(|path| path.to_string()).collect();
+        let backlinks = app.try_state::<std::sync::Arc<crate::backlinks_index::BacklinksIndex>>();
+        let stale = index_cloud_changes(&root, &paths, backlinks.as_deref().map(|index| &**index));
+        crate::semantic::service().notes_changed_in(stale, root);
+    }
+    for path in external {
         let _ = app.emit(
             "forge:changed",
             serde_json::json!({ "kind": "modified", "relPath": path }),
@@ -658,12 +711,18 @@ pub(crate) struct CloudDownload {
 }
 
 /// Ask iCloud to download a listed note. Completion arrives as a metadata update.
+/// A stale local copy (`Downloaded`) still has bytes, but only iCloud has the
+/// newest version.
+fn needs_native_download(state: DownloadState, has_bytes: bool) -> bool {
+    !has_bytes || state == DownloadState::Downloaded
+}
+
 pub(crate) fn download(path: &Path) -> Result<CloudDownload, String> {
     let item = listed(path).ok_or("This note is not in the synced Forge")?;
     if item.is_directory {
         return Err("Only notes can be downloaded".to_string());
     }
-    if has_local_bytes(path) {
+    if !needs_native_download(item.download_state, has_local_bytes(path)) {
         return Ok(CloudDownload {
             downloaded: true,
             error: None,
@@ -1201,7 +1260,7 @@ mod tests {
         };
         let mut stamps = BTreeMap::new();
         let disk = std::cell::Cell::new(Some(stamp(4)));
-        let landed = |stamps: &mut BTreeMap<String, Stamp>, batch: &CloudChange| {
+        let landed = |stamps: &mut BTreeMap<String, Option<Stamp>>, batch: &CloudChange| {
             landed_bytes(stamps, batch, |_| disk.get())
         };
         assert!(landed(&mut stamps, &batch).is_empty());
@@ -1213,6 +1272,7 @@ mod tests {
         disk.set(None);
         assert!(landed(&mut stamps, &batch).is_empty());
         disk.set(Some(stamp(9)));
+        assert_eq!(landed(&mut stamps, &batch), ["notes/a.md"]);
         assert!(landed(&mut stamps, &batch).is_empty());
 
         let folder = change(ChangeKind::Changed, vec![item("notes/Sub", true)], vec![]);
@@ -1220,6 +1280,113 @@ mod tests {
         assert!(landed(&mut stamps, &folder).is_empty());
         landed(&mut stamps, &change(ChangeKind::Initial, vec![], vec![]));
         assert!(stamps.is_empty());
+    }
+
+    #[test]
+    fn bytes_that_arrive_after_icloud_already_called_the_note_current_are_reported() {
+        let mut items = BTreeMap::new();
+        let mut stamps = BTreeMap::new();
+        let disk = std::cell::Cell::new(None);
+        let stamp = Stamp {
+            len: 4,
+            modified: Some(std::time::UNIX_EPOCH),
+        };
+        let mut batch = |change: CloudChange| {
+            let mut effects = apply_change(&mut items, &change);
+            for path in landed_bytes(&mut stamps, &change, |_| disk.get()) {
+                if !effects.modified.contains(&path) {
+                    effects.modified.push(path);
+                }
+            }
+            effects.modified
+        };
+        batch(change(
+            ChangeKind::Initial,
+            vec![at("notes/a.md", DownloadState::Pending)],
+            vec![],
+        ));
+        let current = || {
+            change(
+                ChangeKind::Changed,
+                vec![at("notes/a.md", DownloadState::Current)],
+                vec![],
+            )
+        };
+        assert_eq!(batch(current()), ["notes/a.md"]);
+        disk.set(Some(stamp));
+        assert_eq!(batch(current()), ["notes/a.md"]);
+        assert!(batch(current()).is_empty());
+    }
+
+    #[test]
+    fn a_note_already_stale_at_launch_asks_for_its_newest_version() {
+        let mut items = BTreeMap::new();
+        let effects = apply_change(
+            &mut items,
+            &change(
+                ChangeKind::Initial,
+                vec![
+                    at("notes/stale.md", DownloadState::Downloaded),
+                    at("notes/current.md", DownloadState::Current),
+                    at("notes/remote.md", DownloadState::Pending),
+                    at("notes/Secret.md.locked", DownloadState::Downloaded),
+                ],
+                vec![],
+            ),
+        );
+        assert_eq!(effects.downloads, ["notes/stale.md"]);
+    }
+
+    #[test]
+    fn a_stale_local_note_still_goes_to_icloud_when_asked_for() {
+        assert!(!needs_native_download(DownloadState::Current, true));
+        assert!(!needs_native_download(DownloadState::Local, true));
+        assert!(needs_native_download(DownloadState::Downloaded, true));
+        assert!(needs_native_download(DownloadState::Pending, false));
+    }
+
+    #[test]
+    fn notes_icloud_downloads_or_changes_reach_backlinks_unless_a_locked_copy_exists() {
+        let root = std::env::temp_dir().join(format!(
+            "moldavite-cloud-index-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        std::fs::create_dir_all(root.join("notes")).unwrap();
+        let _snapshot = test_snapshot::install(&root, &[]);
+        let backlinks = crate::backlinks_index::BacklinksIndex::new();
+        let sources = || -> Vec<String> {
+            backlinks
+                .get("target.md", "Target")
+                .into_iter()
+                .map(|link| link.from_path)
+                .collect()
+        };
+
+        std::fs::write(root.join("notes/a.md"), "see [[Target]]").unwrap();
+        let stale = index_cloud_changes(&root, &["notes/a.md".to_string()], Some(&backlinks));
+        assert_eq!(stale, ["notes/a.md"]);
+        assert_eq!(sources(), ["notes/a.md"]);
+
+        std::fs::write(root.join("notes/a.md.locked"), "ciphertext").unwrap();
+        index_cloud_changes(&root, &["notes/a.md".to_string()], Some(&backlinks));
+        assert!(sources().is_empty());
+
+        std::fs::remove_file(root.join("notes/a.md.locked")).unwrap();
+        index_cloud_changes(&root, &["notes/a.md".to_string()], Some(&backlinks));
+        assert_eq!(sources(), ["notes/a.md"]);
+        std::fs::remove_file(root.join("notes/a.md")).unwrap();
+        index_cloud_changes(&root, &["notes/a.md".to_string()], Some(&backlinks));
+        assert!(sources().is_empty());
+
+        assert!(
+            index_cloud_changes(&root, &["notes/Folder".to_string()], Some(&backlinks)).is_empty()
+        );
+        crate::search_index::delete_for(&root);
+        let _ = std::fs::remove_dir_all(&root);
     }
 
     #[test]

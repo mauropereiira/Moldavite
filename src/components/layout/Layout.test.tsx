@@ -457,3 +457,83 @@ describe('Layout column resize handles', () => {
     expect(useSettingsStore.getState().sidebarWidth).toBe(280);
   });
 });
+
+describe('Layout column resizing in a window with little room to spare', () => {
+  beforeEach(() => {
+    localStorage.clear();
+    vi.mocked(isMobilePlatform).mockReturnValue(false);
+    useSettingsStore.getState().resetToDefaults();
+    useSettingsStore.setState({ indexMode: 'pinned', agendaMode: 'pinned' });
+    useOverlayStore.setState({
+      activeOverlay: null,
+      isSidebarHidden: false,
+      isRightPanelHidden: false,
+      foldedByWidth: null,
+    });
+    vi.mocked(useElementWidth).mockReturnValue(1100);
+  });
+
+  afterEach(() => {
+    vi.mocked(useElementWidth).mockReturnValue(null);
+    useOverlayStore.setState({ foldedByWidth: null, activeOverlay: null });
+  });
+
+  const expectColumnsShowing = () => {
+    expect(useOverlayStore.getState().foldedByWidth).toBeNull();
+    expect(screen.getByTestId('sidebar')).toBeInTheDocument();
+    expect(screen.getByTestId('right-panel')).toBeInTheDocument();
+    expect(screen.getByRole('separator', { name: 'Resize Index' })).toBeInTheDocument();
+  };
+
+  it('stops a keyboard resize where the editor would get too narrow, so the columns never fold', () => {
+    render(<Layout />);
+
+    fireEvent.keyDown(screen.getByRole('separator', { name: 'Resize Index' }), { key: 'End' });
+
+    expect(useSettingsStore.getState().sidebarWidth).toBe(344);
+    expectColumnsShowing();
+
+    fireEvent.keyDown(screen.getByRole('separator', { name: 'Resize Agenda' }), { key: 'End' });
+    expect(useSettingsStore.getState().rightPanelWidth).toBe(288);
+    expectColumnsShowing();
+
+    fireEvent.keyDown(screen.getByRole('separator', { name: 'Resize Index' }), { key: 'Home' });
+    expect(useSettingsStore.getState().sidebarWidth).toBe(200);
+  });
+
+  it('announces the widest each column can go in this window', () => {
+    render(<Layout />);
+
+    expect(screen.getByRole('separator', { name: 'Resize Index' })).toHaveAttribute(
+      'aria-valuemax',
+      '344'
+    );
+    expect(screen.getByRole('separator', { name: 'Resize Agenda' })).toHaveAttribute(
+      'aria-valuemax',
+      '352'
+    );
+  });
+
+  it('stops a drag at the same point', () => {
+    render(<Layout />);
+    const grip = screen.getByRole('separator', { name: 'Resize Index' })
+      .nextElementSibling as HTMLElement;
+
+    fireEvent.mouseDown(grip, { clientX: 328 });
+    fireEvent.mouseMove(document, { clientX: 900 });
+    fireEvent.mouseUp(document);
+
+    expect(useSettingsStore.getState().sidebarWidth).toBe(344);
+    expectColumnsShowing();
+  });
+
+  it('resets to the default width only as far as the window allows', () => {
+    useSettingsStore.setState({ sidebarWidth: 220, rightPanelWidth: 400 });
+    render(<Layout />);
+
+    fireEvent.doubleClick(screen.getByRole('separator', { name: 'Resize Index' }));
+
+    expect(useSettingsStore.getState().sidebarWidth).toBe(232);
+    expectColumnsShowing();
+  });
+});

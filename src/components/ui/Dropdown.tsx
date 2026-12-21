@@ -1,4 +1,12 @@
-import React, { useState, useRef, useEffect, useCallback, useContext, createContext } from 'react';
+import React, {
+  useState,
+  useRef,
+  useEffect,
+  useCallback,
+  useContext,
+  useId,
+  createContext,
+} from 'react';
 import { applyImpactOrigin, captureImpactOrigin } from '@/lib/impactOrigin';
 import { moveMenuFocus } from './menuKeyboard';
 
@@ -38,12 +46,21 @@ export function Dropdown({
 }: DropdownProps) {
   const [isOpen, setIsOpen] = useState(false);
   const closeParent = useContext(DropdownCloseContext);
-  const closeMenus = useCallback(() => {
-    setIsOpen(false);
-    closeParent?.();
-  }, [closeParent]);
   const dropdownRef = useRef<HTMLDivElement>(null);
   const menuRef = useRef<HTMLDivElement | null>(null);
+  const triggerId = useId();
+  const menuId = useId();
+  // Focus left in a closed menu is lost: hand it back to what opened the menu.
+  const close = useCallback(() => {
+    if (document.getElementById(menuId)?.contains(document.activeElement)) {
+      document.getElementById(triggerId)?.querySelector<HTMLElement>('button, [tabindex]')?.focus();
+    }
+    setIsOpen(false);
+  }, [menuId, triggerId]);
+  const closeMenus = useCallback(() => {
+    close();
+    closeParent?.();
+  }, [close, closeParent]);
   const setMenu = useCallback(
     (node: HTMLDivElement | null) => {
       menuRef.current = node;
@@ -75,11 +92,12 @@ export function Dropdown({
 
   useEffect(() => {
     const handleKeyDown = (event: KeyboardEvent) => {
-      if (event.key === 'Escape') {
-        event.preventDefault();
-        event.stopPropagation();
-        setIsOpen(false);
-      }
+      if (event.key !== 'Escape') return;
+      // Escape closes one menu at a time, innermost first.
+      if (menuRef.current?.querySelector('[aria-haspopup][aria-expanded="true"]')) return;
+      event.preventDefault();
+      event.stopPropagation();
+      close();
     };
 
     if (isOpen) {
@@ -89,7 +107,7 @@ export function Dropdown({
     return () => {
       document.removeEventListener('keydown', handleKeyDown);
     };
-  }, [isOpen]);
+  }, [isOpen, close]);
 
   const positionClasses = {
     left: 'left-0',
@@ -140,6 +158,7 @@ export function Dropdown({
       }}
     >
       <div
+        id={triggerId}
         onClick={(event) => {
           if (!isOpen) captureImpactOrigin(event.currentTarget);
           setIsOpen(!isOpen);
@@ -149,6 +168,7 @@ export function Dropdown({
         onKeyDown={(event) => {
           if (!isOpen || event.key !== 'ArrowDown' || !menuRef.current) return;
           event.preventDefault();
+          event.stopPropagation();
           moveMenuFocus(menuRef.current, 'Home');
         }}
       >
@@ -158,6 +178,7 @@ export function Dropdown({
       {(isOpen || keepMounted) && (
         <div
           ref={setMenu}
+          id={menuId}
           role="menu"
           onKeyDown={(event) => {
             const target = event.target as HTMLElement;

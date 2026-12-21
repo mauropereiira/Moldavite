@@ -26,6 +26,7 @@ vi.mock('@tauri-apps/plugin-process', () => ({
 }));
 
 vi.mock('@tauri-apps/api/app', () => ({
+  getBundleType: async () => 'appimage',
   getVersion: vi.fn(),
 }));
 

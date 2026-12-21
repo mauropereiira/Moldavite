@@ -1,6 +1,11 @@
 import { renderHook, waitFor } from '@testing-library/react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import { getLastPersistedMarkdown, markdownToHtml, readNoteWithMeta } from '@/lib/fileSystem';
+import {
+  getLastPersistedMarkdown,
+  markdownToHtml,
+  readNoteWithMeta,
+  writeNote,
+} from '@/lib/fileSystem';
 import {
   registerAutosaveBaselineReset,
   registerAutosaveFlush,
@@ -491,24 +496,38 @@ describe('iCloud live sync', () => {
     unmount();
   });
 
-  it('reloads note colors after an external change', async () => {
+  it('refreshes only the changed notes’ colors, and rescans after a folder event', async () => {
+    useNoteColorsStore.setState({ colors: { 'notes/other.md': 'mint' } });
     const { unmount } = renderHook(() => useForgeWatcher());
     await waitFor(() => expect(eventHandlers.has('forge:changed')).toBe(true));
-    invokeMock.mockImplementation(async (command: string) =>
-      command === 'get_all_note_colors' ? { 'notes/plan.md': 'honey' } : []
-    );
-
-    eventHandlers.get('forge:changed')?.({
-      payload: { kind: 'modified', relPath: 'notes/plan.md' },
+    invokeMock.mockImplementation(async (command: string) => {
+      if (command === 'get_note_colors')
+        return { 'notes/plan.md': 'honey', 'daily/2026-09-01.md': null };
+      if (command === 'get_all_note_colors') return { 'notes/Moved/plan.md': 'honey' };
+      return [];
     });
+    const fire = (relPath: string) =>
+      eventHandlers.get('forge:changed')?.({ payload: { kind: 'modified', relPath } });
 
+    fire('notes/plan.md');
+    fire('daily/2026-09-01.md');
+    fire('templates/t.json');
     await waitFor(() =>
-      expect(invokeMock.mock.calls.some(([command]) => command === 'get_all_note_colors')).toBe(
-        true
-      )
+      expect(useNoteColorsStore.getState().colors).toEqual({
+        'notes/other.md': 'mint',
+        'notes/plan.md': 'honey',
+      })
     );
+    const named = (command: string) => invokeMock.mock.calls.filter(([name]) => name === command);
+    expect(named('get_note_colors')).toEqual([
+      ['get_note_colors', { paths: ['notes/plan.md', 'daily/2026-09-01.md'] }],
+    ]);
+    expect(named('get_all_note_colors')).toHaveLength(0);
+
+    fire('notes/Moved');
+    await waitFor(() => expect(named('get_all_note_colors')).toHaveLength(1));
     await waitFor(() =>
-      expect(useNoteColorsStore.getState().colors).toEqual({ 'notes/plan.md': 'honey' })
+      expect(useNoteColorsStore.getState().colors).toEqual({ 'notes/Moved/plan.md': 'honey' })
     );
     unmount();
   });
@@ -538,5 +557,93 @@ describe('iCloud live sync', () => {
     expect(downloads).toEqual([
       ['icloud_download_note', { filename: 'shopping.md', isDaily: false, isWeekly: false }],
     ]);
+  });
+});
+
+describe('focus re-check and the app’s own saves', () => {
+  const NOT_DOWNLOADED = "This note is in iCloud and hasn't downloaded to this device yet.";
+  const tab = (markdown: string): Note => ({
+    ...dailyTab(markdownToHtml(markdown)),
+    id: 'notes/race.md',
+    title: 'race',
+    isDaily: false,
+    date: undefined,
+  });
+
+  beforeEach(() => {
+    registerAutosavePendingProbe(() => null);
+    useForgeStore.setState({ forges: [] });
+  });
+
+  async function openEdited() {
+    invokeMock.mockResolvedValueOnce({ content: 'A', color: null, contentHash: 'a' });
+    await readNoteWithMeta('race.md', false, false);
+    const edited = tab('B');
+    useNoteStore.setState({ openTabs: [edited], activeTabId: edited.id, currentNote: edited });
+  }
+
+  it('waits for an in-flight save of the note before the return-to-app read', async () => {
+    await openEdited();
+    let finishWrite: (value: unknown) => void = () => {};
+    invokeMock.mockImplementation((command: string) => {
+      if (command === 'write_note') return new Promise((resolve) => (finishWrite = resolve));
+      if (command === 'read_note')
+        return Promise.resolve({ content: 'B', color: null, contentHash: 'b' });
+      return Promise.resolve(null);
+    });
+    const saving = writeNote('race.md', 'B', false);
+    const { unmount } = renderHook(() => useForgeWatcher());
+    await waitFor(() => expect(eventHandlers.has('icloud:changed')).toBe(true));
+
+    Object.defineProperty(document, 'visibilityState', { value: 'visible', configurable: true });
+    window.dispatchEvent(new Event('focus'));
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    finishWrite({ contentHash: 'b', conflictCopy: null });
+    await saving;
+    await new Promise((resolve) => setTimeout(resolve, 20));
+
+    expect(useNoteStore.getState().externallyChanged.size).toBe(0);
+    unmount();
+  });
+
+  it('does not call its own save that lands during attribution an external change', async () => {
+    await openEdited();
+    let finishAttribution: (value: unknown) => void = () => {};
+    invokeMock.mockImplementation((command: string) => {
+      if (command === 'read_note')
+        return Promise.resolve({ content: 'B', color: null, contentHash: 'b' });
+      if (command === 'take_agent_write')
+        return new Promise((resolve) => (finishAttribution = resolve));
+      if (command === 'write_note')
+        return Promise.resolve({ contentHash: 'b', conflictCopy: null });
+      return Promise.resolve(null);
+    });
+
+    const reconciling = reconcileExternalNoteChange('notes/race.md');
+    await new Promise((resolve) => setTimeout(resolve, 10));
+    await writeNote('race.md', 'B', false);
+    finishAttribution(null);
+    await reconciling;
+
+    expect(useNoteStore.getState().externallyChanged.size).toBe(0);
+  });
+
+  it('asks iCloud for an edited note that is not downloaded instead of calling it changed', async () => {
+    await openEdited();
+    invokeMock.mockImplementation((command: string) =>
+      command === 'read_note'
+        ? Promise.reject(new Error(NOT_DOWNLOADED))
+        : Promise.resolve({ downloaded: false, error: null })
+    );
+
+    await reconcileExternalNoteChange('notes/race.md');
+
+    expect(useNoteStore.getState().externallyChanged.size).toBe(0);
+    expect(invokeMock).toHaveBeenCalledWith('icloud_download_note', {
+      filename: 'race.md',
+      isDaily: false,
+      isWeekly: false,
+    });
+    expect(useNoteStore.getState().currentNote?.content).toContain('B');
   });
 });
