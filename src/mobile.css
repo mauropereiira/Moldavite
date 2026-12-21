@@ -441,6 +441,8 @@ html[data-platform='mobile'] .app-overlay-title {
     gap: 24px !important;
     padding: 16px 0 24px !important;
     overflow-y: auto;
+    /* Each section is at least as tall as its contents; the page scrolls. */
+    grid-auto-rows: minmax(max-content, auto);
   }
 
   html[data-platform='mobile'] .app-agenda-calendar {
@@ -1806,4 +1808,240 @@ html[data-platform='mobile'][data-large-text='true']
 html[data-platform='mobile'][data-large-text='true'] .icon-rail-button svg {
   width: 24px;
   height: 24px;
+}
+
+/* TOUCH TARGETS
+   A hit-test of every control on an iPhone and an iPad found these under
+   44pt. Each grows into room of its own: none reaches over another control. */
+
+/* Linked mentions is a 32pt row between the note and the footer. Folded, its
+   target runs 12pt down into the footer, whose controls stay on top of it; a
+   taller row would take a line from every note. Open, or with no footer under
+   it, the row itself is 44pt. */
+html[data-platform='mobile'] .backlinks-panel > button {
+  position: relative;
+}
+
+html[data-platform='mobile'] .backlinks-panel > button[aria-expanded='true'],
+html[data-platform='mobile'] .backlinks-panel:not(:has(+ .editor-footer)) > button {
+  min-height: var(--touch-target);
+}
+
+html[data-platform='mobile']
+  .backlinks-panel:has(+ .editor-footer)
+  > button[aria-expanded='false']::after {
+  content: '';
+  position: absolute;
+  top: 100%;
+  right: 0;
+  left: 0;
+  height: calc(var(--touch-target) - 32px);
+}
+
+html[data-platform='mobile'] .editor-footer-right {
+  position: relative;
+}
+
+/* The title is one line of type. Its field takes 7pt of the header's padding
+   above and below, which adds no height. */
+html[data-platform='mobile'] .note-header h1 :is(input, textarea) {
+  position: relative;
+  box-sizing: border-box;
+  min-height: var(--touch-target);
+  margin: -7px 0 !important;
+  padding: 7px 0 !important;
+}
+
+/* The round "about this setting" buttons were 22 by 40. */
+html[data-platform='mobile'] .settings-info {
+  justify-content: center;
+  min-width: var(--touch-target);
+  min-height: var(--touch-target);
+  margin: -2px -11px;
+}
+
+html[data-platform='mobile']
+  :is(.settings-btn, .settings-search, .settings-input, .tag-filter-input, .empty-state-action) {
+  min-height: var(--touch-target);
+}
+
+/* A menu button ignores min-height; its padding is what makes it taller. */
+html[data-platform='mobile'] .settings-dialog select.settings-input {
+  padding-block: 11px;
+}
+
+/* index.css pulls these 6pt into their neighbours for the hover fill: Sort
+   and New overlapped by 4pt, and the month arrows ran past the page. */
+html[data-platform='mobile'] .index-overlay-content .section-header button {
+  margin-inline: -4px;
+}
+
+html[data-platform='mobile'] .calendar-nav-button {
+  margin-inline: 0;
+}
+
+/* "No folders yet. New folder": the link is a word in a sentence. */
+html[data-platform='mobile'] .pad-hover-inline {
+  display: inline-flex;
+  align-items: center;
+  min-height: var(--touch-target);
+  margin-block: -14px;
+}
+
+html[data-platform='mobile'] .timeline-view-header .pad-hover {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: var(--touch-target);
+  min-height: var(--touch-target);
+  margin: -11px -8px;
+}
+
+/* The month arrows are taller than the row they sit in, and an iPad's
+   calendar clips what runs past it. */
+html[data-platform='mobile'] :has(> .calendar-nav-button) {
+  min-height: var(--touch-target);
+}
+
+/* A Graph that fails to load says why beside its title. The sentence could
+   not wrap, and on a narrow window it pushed Close off the screen. */
+html[data-platform='mobile'] .graph-view-header > div:first-child {
+  min-width: 0;
+  flex-wrap: wrap;
+  row-gap: 4px;
+}
+
+html[data-platform='mobile'] .graph-view-header > div:first-child > span {
+  min-width: 0;
+  line-height: 1.4 !important;
+  white-space: normal !important;
+  overflow-wrap: anywhere;
+}
+
+html[data-platform='mobile'] .graph-view-header > div:last-child {
+  flex: none;
+}
+
+/* An input will not shrink below its default 20 characters, which is wider
+   than a 320pt window leaves beside the rail. */
+html[data-platform='mobile'] .quick-switcher-input {
+  min-width: 0;
+}
+
+/* An iPad's Open tabs is a 26pt chevron. */
+html[data-platform='mobile'] .tab-overflow {
+  justify-content: center;
+  min-width: var(--touch-target);
+}
+
+/* READING
+   From iPad feedback on 2026-12-20: a long note showed half the text Google
+   Docs did in the same window. */
+
+/* Hide sidebar / Show sidebar. One corner in both states, at the rail's end
+   of the top bar, which makes room for it. */
+html[data-platform='mobile'] .editor-root {
+  position: relative;
+}
+
+html[data-platform='mobile'] .note-fullscreen-toggle {
+  position: absolute;
+  z-index: 13;
+  top: var(--shell-safe-top);
+  left: var(--page-safe-left);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: var(--touch-target);
+  height: var(--touch-target);
+  color: var(--text-muted);
+  background: transparent !important;
+}
+
+/* index.css paints every button's hover, and a touch screen leaves :hover on
+   the button last tapped. */
+@media (hover: none) {
+  html[data-platform='mobile'] button.note-fullscreen-toggle:not(:disabled):hover {
+    background: transparent !important;
+    color: var(--text-muted) !important;
+  }
+}
+
+html[data-platform='mobile'] .note-fullscreen-toggle[data-side='right'] {
+  left: auto;
+  right: var(--page-safe-right);
+}
+
+html[data-platform='mobile']
+  .editor-root:has(> .note-fullscreen-toggle[data-side='left'])
+  > .tab-bar {
+  padding-left: calc(var(--touch-target) + var(--page-safe-left));
+}
+
+html[data-platform='mobile']
+  .editor-root:has(> .note-fullscreen-toggle[data-side='right'])
+  > .tab-bar {
+  padding-right: calc(var(--touch-target) + var(--page-safe-right));
+}
+
+/* With the tab bar off the button floats over the paper's corner; the note
+   starts below it. */
+html[data-platform='mobile'] .editor-root:not(:has(> .tab-bar)) .editor-paper {
+  padding-top: 32px;
+}
+
+/* COMPACT MODE
+   index.css tightens desktop rows only, so on a phone the setting did nothing.
+   Here it takes the air off the title block and the margins, and draws the
+   footer slimmer. Every control keeps a real 44pt box, and none reaches over
+   a neighbour or the note. The footer's controls hang into the footer's own
+   bottom padding, by the home indicator, which takes taps. The band under the
+   status bar does not: taps there never reach the page, so the top bar keeps
+   its height, as do rows that stack on other rows (Format, Insert, the Index). */
+html[data-platform='mobile'].compact-mode {
+  --mobile-page-inset: 12px;
+  --compact-bottom-give: min(8px, max(calc(var(--safe-bottom) - 14px), 0px));
+}
+
+/* The header's padding and type sizes are inline. */
+html[data-platform='mobile'].compact-mode .note-header {
+  padding: 8px 0 !important;
+}
+
+html[data-platform='mobile'].compact-mode .note-header h1,
+html[data-platform='mobile'].compact-mode .note-header h1 :is(input, textarea) {
+  font-size: 20px !important;
+}
+
+html[data-platform='mobile'].compact-mode .note-header p {
+  margin-top: 2px !important;
+}
+
+/* The title is 23pt of type. Its field takes the header's padding above it
+   and the date line below, a 44pt target that adds no height. */
+html[data-platform='mobile'].compact-mode .note-header h1 :is(input, textarea) {
+  position: relative;
+  box-sizing: border-box;
+  min-height: var(--touch-target);
+  margin: -8px 0 -12px !important;
+  padding: 8px 0 12px !important;
+}
+
+html[data-platform='mobile'].compact-mode .tiptap {
+  padding-top: 10px;
+  padding-bottom: 24px;
+}
+
+/* The footer's controls stay 44pt tall and hang into its own bottom padding. */
+html[data-platform='mobile'].compact-mode .editor-footer {
+  min-height: calc(var(--touch-target) - var(--compact-bottom-give));
+}
+
+html[data-platform='mobile'].compact-mode .editor-footer-right {
+  margin-bottom: calc(-1 * var(--compact-bottom-give));
+}
+
+/* Level with the labels on the right, which sit in the taller box. */
+html[data-platform='mobile'].compact-mode .editor-footer-left {
+  margin-top: var(--compact-bottom-give);
 }

@@ -183,7 +183,8 @@ describe('SettingsModal on a phone', () => {
     expect(dialog.style.paddingRight).toBe('');
     const header = dialog.querySelector('header') as HTMLElement;
     expect(header.style.paddingLeft).toContain('var(--page-safe-left)');
-    expect(header.style.paddingRight).toContain('var(--page-safe-right)');
+    // Close is drawn 8pt past its box: 4pt here put its edge off the screen.
+    expect(header.style.paddingRight).toBe('calc(12px + var(--page-safe-right))');
     const row = screen.getByRole('button', { name: 'General' });
     expect(row.style.padding).toContain('var(--page-safe-left)');
     expect(row.style.padding).toContain('var(--page-safe-right)');

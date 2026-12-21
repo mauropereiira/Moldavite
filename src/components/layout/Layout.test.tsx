@@ -1,7 +1,13 @@
 import { act, fireEvent, render, screen } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { format } from 'date-fns';
-import { useNoteStore, useOverlayStore, useSettingsStore, useTimelineStore } from '@/stores';
+import {
+  useNoteStore,
+  useOverlayStore,
+  useQuickSwitcherStore,
+  useSettingsStore,
+  useTimelineStore,
+} from '@/stores';
 import { isMobilePlatform, isTabletPlatform } from '@/lib/platform';
 import { useElementWidth } from '@/hooks/useElementWidth';
 import type { Note } from '@/types';
@@ -255,6 +261,57 @@ describe('Layout on a phone', () => {
     vi.mocked(isTabletPlatform).mockReturnValue(false);
     vi.mocked(useElementWidth).mockReturnValue(null);
     document.documentElement.style.removeProperty('--app-height');
+  });
+
+  describe('with the sidebar hidden for a full-screen note', () => {
+    const rail = () => screen.queryByTestId('icon-rail');
+    beforeEach(() => {
+      useSettingsStore.setState({ noteFullScreen: true });
+      useNoteStore.setState({
+        openTabs: [todayNote],
+        activeTabId: todayNote.id,
+        currentNote: todayNote,
+      });
+    });
+
+    it('takes the rail away while a note is on screen', () => {
+      render(<Layout />);
+      expect(rail()).toBeNull();
+      expect(document.documentElement).not.toHaveClass('has-icon-rail');
+    });
+
+    it('takes a pinned Index away with it on an iPad', () => {
+      vi.mocked(isTabletPlatform).mockReturnValue(true);
+      vi.mocked(useElementWidth).mockReturnValue(1024);
+      useSettingsStore.setState({ indexMode: 'pinned' });
+      render(<Layout />);
+      expect(screen.queryByTestId('sidebar')).toBeNull();
+      act(() => useSettingsStore.setState({ noteFullScreen: false }));
+      expect(screen.getByTestId('sidebar')).toBeInTheDocument();
+      expect(rail()).toBeInTheDocument();
+    });
+
+    it('keeps the rail on Home, on a page, in Search and in Settings, which leave by it', () => {
+      render(<Layout />);
+      act(() => useOverlayStore.setState({ activeOverlay: 'index' }));
+      expect(rail()).toBeInTheDocument();
+      act(() => useOverlayStore.setState({ activeOverlay: null }));
+      expect(rail()).toBeNull();
+      act(() => useSettingsStore.setState({ isSettingsOpen: true }));
+      expect(rail()).toBeInTheDocument();
+      act(() => useSettingsStore.setState({ isSettingsOpen: false }));
+      act(() => useQuickSwitcherStore.setState({ isOpen: true }));
+      expect(rail()).toBeInTheDocument();
+      act(() => useQuickSwitcherStore.setState({ isOpen: false }));
+      act(() => useNoteStore.setState({ openTabs: [], activeTabId: null, currentNote: null }));
+      expect(rail()).toBeInTheDocument();
+    });
+
+    it('never hides the rail on the desktop', () => {
+      vi.mocked(isMobilePlatform).mockReturnValue(false);
+      render(<Layout />);
+      expect(rail()).toBeInTheDocument();
+    });
   });
 
   it('keeps saved pinned desktop columns out of the phone layout', () => {

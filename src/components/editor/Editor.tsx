@@ -92,6 +92,8 @@ import { isLooseNote } from '@/lib/looseId';
 import { checkLooseNoteOnDisk } from '@/lib/looseFiles';
 import { CloudNotePlaceholder } from './CloudNotePlaceholder';
 import { NoteHeader } from './NoteHeader';
+import { FullScreenToggle } from './FullScreenToggle';
+import { useKeyboardOnTapOnly } from './useKeyboardOnTapOnly';
 import { NoteCloseButton } from './NoteCloseButton';
 import { WritingToolbar } from './WritingToolbar';
 
@@ -829,6 +831,7 @@ export function Editor() {
     editorRef.current = editor;
   }, [editor]);
   useCaretAboveKeyboard(editor);
+  useKeyboardOnTapOnly(editor);
 
   useEffect(() => {
     if (editor && !editor.isDestroyed) editor.setEditable(!isViewOnly, false);
@@ -1177,6 +1180,7 @@ export function Editor() {
         />
       )}
 
+      <FullScreenToggle />
       {tabBar}
 
       <ExternalChangeBanner />

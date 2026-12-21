@@ -106,4 +106,14 @@ describe('phone dialogs above the keyboard', () => {
       )
     ).toContain('max-height: calc(100% - 32px)');
   });
+
+  // The Agenda's two sections may shrink to nothing, and on a landscape phone
+  // the grid's rows did: the calendar was cut to 114pt and the day's card was
+  // drawn over its dates.
+  it('never squeezes the Agenda calendar under the day below it', () => {
+    const phone = css.slice(css.indexOf("html[data-platform='mobile'] .app-agenda-grid {"));
+    expect(phone.slice(0, phone.indexOf('}'))).toContain(
+      'grid-auto-rows: minmax(max-content, auto)'
+    );
+  });
 });

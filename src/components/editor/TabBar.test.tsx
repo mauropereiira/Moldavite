@@ -8,7 +8,8 @@ import { rememberActiveForge } from '@/lib/forgeStorage';
 import { TabBar } from './TabBar';
 
 const loadNote = vi.fn();
-vi.mock('@/hooks', () => ({ useNotes: () => ({ loadNote }) }));
+const renameNote = vi.fn();
+vi.mock('@/hooks', () => ({ useNotes: () => ({ loadNote, renameNote }) }));
 vi.mock('@/lib/platform', () => ({
   isMobilePlatform: vi.fn(() => false),
   isTabletPlatform: vi.fn(() => false),
@@ -451,6 +452,32 @@ describe('TabBar', () => {
       const menu = screen.getByRole('menu', { name: 'Open tabs' });
       expect(within(menu).getByRole('menuitem', { name: 'Unpin a' })).toBeInTheDocument();
       expect(within(menu).getByRole('menuitem', { name: 'Close b' })).toBeInTheDocument();
+    });
+
+    it('renames the note when its name is tapped', async () => {
+      renameNote.mockReset().mockResolvedValue(undefined);
+      openNotes('notes/a.md');
+      render(<TabBar />);
+
+      fireEvent.click(screen.getByRole('tab', { name: 'a' }));
+      const dialog = await screen.findByRole('dialog', { name: 'Rename note' });
+      fireEvent.change(within(dialog).getByLabelText('Note title'), { target: { value: 'b' } });
+      fireEvent.click(within(dialog).getByRole('button', { name: 'Rename' }));
+
+      await vi.waitFor(() => expect(renameNote).toHaveBeenCalledWith(file('notes/a.md'), 'b'));
+    });
+
+    it('leaves a daily or weekly note, named by its date, alone', () => {
+      const daily = note('daily/2026-12-21.md', { isDaily: true });
+      useNoteStore.setState({
+        notes: [{ ...file(daily.id), isDaily: true }],
+        openTabs: [daily],
+        activeTabId: daily.id,
+        currentNote: daily,
+      });
+      render(<TabBar />);
+      fireEvent.click(screen.getByRole('tab'));
+      expect(screen.queryByRole('dialog')).toBeNull();
     });
 
     it('keeps the Open tabs button on the welcome screen', () => {

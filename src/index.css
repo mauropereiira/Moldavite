@@ -168,6 +168,8 @@
   /* Editor settings - user customizable */
   --editor-font-size: 15px;
   --editor-line-height: 1.7;
+  --editor-task-line-height: 1.5;
+  --editor-block-gap: 1;
   --editor-font-family: var(--font-sans);
 
   /* The shell's height. On a phone or iPad, useVisualViewportHeight replaces
@@ -2823,7 +2825,7 @@ html.icon-rail-right {
 }
 
 .tiptap p {
-  margin: 0 0 1em;
+  margin: 0 0 calc(1em * var(--editor-block-gap));
   line-height: inherit;
 }
 
@@ -2872,21 +2874,21 @@ html.icon-rail-right {
 .tiptap h1 {
   font-size: 1.75em;
   letter-spacing: -0.02em;
-  margin: 1.6em 0 0.5em;
+  margin: calc(1.6em * var(--editor-block-gap)) 0 calc(0.5em * var(--editor-block-gap));
   color: var(--syntax-h1);
 }
 
 .tiptap h2 {
   font-size: 1.3125em;
   letter-spacing: -0.015em;
-  margin: 1.6em 0 0.5em;
+  margin: calc(1.6em * var(--editor-block-gap)) 0 calc(0.5em * var(--editor-block-gap));
   color: var(--syntax-h2);
 }
 
 .tiptap h3 {
   font-size: 1.125em;
   letter-spacing: -0.015em;
-  margin: 1.6em 0 0.5em;
+  margin: calc(1.6em * var(--editor-block-gap)) 0 calc(0.5em * var(--editor-block-gap));
   color: var(--syntax-h3);
 }
 
@@ -2895,7 +2897,7 @@ html.icon-rail-right {
 .tiptap h6 {
   font-size: max(16px, 1em);
   letter-spacing: -0.01em;
-  margin: 1.4em 0 0.4em;
+  margin: calc(1.4em * var(--editor-block-gap)) 0 calc(0.4em * var(--editor-block-gap));
   color: var(--text-primary);
 }
 
@@ -2906,7 +2908,7 @@ html.icon-rail-right {
 .tiptap ul,
 .tiptap ol {
   padding-left: 1.6em;
-  margin: 0 0 1em;
+  margin: 0 0 calc(1em * var(--editor-block-gap));
 }
 
 .tiptap ul {
@@ -2927,7 +2929,7 @@ html.icon-rail-right {
 }
 
 .tiptap li {
-  margin: 0.35em 0;
+  margin: calc(0.35em * var(--editor-block-gap)) 0;
   padding-left: 0.3em;
   line-height: inherit;
 }
@@ -2974,8 +2976,8 @@ html.icon-rail-right {
   align-items: flex-start;
   gap: 0.5em;
   padding: 0 !important;
-  margin: 0.25rem 0;
-  min-height: 1.5em;
+  margin: calc(0.25rem * var(--editor-block-gap)) 0;
+  min-height: calc(var(--editor-task-line-height) * 1em);
 }
 
 /* Label wrapper - align checkbox with text */
@@ -2988,8 +2990,8 @@ html.icon-rail-right {
   padding: 0;
   /* One line box tall — matches the content div's line-height — so the
      checkbox centres against the first line of text and nothing else. */
-  height: 1.5em;
-  line-height: 1.5;
+  height: calc(var(--editor-task-line-height) * 1em);
+  line-height: var(--editor-task-line-height);
 }
 
 /* Style the actual checkbox input - aggressive reset */
@@ -3075,7 +3077,7 @@ html.icon-rail-right {
 .tiptap ul[data-type='taskList'] li[data-type='taskItem'] > div {
   flex: 1;
   min-width: 0;
-  line-height: 1.5;
+  line-height: var(--editor-task-line-height);
   -webkit-user-select: text !important;
   user-select: text !important;
 }
@@ -3108,7 +3110,7 @@ html.icon-rail-right {
 .tiptap blockquote {
   border-left: 2px solid var(--border-strong);
   padding: 0.15em 0 0.15em 1em;
-  margin: 1.5em 0;
+  margin: calc(1.5em * var(--editor-block-gap)) 0;
   background: transparent;
   color: var(--text-secondary);
 }

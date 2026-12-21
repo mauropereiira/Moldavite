@@ -9,6 +9,9 @@ All notable changes to Moldavite are documented here.
 - **Move a Forge between devices without iCloud.** Settings → Data → **Export Forge** saves the whole Forge as one ZIP: notes, daily and weekly notes, templates, images and empty folders, with locked notes still encrypted. **Import Forge** shows what the archive holds before anything is written and adds it as a new Forge unless you choose to merge or replace. On iPhone and iPad, Export Forge saves to Files, **Share Forge** opens the share sheet, and Import Forge opens Files.
 - **iPad layouts.** In a wide iPad window, Search opens as a centred palette, the Agenda shows the calendar beside the day, Settings shows its section list beside the open section, onboarding is a centred card, and notes keep a readable line length. A narrow window, such as Slide Over, uses the phone layout.
 - On iPhone and iPad, swipe from the left edge to go back from Settings, the Index and the Agenda.
+- **More of a note on screen on iPhone and iPad.** Hide the sidebar for a full-screen note with the button at the top, which brings it back too. Moldavite remembers the choice.
+- Line spacing has Tight and Relaxed steps next to Compact and Normal in Settings → Appearance. Lists, tasks, quotes and headings follow it.
+- On iPhone, tap the note's name in the top bar to rename it.
 - Zoom the whole window with ⌘+, ⌘- and ⌘0 (Ctrl on Windows and Linux). The shortcut help lists them.
 - Geist is available as an editor font in Settings → Appearance.
 - Choosing a Forges folder shows the Forges found there before switching, and offers the parent folder if you picked a Forge itself.
@@ -28,6 +31,7 @@ All notable changes to Moldavite are documented here.
 - On iPhone, the Index scrolls as one page with full-height lists, and long note titles wrap instead of being cut off.
 - On iPhone and iPad, the launch screen matches the app's background in light and dark, pages share one header, and small text and touch targets meet Apple's minimums.
 - On iPad, tooltips appear with a trackpad, and ⌘F focuses the Index search.
+- Compact mode now tightens the note title, page margins and footer on iPhone and iPad, and every control keeps a full-size tap target.
 - Saving a note and reopening the Index are much faster in large Forges, and folded Notes and Daily sections skip their hidden rows.
 - Moving or trashing a selection refreshes each list once and shows one summary.
 - Large Forges use less memory for backlinks, the graph and search indexing, do less work when a folder changes, and stay responsive while colours and permissions are checked at startup. Large synced Forges refresh their note list faster.
@@ -35,6 +39,7 @@ All notable changes to Moldavite are documented here.
 
 ### Fixed
 
+- On iPhone and iPad, a long press to select text in a note no longer brings up the keyboard and moves the page. Tap the note, or choose Format or Insert, to type.
 - A note open on one device updates in place when you change it on another iPhone, iPad or Mac, keeping your place, and says "Updated from another device".
 - Moldavite checks the open note again when you come back to the app, without mistaking your own last save for a change made elsewhere.
 - If another device locks a note you have open, Moldavite closes it, or keeps your unsaved text with a warning, instead of showing it empty.

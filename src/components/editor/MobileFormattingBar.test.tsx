@@ -1,4 +1,5 @@
 import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { holdKeyboardDown } from '@/lib/keyboardDown';
 import { Editor } from '@tiptap/react';
 import StarterKit from '@tiptap/starter-kit';
 import TaskList from '@tiptap/extension-task-list';
@@ -78,6 +79,13 @@ describe('mobile formatting', () => {
     } finally {
       delete document.documentElement.dataset.keyboard;
     }
+  });
+
+  it('starts typing in a note that was only being read when Format or Insert is chosen', () => {
+    setup();
+    holdKeyboardDown(editor.view.dom, 'reading', true);
+    fireEvent.click(screen.getByRole('button', { name: 'Format' }));
+    expect(editor.view.dom).not.toHaveAttribute('inputmode');
   });
 
   it('leaves the keyboard down when a strip opens without it', () => {

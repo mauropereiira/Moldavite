@@ -10,7 +10,7 @@ import { useOverlayStore } from './overlayStore';
 import { isMobilePlatform } from '@/lib/platform';
 
 export type FontSize = 'small' | 'medium' | 'large' | 'extra-large';
-export type LineHeight = 'comfortable' | 'compact';
+export type LineHeight = 'tight' | 'compact' | 'comfortable' | 'relaxed';
 export type EditorWidth = 'narrow' | 'medium' | 'wide' | 'full';
 export type FontFamily =
   'system-sans' | 'system-serif' | 'system-mono' | 'geist' | 'inter' | 'merriweather';
@@ -109,6 +109,8 @@ export interface SettingsState {
   indexMode: ChromeMode;
   agendaMode: ChromeMode;
   showNoteHeader: boolean;
+  /** iPhone and iPad: the rail (and a pinned Index) folded away while a note is open. */
+  noteFullScreen: boolean;
   showTabBar: boolean;
   showEditorFooter: boolean;
   showBacklinksPanel: boolean;
@@ -189,6 +191,7 @@ const defaultSettings = {
   indexMode: 'overlay' as ChromeMode,
   agendaMode: 'overlay' as ChromeMode,
   showNoteHeader: true,
+  noteFullScreen: false,
   showTabBar: true,
   showEditorFooter: true,
   showBacklinksPanel: true,
@@ -367,6 +370,7 @@ export const useSettingsStore = create<SettingsState>()(
         indexMode: state.indexMode,
         agendaMode: state.agendaMode,
         showNoteHeader: state.showNoteHeader,
+        noteFullScreen: state.noteFullScreen,
         showTabBar: state.showTabBar,
         showEditorFooter: state.showEditorFooter,
         showBacklinksPanel: state.showBacklinksPanel,
@@ -394,12 +398,27 @@ export function applyFontSize(size: FontSize) {
   document.documentElement.style.setProperty('--editor-font-size', sizes[size]);
 }
 
+/**
+ * Line spacing of the note body: the line height of running text, the line
+ * height of task rows (which sit tighter than prose), and a scale for the gaps
+ * between blocks and round headings.
+ *
+ * Comfortable and Compact keep the values they shipped with, so a note looks
+ * the same until its owner picks Tight or Relaxed.
+ */
+const LINE_SPACING: Record<LineHeight, { line: string; task: string; gap: string }> = {
+  tight: { line: '1.3', task: '1.3', gap: '0.6' },
+  compact: { line: '1.4', task: '1.5', gap: '1' },
+  comfortable: { line: '1.75', task: '1.5', gap: '1' },
+  relaxed: { line: '2', task: '1.75', gap: '1.25' },
+};
+
 export function applyLineHeight(height: LineHeight) {
-  const heights = {
-    comfortable: '1.75',
-    compact: '1.4',
-  };
-  document.documentElement.style.setProperty('--editor-line-height', heights[height]);
+  const spacing = LINE_SPACING[height] ?? LINE_SPACING.comfortable;
+  const root = document.documentElement.style;
+  root.setProperty('--editor-line-height', spacing.line);
+  root.setProperty('--editor-task-line-height', spacing.task);
+  root.setProperty('--editor-block-gap', spacing.gap);
 }
 
 /**

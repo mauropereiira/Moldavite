@@ -127,7 +127,7 @@ export function EmptyState({
           {actions.map((action, index) => {
             const ActionIcon = action.icon;
             const baseClasses =
-              'px-4 py-2 text-sm font-medium rounded-lg transition-all btn-interactive flex items-center gap-2 justify-center focus-ring';
+              'empty-state-action px-4 py-2 text-sm font-medium rounded-lg transition-all btn-interactive flex items-center gap-2 justify-center focus-ring';
             const variantClasses = {
               primary: 'text-white btn-primary btn-primary-gradient',
               secondary: '',

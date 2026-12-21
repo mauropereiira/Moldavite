@@ -428,7 +428,9 @@ function MobileSettingsPage() {
           style={{
             minHeight: TOUCH_TARGET,
             paddingLeft: `calc(${section && !wide ? '4px' : 'var(--mobile-page-inset)'} + var(--page-safe-left))`,
-            paddingRight: 'calc(4px + var(--page-safe-right))',
+            // Close is a 44pt target drawn 8pt past its box; less than 12pt here
+            // put its edge off the screen.
+            paddingRight: 'calc(12px + var(--page-safe-right))',
             borderBottom: '1px solid var(--border-default)',
           }}
         >

@@ -16,17 +16,23 @@
  * while something is pinned, as the separate pinned bar used to.
  */
 
-import React, { memo, useMemo, useLayoutEffect, useRef, useState } from 'react';
+import React, { Suspense, lazy, memo, useMemo, useLayoutEffect, useRef, useState } from 'react';
 import { ChevronDown, Pin, PinOff, X } from 'lucide-react';
 import { useShallow } from 'zustand/react/shallow';
 import { useNoteStore, useQuickSwitcherStore, useSettingsStore } from '@/stores';
+import { isCurrentNoteViewOnly } from '@/stores/noteStore';
 import { useNotes } from '@/hooks';
 import { filenameToNote } from '@/lib';
 import { isLooseId, looseDisplayPath } from '@/lib/looseId';
 import { isMobilePlatform, isTabletPlatform } from '@/lib/platform';
+import { holdKeyboard } from '@/lib/noteTitleFocus';
 import type { Note, NoteFile } from '@/types';
 import { fitTabs } from './tabOverflow';
 import { OpenTabsMenu, TabContextMenu, type BarActions, type BarItem } from './OpenTabsMenu';
+
+const RenameNoteModal = lazy(() =>
+  import('@/components/ui/RenameNoteModal').then((m) => ({ default: m.RenameNoteModal }))
+);
 
 /** Mirror `.tab-strip`'s gap and `.tabs-divider`'s width plus margins in index.css. */
 const TAB_GAP = 2;
@@ -78,8 +84,16 @@ interface Measured {
 export function TabBar() {
   // `useNotes` follows the whole note store, so this re-renders on every
   // keystroke. `loadNote` is stable, so the memoised bar below does not.
-  const { loadNote } = useNotes();
-  return <TopBar loadNote={loadNote} />;
+  const { loadNote, renameNote } = useNotes();
+  // Read through a ref so a new `renameNote` does not re-render the bar.
+  const rename = useRef(renameNote);
+  useLayoutEffect(() => {
+    rename.current = renameNote;
+  });
+  const [stableRename] = useState(
+    () => (note: NoteFile, title: string) => rename.current(note, title)
+  );
+  return <TopBar loadNote={loadNote} renameNote={stableRename} />;
 }
 
 /** Id, label and tooltip of each open tab, flat, so typing in a tab changes nothing here. */
@@ -93,8 +107,10 @@ function openTabFields(tabs: Note[]): string[] {
 
 const TopBar = memo(function TopBar({
   loadNote,
+  renameNote,
 }: {
   loadNote: (note: NoteFile, inNewTab?: boolean) => Promise<void>;
+  renameNote: (note: NoteFile, title: string) => Promise<void>;
 }) {
   const activeTabId = useNoteStore((state) => state.activeTabId);
   const pinnedNoteIds = useQuickSwitcherStore((state) => state.pinnedNoteIds);
@@ -122,6 +138,8 @@ const TopBar = memo(function TopBar({
   const measureRef = useRef<HTMLDivElement>(null);
   const [measured, setMeasured] = useState<Measured | null>(null);
   const [menuOpen, setMenuOpen] = useState(false);
+  const [renaming, setRenaming] = useState<NoteFile | null>(null);
+  const viewOnly = useNoteStore(isCurrentNoteViewOnly);
   const [contextMenu, setContextMenu] = useState<{ id: string; x: number; y: number } | null>(null);
   const [focusedId, setFocusedId] = useState<string | null>(null);
   const [drag, setDrag] = useState<{ id: string; pinned: boolean } | null>(null);
@@ -355,7 +373,12 @@ const TopBar = memo(function TopBar({
         aria-selected={isActive}
         tabIndex={item.id === rovingId ? 0 : -1}
         title={item.tooltip}
-        onClick={() => actions.open(item)}
+        onClick={() => {
+          if (!renamable || !isActive) return actions.open(item);
+          // The dialog loads after the tap; this keeps the keyboard for its field.
+          holdKeyboard();
+          setRenaming(renamable);
+        }}
         onFocus={(event) => event.target === event.currentTarget && setFocusedId(item.id)}
         onAuxClick={(event) => {
           if (event.button !== 1 || !item.open) return;
@@ -399,6 +422,16 @@ const TopBar = memo(function TopBar({
       </div>
     );
   };
+
+  // The phone's bar shows only the note being read, so tapping its name has
+  // nothing to switch to: it renames, which matters once the note header is
+  // switched off. Daily and weekly notes are named by their date, and a locked
+  // note's ciphertext is bound to its path.
+  const activeFile = activeTabId ? notesByPath.get(activeTabId) : undefined;
+  const renamable =
+    compact && activeFile && !activeFile.isDaily && !activeFile.isWeekly && !viewOnly
+      ? activeFile
+      : null;
 
   const visiblePinned = visible.filter((item) => item.pinned);
   const visibleOpen = visible.filter((item) => !item.pinned);
@@ -456,6 +489,16 @@ const TopBar = memo(function TopBar({
             if (restoreFocus) triggerRef.current?.focus();
           }}
         />
+      )}
+
+      {renaming && (
+        <Suspense fallback={null}>
+          <RenameNoteModal
+            note={renaming}
+            onRename={renameNote}
+            onClose={() => setRenaming(null)}
+          />
+        </Suspense>
       )}
 
       {contextItem && contextMenu && (
