@@ -19,7 +19,7 @@ use rand::rngs::SysRng;
 use rand::Rng;
 use regex::Regex;
 
-use crate::paths::{ensure_trash_dir, get_config_path, get_trash_metadata_path};
+use crate::paths::{ensure_trash_dir, get_config_path, trusted_trash_metadata_path};
 use crate::types::{AppConfig, TrashMetadata};
 
 /// Take inside file coordination, before the conflict-copy mutex. The app and
@@ -566,7 +566,7 @@ pub(crate) fn write_config(config: &AppConfig) -> Result<(), String> {
 }
 
 pub(crate) fn read_trash_metadata() -> Result<TrashMetadata, String> {
-    read_trash_metadata_at(&get_trash_metadata_path()?)
+    read_trash_metadata_at(&trusted_trash_metadata_path()?)
 }
 
 /// Unparseable metadata is renamed aside, since the next write would otherwise
@@ -597,7 +597,7 @@ pub(crate) fn read_trash_metadata_at(metadata_path: &Path) -> Result<TrashMetada
 
 pub(crate) fn write_trash_metadata(metadata: &TrashMetadata) -> Result<(), String> {
     ensure_trash_dir()?;
-    write_trash_metadata_at(&get_trash_metadata_path()?, metadata)
+    write_trash_metadata_at(&trusted_trash_metadata_path()?, metadata)
 }
 
 pub(crate) fn write_trash_metadata_at(

@@ -65,15 +65,11 @@ pub(crate) fn is_valid_forge_name(name: &str) -> bool {
 
 /// Scaffold an empty Forge at `path` with the standard subdirs.
 pub(crate) fn scaffold_forge(path: &Path) -> Result<(), String> {
-    fs::create_dir_all(path).map_err(|e| format!("Failed to create Forge dir: {}", e))?;
+    crate::paths::create_private_dir_all(path)
+        .map_err(|e| format!("Failed to create Forge dir: {}", e))?;
     for sub in ["daily", "notes", "weekly", "templates", ".trash"] {
-        fs::create_dir_all(path.join(sub))
-            .map_err(|e| format!("Failed to create {}/{}: {}", path.display(), sub, e))?;
-    }
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        let _ = fs::set_permissions(path, fs::Permissions::from_mode(0o700));
+        crate::paths::create_private_dir_all(&path.join(sub))
+            .map_err(|e| format!("Failed to create the Forge's {sub} folder: {e}"))?;
     }
     Ok(())
 }

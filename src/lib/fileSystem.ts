@@ -2226,15 +2226,6 @@ export async function clearAllNotes(): Promise<void> {
 }
 
 /**
- * Fixes permissions on all existing note files to be owner-only (600).
- * This is a privacy improvement to ensure notes are not readable by other users.
- * @returns The number of files that had their permissions fixed
- */
-export async function fixNotePermissions(): Promise<number> {
-  return await invoke('fix_note_permissions');
-}
-
-/**
  * Generates a filename for a daily note based on the date.
  * @param date - The date for the daily note
  * @returns Filename in format "YYYY-MM-DD.md"

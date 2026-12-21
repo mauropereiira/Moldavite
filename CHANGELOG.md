@@ -30,7 +30,7 @@ All notable changes to Moldavite are documented here.
 - On iPad, tooltips appear with a trackpad, and ⌘F focuses the Index search.
 - Saving a note and reopening the Index are much faster in large Forges, and folded Notes and Daily sections skip their hidden rows.
 - Moving or trashing a selection refreshes each list once and shows one summary.
-- Large Forges use less memory for backlinks, the graph and search indexing, do less work when a folder changes, and stay responsive while colours and permissions are checked at startup. Large synced Forges refresh their note list faster.
+- Large Forges use less memory for backlinks, the graph and search indexing, do less work when a folder changes, and stay responsive while colours are checked at startup. Large synced Forges refresh their note list faster.
 - A web address typed bare in a note now stops at an en dash or full-width punctuation right after it, and addresses such as `http://[::1]/` become links.
 
 ### Fixed
@@ -96,6 +96,7 @@ All notable changes to Moldavite are documented here.
 - On iPhone, Format and Insert no longer dismiss the keyboard, and the caret stays visible above the keyboard and formatting row.
 - On iPhone, Search results end at the keyboard, and Done on the keyboard no longer closes Search.
 - On iPhone and iPad, the iCloud waiting screen no longer sits under the status bar, and Larger Text no longer overflows the Index, Search or Home.
+- Opening a Forge no longer changes the permissions of notes and folders that are already there, or of a folder a link in the Forge points to. Folders Moldavite creates are still private to you, and the note list still loads if a folder can't be created.
 - If a sync app or another program changes a note at the moment Moldavite saves it, both versions are kept: the other one as a conflict copy beside the note.
 
 ### Security

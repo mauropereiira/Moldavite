@@ -1030,6 +1030,22 @@ describe('navigation', () => {
 });
 
 describe('note-list initialization', () => {
+  it('still lists the notes when the Forge folders cannot be created', async () => {
+    const logged = vi.spyOn(console, 'error').mockImplementation(() => {});
+    const note = standalone('Kept.md');
+    invokeMock.mockImplementation(async (command: string) => {
+      if (command === 'ensure_directories') throw 'Permission denied';
+      if (command === 'list_notes') return [note];
+      return undefined;
+    });
+
+    await act(() => initializeNotes());
+
+    expect(useNoteStore.getState().notes).toEqual([note]);
+    expect(useToastStore.getState().toasts).toEqual([]);
+    logged.mockRestore();
+  });
+
   it('loads once for the app, however many components use the hook', async () => {
     renderHook(() => {
       useNotes();

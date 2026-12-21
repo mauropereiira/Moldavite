@@ -8,8 +8,8 @@
 //! # Security
 //!
 //! - All file operations validate paths to prevent traversal attacks
-//! - File permissions are set to 0o600 (owner read/write only)
-//! - Directory permissions are set to 0o700 (owner only)
+//! - Files the app writes are 0o600 (owner read/write only)
+//! - Directories the app creates are 0o700; existing ones are never chmodded
 //! - Note encryption uses AES-256-GCM with Argon2 key derivation
 //! - Unlock attempts are rate limited in-process; a copied `.locked` file is
 //!   protected only by Argon2id and the password itself
@@ -108,7 +108,6 @@ fn waits_on_forge_scan(command: &str) -> bool {
         command,
         "get_all_note_colors"
             | "get_note_colors"
-            | "fix_note_permissions"
             | "get_backlinks"
             | "rescan_forge"
             | "reconcile_forge_indexes"
@@ -218,8 +217,8 @@ use commands::misc::{
 };
 use commands::notes::{
     clear_all_notes, create_note, delete_note, duplicate_note, export_single_note,
-    find_renamed_note, fix_note_permissions, list_notes, move_note, preserve_buffer_copy,
-    read_note, rename_note, swap_conflict_copy, write_note,
+    find_renamed_note, list_notes, move_note, preserve_buffer_copy, read_note, rename_note,
+    swap_conflict_copy, write_note,
 };
 #[cfg(desktop)]
 use commands::plugin_package::read_plugin_package;
@@ -660,7 +659,6 @@ pub fn run() {
             apply_template,
             create_note_from_template,
             // Privacy commands
-            fix_note_permissions,
             // Note locking commands
             lock_note,
             unlock_note,
@@ -744,7 +742,6 @@ mod tests {
     fn startup_walks_use_the_blocking_pool_but_listing_stays_ordered() {
         assert!(super::waits_on_forge_scan("get_all_note_colors"));
         assert!(super::waits_on_forge_scan("get_note_colors"));
-        assert!(super::waits_on_forge_scan("fix_note_permissions"));
         assert!(!super::waits_on_forge_scan("list_notes"));
     }
 

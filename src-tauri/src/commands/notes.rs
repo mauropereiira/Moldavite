@@ -1992,33 +1992,6 @@ fn move_note_in(
     Ok((filename, final_filename, new_relative_path, dest_path))
 }
 
-#[cfg(unix)]
-fn repair_permissions(forge: &Path) -> Result<u32, String> {
-    use std::os::unix::fs::PermissionsExt;
-    let mut fixed = 0;
-    visit_note_files(forge, |path| {
-        let metadata = fs::symlink_metadata(path).map_err(|e| e.to_string())?;
-        if metadata.is_file() && metadata.permissions().mode() & 0o7777 != 0o600 {
-            fs::set_permissions(path, fs::Permissions::from_mode(0o600))
-                .map_err(|e| e.to_string())?;
-            fixed += 1;
-        }
-        Ok(())
-    })?;
-    Ok(fixed)
-}
-
-#[tauri::command]
-pub(crate) fn fix_note_permissions() -> Result<u32, String> {
-    #[cfg(unix)]
-    {
-        repair_permissions(&get_notes_dir()?)
-    }
-
-    #[cfg(not(unix))]
-    Ok(0)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -2234,19 +2207,6 @@ mod tests {
         });
         assert!(visited.is_empty(), "{visited:?}");
         assert!(result.is_err());
-    }
-
-    #[cfg(unix)]
-    #[test]
-    fn safety_permission_repair_counts_only_changes() {
-        use std::os::unix::fs::PermissionsExt;
-        let tmp = TempDir::new("permissions-skip");
-        fs::create_dir(tmp.path().join("notes")).unwrap();
-        let note = tmp.path().join("notes/note.md");
-        fs::write(&note, "note").unwrap();
-        fs::set_permissions(&note, fs::Permissions::from_mode(0o644)).unwrap();
-        assert_eq!(repair_permissions(tmp.path()), Ok(1));
-        assert_eq!(repair_permissions(tmp.path()), Ok(0));
     }
 
     struct TempDir(PathBuf);
@@ -3680,39 +3640,6 @@ mod tests {
         assert_eq!(removed, 6);
         assert!(notes.join("Projects/Deep/keep.txt").exists());
         assert!(notes.join(".hidden/keep.md").exists());
-    }
-
-    #[cfg(unix)]
-    #[test]
-    fn fix_note_permissions_recursively_secures_weekly_nested_and_locked_files() {
-        use std::os::unix::fs::PermissionsExt;
-
-        let tmp = TempDir::new("permissions-recursive");
-        let daily = tmp.path().join("daily");
-        let weekly = tmp.path().join("weekly/Nested");
-        let notes = tmp.path().join("notes/Projects");
-        for dir in [&daily, &weekly, &notes] {
-            fs::create_dir_all(dir).unwrap();
-        }
-        let files = [
-            daily.join("today.md"),
-            weekly.join("week.md"),
-            weekly.join("secret.md.locked"),
-            notes.join("note.md"),
-        ];
-        for path in &files {
-            fs::write(path, "note").unwrap();
-            fs::set_permissions(path, fs::Permissions::from_mode(0o644)).unwrap();
-        }
-
-        let fixed = repair_permissions(tmp.path()).unwrap();
-        assert_eq!(fixed, files.len() as u32);
-        for path in files {
-            assert_eq!(
-                fs::metadata(path).unwrap().permissions().mode() & 0o777,
-                0o600
-            );
-        }
     }
 
     #[test]

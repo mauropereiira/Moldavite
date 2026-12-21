@@ -70,7 +70,11 @@ async function loadNoteList(): Promise<void> {
   const { setNotes, setIsLoading } = useNoteStore.getState();
   try {
     setIsLoading(true);
-    await ensureDirectories();
+    // A Forge on a read-only volume or shared folder can refuse a missing
+    // subfolder; the notes already there still list.
+    await ensureDirectories().catch((error: unknown) =>
+      console.error('[useNotes] Could not create the Forge folders:', error)
+    );
     const noteFiles = await listNotes();
     if (!Array.isArray(noteFiles)) {
       throw new Error('Invalid response from list_notes');

@@ -166,24 +166,56 @@ pub(crate) fn get_trash_dir() -> Result<PathBuf, String> {
     Ok(get_notes_dir()?.join(".trash"))
 }
 
-pub(crate) fn get_trash_metadata_path() -> Result<PathBuf, String> {
-    Ok(get_trash_dir()?.join("metadata.json"))
-}
-
 pub(crate) fn get_templates_dir() -> Result<PathBuf, String> {
     let path = get_notes_dir()?.join("templates");
     Ok(path)
 }
 
-pub(crate) fn get_metadata_path() -> Result<PathBuf, String> {
-    Ok(get_notes_dir()?.join(".note-metadata.json"))
+/// Create `path` and any missing parents. On Unix a directory the app creates
+/// is owner-only from the start, and nothing is ever chmodded afterwards: an
+/// existing directory, or whatever a link there points at, keeps the mode its
+/// owner gave it.
+pub(crate) fn create_private_dir_all(path: &Path) -> std::io::Result<()> {
+    let mut builder = fs::DirBuilder::new();
+    builder.recursive(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::DirBuilderExt;
+        builder.mode(0o700);
+    }
+    builder.create(path)
 }
+
+const LINKED_TRASH: &str =
+    "The Forge's .trash folder is a link to another location, so Moldavite won't use it";
 
 pub(crate) fn ensure_trash_dir() -> Result<(), String> {
     let trash_dir = get_trash_dir()?;
-    fs::create_dir_all(&trash_dir)
+    create_private_dir_all(&trash_dir)
         .map_err(|e| format!("Failed to create trash directory: {}", e))?;
+    if is_link(&trash_dir) {
+        return Err(LINKED_TRASH.to_string());
+    }
     Ok(())
+}
+
+/// The trash metadata file, refused when it or `.trash` is a link: a write
+/// or a corrupt-file rename there would land wherever the link points.
+pub(crate) fn trusted_trash_metadata_path() -> Result<PathBuf, String> {
+    trusted_trash_metadata_path_in(&get_notes_dir()?)
+}
+
+pub(crate) fn trusted_trash_metadata_path_in(forge: &Path) -> Result<PathBuf, String> {
+    let trash_dir = forge.join(".trash");
+    let metadata = trash_dir.join("metadata.json");
+    if is_link(&trash_dir) || is_link(&metadata) {
+        return Err(LINKED_TRASH.to_string());
+    }
+    Ok(metadata)
+}
+
+fn is_link(path: &Path) -> bool {
+    fs::symlink_metadata(path).is_ok_and(|metadata| metadata.file_type().is_symlink())
 }
 
 pub(crate) fn ensure_templates_dir() -> Result<(), String> {
