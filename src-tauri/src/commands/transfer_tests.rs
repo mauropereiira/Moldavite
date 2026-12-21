@@ -609,8 +609,11 @@ fn rollback_reports_each_obstructed_restore() {
     let (tmp, live, path) = replacement();
     HOOK.set(|step, _, stage| {
         if step == "notes" {
+            // A non-empty folder blocks a folder rename on every platform;
+            // Windows replaces a plain file there instead.
             for name in ["notes", "daily"] {
-                fs::write(stage.join(name), "block").unwrap();
+                fs::create_dir(stage.join(name)).unwrap();
+                fs::write(stage.join(name).join("block"), "block").unwrap();
             }
             fs::remove_dir(stage.join("images")).unwrap();
         }

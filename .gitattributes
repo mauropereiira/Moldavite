@@ -1,0 +1,2 @@
+# Byte-exact test fixtures: Windows checkouts must not convert their line endings.
+*.moldavite-backup binary
