@@ -1,6 +1,7 @@
 /** Save-on-leave, stale navigation, locked-note routing, and the one startup note-list load. */
 
-import { act, renderHook } from '@testing-library/react';
+import { act, render, renderHook, screen } from '@testing-library/react';
+import { SaveFailedBanner } from '@/components/editor/SaveFailedBanner';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { useNoteStore } from '@/stores/noteStore';
 import { useOverlayStore } from '@/stores/overlayStore';
@@ -1101,6 +1102,66 @@ describe('the warning on a note whose save failed', () => {
     expect(failure('notes/Open.md')).toBeUndefined();
     expect(lastWrite()).toMatchObject({ filename: 'Open.md', content: 'typed' });
     expect(hasUnsavedEdits('notes/Open.md')).toBe(false);
+    consoleError.mockRestore();
+  });
+
+  it('shows and keeps an edit whose note was removed on disk while it saved', async () => {
+    autoSaveTiming.delayMs = 10;
+    const consoleError = vi.spyOn(console, 'error').mockImplementation(() => {});
+    disk = { 'Gone.md': 'before' };
+    const hook = renderNotes();
+    await act(() => hook.result.current.loadNote(standalone('Gone.md')));
+    // What write_note answers when the note vanishes mid-save (notes.rs).
+    writeError = new Error('The note was removed or renamed on disk while saving');
+    act(() => useNoteStore.getState().updateNoteContent('<p>keep me</p>', 'notes/Gone.md'));
+    await settle();
+
+    render(<SaveFailedBanner />);
+    expect(screen.getByRole('status')).toHaveTextContent(
+      "Couldn't save this note: The note was removed or renamed on disk while saving. " +
+        'Your changes are kept here until it saves.'
+    );
+    expect(useNoteStore.getState().currentNote?.content).toContain('keep me');
+    expect(hasUnsavedEdits('notes/Gone.md')).toBe(true);
+    expect(screen.getByRole('button', { name: 'Try again' })).toBeEnabled();
+    expect(screen.getByRole('button', { name: 'Save as a copy' })).toBeEnabled();
+
+    // Try again recreates the note with the kept text.
+    writeError = null;
+    await act(() => retryFailedSave('notes/Gone.md'));
+    expect(lastWrite()).toMatchObject({ filename: 'Gone.md', content: 'keep me' });
+    expect(failure('notes/Gone.md')).toBeUndefined();
+    expect(screen.queryByRole('status')).toBeNull();
+    consoleError.mockRestore();
+  });
+
+  it('saves an edit whose note was removed on disk as a copy from the warning', async () => {
+    autoSaveTiming.delayMs = 10;
+    const consoleError = vi.spyOn(console, 'error').mockImplementation(() => {});
+    disk = { 'Gone.md': 'before' };
+    const hook = renderNotes();
+    await act(() => hook.result.current.loadNote(standalone('Gone.md')));
+    writeError = new Error('The note was removed or renamed on disk while saving');
+    act(() => useNoteStore.getState().updateNoteContent('<p>keep me</p>', 'notes/Gone.md'));
+    await settle();
+    expect(failure('notes/Gone.md')).toBeDefined();
+
+    invokeMock.mockImplementation(async (command: string) => {
+      if (command === 'preserve_buffer_copy') return 'Gone 2026-12-21 1200.md';
+      if (command === 'read_note') return { content: '', color: null, contentHash: 'empty' };
+      if (command === 'list_notes') return [];
+      return undefined;
+    });
+    await act(() => saveFailedNoteAsCopy('notes/Gone.md'));
+
+    expect(invokeMock).toHaveBeenCalledWith(
+      'preserve_buffer_copy',
+      expect.objectContaining({ filename: 'Gone.md', content: 'keep me' })
+    );
+    expect(failure('notes/Gone.md')).toBeUndefined();
+    expect(useToastStore.getState().toasts.map((toast) => toast.message)).toContain(
+      'Saved your changes as Gone 2026-12-21 1200.md'
+    );
     consoleError.mockRestore();
   });
 

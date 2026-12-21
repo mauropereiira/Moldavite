@@ -761,12 +761,12 @@ where
                 Err(error) => return Err(error),
             }
         }
-        Err("The note kept changing on disk; your edit is not saved yet".to_string())
+        // Every caller says the edit is kept, so the reason stays short.
+        Err("The note kept changing on disk".to_string())
     })
 }
 
-const NOTE_VANISHED_DURING_SAVE: &str =
-    "The note was removed or renamed on disk while saving; your edit is not saved yet";
+const NOTE_VANISHED_DURING_SAVE: &str = "The note was removed or renamed on disk while saving";
 
 /// Read, transform and replace a note inside the same file coordination and
 /// conflict lock every save takes, so the transform always sees the current
