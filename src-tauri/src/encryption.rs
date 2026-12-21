@@ -413,9 +413,188 @@ pub fn decrypt_note_content(
     )
 }
 
+/// Writes a V2 note lock the way builds before V3 did, for fixtures and tests.
+#[cfg(test)]
+pub(crate) fn encrypt_note_content_v2(
+    content: &str,
+    password: &str,
+    note_id: &str,
+) -> Result<String, String> {
+    encrypt_payload(
+        content,
+        password,
+        &note_aad(note_id),
+        Some(NOTE_FORMAT_V2),
+        &legacy_argon2(),
+    )
+}
+
+/// Locked notes and a backup written before the move to aes-gcm 0.11 and
+/// argon2 0.6, in `src/commands/testdata/at-rest`. They must keep opening
+/// byte for byte. `MOLDAVITE_AT_REST_FIXTURES` points the tests at another
+/// copy, which is how files written by a newer build are checked against an
+/// older one.
+#[cfg(test)]
+pub(crate) mod at_rest_fixtures {
+    use std::path::PathBuf;
+
+    pub(crate) const PASSWORD: &str = "fixture pässword 🔒";
+
+    pub(crate) enum Format {
+        V3,
+        V2,
+        /// V2 under the decomposed spelling of the name, as builds before
+        /// note identities were normalized wrote it.
+        V2Nfd,
+        Legacy,
+    }
+
+    pub(crate) struct LockedNote {
+        pub(crate) file: &'static str,
+        pub(crate) filename: &'static str,
+        pub(crate) is_daily: bool,
+        pub(crate) is_weekly: bool,
+        pub(crate) format: Format,
+        pub(crate) plaintext: &'static str,
+    }
+
+    pub(crate) const LOCKED_NOTES: &[LockedNote] = &[
+        LockedNote {
+            file: "v3-standalone.locked",
+            filename: "Projects/Plan \u{e9}.md",
+            is_daily: false,
+            is_weekly: false,
+            format: Format::V3,
+            plaintext: "# Plan \u{e9}\r\n\r\nNon-ASCII: \u{65e5}\u{672c}\u{8a9e}, \u{1f980}\ttab\n",
+        },
+        LockedNote {
+            file: "v3-daily.locked",
+            filename: "2026-01-02.md",
+            is_daily: true,
+            is_weekly: false,
+            format: Format::V3,
+            plaintext: "- [ ] daily task\n- [x] done\n",
+        },
+        LockedNote {
+            file: "v3-weekly.locked",
+            filename: "2026-W01.md",
+            is_daily: false,
+            is_weekly: true,
+            format: Format::V3,
+            plaintext: "Week one",
+        },
+        LockedNote {
+            file: "v2.locked",
+            filename: "Older.md",
+            is_daily: false,
+            is_weekly: false,
+            format: Format::V2,
+            plaintext: "Locked before V3\n",
+        },
+        LockedNote {
+            file: "v2-nfd.locked",
+            filename: "Caf\u{e9}.md",
+            is_daily: false,
+            is_weekly: false,
+            format: Format::V2Nfd,
+            plaintext: "Locked under the decomposed name",
+        },
+        LockedNote {
+            file: "legacy.locked",
+            filename: "legacy.md",
+            is_daily: false,
+            is_weekly: false,
+            format: Format::Legacy,
+            plaintext: "Locked before note identities\n",
+        },
+    ];
+
+    pub(crate) const BACKUP: &str = "v1.moldavite-backup";
+
+    /// Files in the backup's Forge, including a locked note.
+    pub(crate) const BACKUP_FILES: &[(&str, &[u8])] = &[
+        ("notes/hello.md", b"Hello from the backup fixture\n"),
+        (
+            "notes/Projects/Caf\u{e9} \u{1f980}.md",
+            "Nested, non-ASCII".as_bytes(),
+        ),
+        ("daily/2026-03-04.md", b"- [ ] call\n"),
+        ("weekly/2026-W10.md", b"Week ten"),
+        ("templates/meeting.md", b"## Attendees\n"),
+        ("images/dot.png", &[0x89, b'P', b'N', b'G', 0, 1, 2, 255]),
+    ];
+
+    /// The locked note in the backup, by its file in this directory.
+    pub(crate) const BACKUP_LOCKED_NOTE: &str = "v3-standalone.locked";
+
+    pub(crate) fn dir() -> PathBuf {
+        std::env::var_os("MOLDAVITE_AT_REST_FIXTURES")
+            .map(PathBuf::from)
+            .unwrap_or_else(|| {
+                PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("src/commands/testdata/at-rest")
+            })
+    }
+
+    pub(crate) fn note_id(note: &LockedNote) -> String {
+        use unicode_normalization::UnicodeNormalization;
+        let kind = if note.is_weekly {
+            "weekly"
+        } else if note.is_daily {
+            "daily"
+        } else {
+            "standalone"
+        };
+        match note.format {
+            Format::V2Nfd => format!("{kind}:{}:", note.filename.nfd()),
+            _ => format!("{kind}:{}:", note.filename.nfc()),
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Re-encrypts every fixture from its own salt and nonce and expects the
+    /// stored bytes, so a change in key derivation parameters, AAD or layout
+    /// fails here even when decryption would still find some way through.
+    #[test]
+    fn at_rest_fixtures_reencrypt_to_the_same_bytes() {
+        use at_rest_fixtures::{Format, LOCKED_NOTES, PASSWORD};
+        for note in LOCKED_NOTES {
+            let stored = std::fs::read_to_string(at_rest_fixtures::dir().join(note.file)).unwrap();
+            let (prefix, argon2, aad) = match note.format {
+                Format::V3 => (
+                    "v3$",
+                    hardened_argon2_v3(),
+                    note_aad(&at_rest_fixtures::note_id(note)),
+                ),
+                Format::V2 | Format::V2Nfd => (
+                    "v2$",
+                    legacy_argon2(),
+                    note_aad(&at_rest_fixtures::note_id(note)),
+                ),
+                Format::Legacy => ("", legacy_argon2(), Vec::new()),
+            };
+            let body = stored.strip_prefix(prefix).unwrap();
+            let parts: Vec<&str> = body.split('$').collect();
+            assert_eq!(parts.len(), 3, "{}", note.file);
+            assert_eq!(parts[0].len(), SALT_TEXT_LEN, "{}", note.file);
+            let salt = SaltString::from_b64(parts[0]).unwrap();
+            let nonce = BASE64.decode(parts[1]).unwrap();
+            let cipher = cipher_from_password(PASSWORD, &salt, &argon2).unwrap();
+            let ciphertext = cipher
+                .encrypt(
+                    Nonce::from_slice(&nonce),
+                    Payload {
+                        msg: note.plaintext.as_bytes(),
+                        aad: &aad,
+                    },
+                )
+                .unwrap();
+            assert_eq!(BASE64.encode(ciphertext), parts[2], "{}", note.file);
+        }
+    }
 
     #[test]
     fn test_encrypt_decrypt() {
