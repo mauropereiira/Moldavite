@@ -880,7 +880,15 @@ fn archive_spelling_conflict<'a>(
     listed: impl IntoIterator<Item = PathBuf>,
 ) -> Option<PathBuf> {
     use unicode_normalization::UnicodeNormalization;
-    let key = |path: &Path| path.to_string_lossy().nfc().collect::<String>();
+    // By component, so a Windows path's separators don't change the key.
+    let key = |path: &Path| {
+        path.components()
+            .map(|part| part.as_os_str().to_string_lossy())
+            .collect::<Vec<_>>()
+            .join("/")
+            .nfc()
+            .collect::<String>()
+    };
     let mut expected: HashMap<String, HashSet<PathBuf>> = HashMap::new();
     for name in names {
         let mut prefix = PathBuf::new();
