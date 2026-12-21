@@ -61,7 +61,7 @@
     "@tauri-apps/plugin-dialog": "^2",
     "@tauri-apps/plugin-process": "^2",
     "@tauri-apps/plugin-shell": "^2.3.3",
-    "@tauri-apps/plugin-updater": "^2",
+    "@tauri-apps/plugin-updater": "^2.14.1",
     "@tiptap/extension-bubble-menu": "^3.10.8",
     "@tiptap/extension-highlight": "^3.10.8",
     "@tiptap/extension-link": "^3.10.8",
@@ -101,7 +101,7 @@
     "@typescript-eslint/eslint-plugin": "^8.48.1",
     "@typescript-eslint/parser": "^8.48.1",
     "@vitejs/plugin-react": "^5.1.1",
-    "@vitest/coverage-v8": "^4.1.11",
+    "@vitest/coverage-v8": "^4.1.12",
     "eslint": "^9.39.1",
     "eslint-config-prettier": "^10.1.8",
     "eslint-plugin-react": "^7.37.5",
@@ -113,6 +113,6 @@
     "tailwindcss": "^4.1.17",
     "typescript": "^5.9.3",
     "vite": "^7.2.2",
-    "vitest": "^4.1.11"
+    "vitest": "^4.1.12"
   }
 }

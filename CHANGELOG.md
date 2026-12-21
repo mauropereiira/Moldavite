@@ -86,6 +86,10 @@ All notable changes to Moldavite are documented here.
 - On iPhone, Search results end at the keyboard, and Done on the keyboard no longer closes Search.
 - On iPhone and iPad, the iCloud waiting screen no longer sits under the status bar, and Larger Text no longer overflows the Index, Search or Home.
 
+### Security
+
+- Updated the bundled SQLite to 3.55.0 for RUSTSEC-2026-0459, a SQLite CVE, on Mac, Windows and Linux (iPhone and iPad use the system SQLite). Also updated the app updater to 2.14.1, which replaces a zip library with six advisories and, on Mac, no longer deletes the installed app when an update fails to install; serde_json for three advisories; and DOMPurify to 3.5.2. Build and test dependencies (vite, vitest, cross-spawn and others) are patched too, and `cargo audit` and `npm audit` report no vulnerabilities.
+
 ## [2.12.0] - 2026-11-26
 
 ### Added

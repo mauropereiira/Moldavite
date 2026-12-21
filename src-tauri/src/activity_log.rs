@@ -50,7 +50,10 @@ use rusqlite::{params, Connection, OptionalExtension};
 use serde::Serialize;
 
 const LOG_FILE: &str = "activity.sqlite";
-const BUSY_TIMEOUT: Duration = Duration::from_millis(250);
+/// In ms. Set by pragma, not `Connection::busy_timeout`: since rusqlite 0.41
+/// that calls `sqlite3_set_clientdata`, which the system SQLite only has from
+/// iOS 26.
+const BUSY_TIMEOUT_PRAGMA: &str = "PRAGMA busy_timeout = 250;";
 const COALESCE_WINDOW_MS: i64 = 30 * 60 * 1000;
 const TOUCH_THROTTLE_MS: i64 = 15 * 1000;
 /// A repeated trash, lock or restore inside this is the same action seen twice.
@@ -286,7 +289,7 @@ impl ForgeLog {
 
     fn open_file(&self) -> rusqlite::Result<Connection> {
         let conn = Connection::open(&self.file)?;
-        conn.busy_timeout(BUSY_TIMEOUT)?;
+        conn.execute_batch(BUSY_TIMEOUT_PRAGMA)?;
         let _: String = conn.query_row("PRAGMA journal_mode=WAL", [], |row| row.get(0))?;
         conn.execute_batch("PRAGMA synchronous=NORMAL; PRAGMA secure_delete=ON;")?;
         conn.execute_batch(SCHEMA_SQL)?;

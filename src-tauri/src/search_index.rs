@@ -67,8 +67,10 @@ use crate::types::ContentMatch;
 /// turned on secure delete, so a file from version 1, which still holds the
 /// text of notes deleted from it, is scrubbed once.
 const SCHEMA_VERSION: &str = "2";
-/// How long either process waits for a lock the other one holds.
-const BUSY_TIMEOUT: Duration = Duration::from_millis(250);
+/// How long either process waits for a lock the other one holds, in ms. Set by
+/// pragma, not `Connection::busy_timeout`: since rusqlite 0.41 that calls
+/// `sqlite3_set_clientdata`, which the system SQLite only has from iOS 26.
+const BUSY_TIMEOUT_PRAGMA: &str = "PRAGMA busy_timeout = 250;";
 /// Self-heal cadence for the app process.
 const RECONCILE_INTERVAL: Duration = Duration::from_secs(24 * 60 * 60);
 /// Index file name inside the per-Forge directory.
@@ -237,7 +239,8 @@ impl ForgeIndex {
             }
         }
         let conn = Connection::open(&self.file).map_err(|e| e.to_string())?;
-        conn.busy_timeout(BUSY_TIMEOUT).map_err(|e| e.to_string())?;
+        conn.execute_batch(BUSY_TIMEOUT_PRAGMA)
+            .map_err(|e| e.to_string())?;
         // Locking a note deletes it from the index. Without this its text
         // stays readable in the freed pages of the file.
         conn.execute_batch("PRAGMA secure_delete=ON;")
