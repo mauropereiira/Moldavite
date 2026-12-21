@@ -1464,7 +1464,7 @@ pub(crate) fn preview_forges_folder(path: String) -> Result<FolderPreview, Strin
         &selected
     };
     let root = validate_storage_location(root, StorageLocationKind::ForgesRoot)?;
-    folder_preview(&selected, &root, &crate::paths::get_active_forge_name())
+    folder_preview(&selected, &root, &crate::paths::get_active_forge_name()?)
 }
 
 fn folder_preview(selected: &Path, root: &Path, current: &str) -> Result<FolderPreview, String> {
@@ -1500,7 +1500,7 @@ fn folder_preview(selected: &Path, root: &Path, current: &str) -> Result<FolderP
 }
 
 fn require_local_files(notes: &Path) -> Result<(), String> {
-    if crate::persist::read_config().active_synced_forge {
+    if crate::persist::try_read_config()?.active_synced_forge {
         for item in crate::cloud_forge::snapshot()? {
             if item.is_directory {
                 continue;
@@ -1560,7 +1560,7 @@ async fn run_import(
         return Err("Preview the archive before replacing this Forge".into());
     }
     let notes = get_notes_dir()?;
-    let root = crate::paths::get_forges_root();
+    let root = crate::paths::get_forges_root()?;
     let refresh = matches!(
         transfer,
         None | Some(Transfer::Merge { .. } | Transfer::Replace { .. })

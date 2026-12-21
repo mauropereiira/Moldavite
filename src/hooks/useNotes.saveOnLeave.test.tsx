@@ -1030,6 +1030,21 @@ describe('navigation', () => {
 });
 
 describe('note-list initialization', () => {
+  it('names a damaged settings file instead of showing an empty Forge', async () => {
+    const error = vi.spyOn(console, 'error').mockImplementation(() => {});
+    const damaged =
+      "Moldavite's settings file can't be read: it is damaged (EOF while parsing). Fix or remove config.json in Moldavite's settings folder, then restart.";
+    invokeMock.mockImplementation(async (command: string) => {
+      if (command === 'list_notes') throw damaged;
+      return undefined;
+    });
+
+    await act(() => initializeNotes());
+
+    expect(useToastStore.getState().toasts.map((toast) => toast.message)).toEqual([damaged]);
+    error.mockRestore();
+  });
+
   it('still lists the notes when the Forge folders cannot be created', async () => {
     const logged = vi.spyOn(console, 'error').mockImplementation(() => {});
     const note = standalone('Kept.md');

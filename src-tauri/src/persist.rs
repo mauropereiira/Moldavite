@@ -537,16 +537,62 @@ pub(crate) fn move_new(from: &Path, to: &Path) -> std::io::Result<bool> {
     })
 }
 
-pub(crate) fn read_config() -> AppConfig {
-    let config_path = get_config_path();
-    if config_path.exists() {
-        if let Ok(content) = fs::read_to_string(&config_path) {
-            if let Ok(config) = serde_json::from_str::<AppConfig>(&content) {
-                return config;
-            }
+/// How every settings error begins, so the frontend can show it in place of
+/// the note list instead of a generic failure.
+pub(crate) const CONFIG_UNREADABLE: &str = "Moldavite's settings file can't be read";
+
+/// The settings, or an error when `config.json` exists but can't be read or
+/// parsed. Defaults are only for a missing file: falling back on a damaged
+/// one would silently open the default local Forge, and the next settings
+/// write would replace the user's real configuration with it.
+pub(crate) fn try_read_config() -> Result<AppConfig, String> {
+    try_read_config_at(&get_config_path())
+}
+
+fn try_read_config_at(path: &Path) -> Result<AppConfig, String> {
+    let content = match fs::read_to_string(path) {
+        Ok(content) => content,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            return Ok(AppConfig::default())
         }
+        Err(error) => {
+            return Err(format!(
+                "{CONFIG_UNREADABLE} ({error}). Nothing was changed; check its permissions and restart Moldavite."
+            ))
+        }
+    };
+    serde_json::from_str(&content).map_err(|error| {
+        let kept = match back_up_damaged_config(path, &content) {
+            Some(name) => format!(" A copy was kept as {name}."),
+            None => String::new(),
+        };
+        format!(
+            "{CONFIG_UNREADABLE}: it is damaged ({error}).{kept} Fix or remove config.json in Moldavite's settings folder, then restart."
+        )
+    })
+}
+
+/// Settings are read by nearly every command, so the copy is named after its
+/// contents and written once, not on every read.
+fn back_up_damaged_config(path: &Path, content: &str) -> Option<String> {
+    let digest = crate::commands::notes::sha256_hex(content);
+    let name = format!("config.json.damaged-{}", &digest[..12]);
+    let backup = path.with_file_name(&name);
+    if backup.exists() || write_atomic(&backup, content.as_bytes(), Some(0o600)).is_ok() {
+        Some(name)
+    } else {
+        None
     }
-    AppConfig::default()
+}
+
+/// Settings that only tune a feature (semantic search, agent writes) and
+/// never choose where notes live; a damaged file reads as the defaults here.
+/// Anything that selects or rewrites storage must use [`try_read_config`].
+pub(crate) fn read_config() -> AppConfig {
+    try_read_config().unwrap_or_else(|error| {
+        log::debug!("[config] {error}");
+        AppConfig::default()
+    })
 }
 
 pub(crate) fn write_config(config: &AppConfig) -> Result<(), String> {
@@ -758,6 +804,40 @@ pub(crate) fn generate_unique_folder_name(parent_dir: &Path, base_name: &str) ->
 mod tests {
     use super::*;
     use std::path::PathBuf;
+
+    #[test]
+    fn finding_10_a_damaged_config_is_an_error_and_is_kept() {
+        let tmp = TempDir::new("config-damaged");
+        let path = tmp.0.join("config.json");
+        assert_eq!(
+            try_read_config_at(&path).unwrap().forges_root,
+            None,
+            "only a missing file means defaults"
+        );
+
+        let truncated = r#"{"forges_root":"/Volumes/Notes","active_forge":"Wo"#;
+        fs::write(&path, truncated).unwrap();
+        let error = try_read_config_at(&path).unwrap_err();
+        assert!(error.starts_with(CONFIG_UNREADABLE), "{error}");
+        assert!(!error.contains("/Volumes"), "{error}");
+        assert_eq!(fs::read_to_string(&path).unwrap(), truncated);
+        let backups = |dir: &Path| {
+            fs::read_dir(dir)
+                .unwrap()
+                .flatten()
+                .filter(|entry| entry.file_name().to_string_lossy().contains("damaged"))
+                .map(|entry| fs::read_to_string(entry.path()).unwrap())
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(backups(&tmp.0), [truncated]);
+        assert!(try_read_config_at(&path).is_err());
+        assert_eq!(backups(&tmp.0).len(), 1, "one copy, not one per read");
+
+        fs::remove_file(&path).unwrap();
+        fs::create_dir(&path).unwrap();
+        let error = try_read_config_at(&path).unwrap_err();
+        assert!(error.starts_with(CONFIG_UNREADABLE), "{error}");
+    }
 
     struct TempDir(PathBuf);
     impl TempDir {

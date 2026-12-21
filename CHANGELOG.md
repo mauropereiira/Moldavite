@@ -98,6 +98,7 @@ All notable changes to Moldavite are documented here.
 - On iPhone and iPad, the iCloud waiting screen no longer sits under the status bar, and Larger Text no longer overflows the Index, Search or Home.
 - Opening a Forge no longer changes the permissions of notes and folders that are already there, or of a folder a link in the Forge points to. Folders Moldavite creates are still private to you, and the note list still loads if a folder can't be created.
 - Images no longer load from a Forge whose images folder is a link to another folder, because that let the app display any file in the linked folder.
+- If Moldavite's settings file is damaged or can't be read, Moldavite says so and keeps a copy of it, instead of quietly opening the default Forge and later overwriting your settings.
 - If a sync app or another program changes a note at the moment Moldavite saves it, both versions are kept: the other one as a conflict copy beside the note.
 
 ### Security

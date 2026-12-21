@@ -14,7 +14,7 @@ use serde::Deserialize;
 use crate::commands::forges::scaffold_forge;
 use crate::frontmatter;
 use crate::paths::{get_notes_dir, DEFAULT_FORGE_NAME};
-use crate::persist::{read_config, write_config};
+use crate::persist::{try_read_config, write_config};
 
 /// Wrap a legacy single-Forge directory into the new multi-Forge layout.
 ///
@@ -28,7 +28,7 @@ use crate::persist::{read_config, write_config};
 ///
 /// Idempotent. Safe to call on every launch.
 pub fn migrate_legacy_single_forge_to_multi() -> Result<bool, String> {
-    let mut cfg = read_config();
+    let mut cfg = try_read_config()?;
     if cfg.forges_root.is_some() && cfg.active_forge.is_some() {
         return Ok(false);
     }
@@ -110,7 +110,7 @@ pub fn migrate_legacy_single_forge_to_multi() -> Result<bool, String> {
 }
 
 pub(crate) fn adopt_stray_root_layout() -> Result<bool, String> {
-    let cfg = read_config();
+    let cfg = try_read_config()?;
     let Some(root) = cfg.forges_root.as_deref().filter(|root| !root.is_empty()) else {
         return Ok(false);
     };

@@ -10,7 +10,7 @@ use std::ffi::OsString;
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use crate::persist::read_config;
+use crate::persist::try_read_config;
 
 /// Resolve an OS directory lookup that can return `None` on an unusual
 /// system, falling back to the home directory and finally the current
@@ -47,14 +47,17 @@ pub(crate) const DEFAULT_FORGE_NAME: &str = "Default";
 
 /// Returns the parent directory that holds all Forges. Falls back to the
 /// legacy `notes_directory.parent()` if `forges_root` is unset.
-pub(crate) fn get_forges_root() -> PathBuf {
+pub(crate) fn get_forges_root() -> Result<PathBuf, String> {
     // iOS moves the app's data container on every reinstall and update, so an
     // absolute path persisted last week names a directory that no longer
     // exists. There the root is always the current container's Documents.
     if cfg!(target_os = "ios") {
-        return get_default_notes_dir();
+        return Ok(get_default_notes_dir());
     }
-    let config = read_config();
+    Ok(forges_root_from(&try_read_config()?))
+}
+
+fn forges_root_from(config: &crate::types::AppConfig) -> PathBuf {
     if let Some(root) = config.forges_root.as_deref() {
         let p = PathBuf::from(root);
         if !p.as_os_str().is_empty() {
@@ -72,8 +75,11 @@ pub(crate) fn get_forges_root() -> PathBuf {
 }
 
 /// Returns the active Forge name (a directory under `forges_root`).
-pub(crate) fn get_active_forge_name() -> String {
-    let config = read_config();
+pub(crate) fn get_active_forge_name() -> Result<String, String> {
+    Ok(active_forge_name_from(&try_read_config()?))
+}
+
+fn active_forge_name_from(config: &crate::types::AppConfig) -> String {
     if let Some(name) = config.active_forge.as_deref() {
         if !name.is_empty() {
             return name.to_string();
@@ -93,17 +99,17 @@ pub(crate) fn get_active_forge_name() -> String {
 }
 
 pub(crate) fn get_notes_dir() -> Result<PathBuf, String> {
-    if read_config().active_synced_forge {
+    let config = try_read_config()?;
+    if config.active_synced_forge {
         return crate::cloud_forge::root();
     }
-    Ok(get_local_notes_dir())
+    Ok(local_notes_dir_from(config))
 }
 
-fn get_local_notes_dir() -> PathBuf {
+fn local_notes_dir_from(config: crate::types::AppConfig) -> PathBuf {
     if cfg!(target_os = "ios") {
-        return get_forges_root().join(get_active_forge_name());
+        return get_default_notes_dir().join(active_forge_name_from(&config));
     }
-    let config = read_config();
     // Preferred: forges_root + active_forge.
     if let (Some(root), Some(name)) = (
         config.forges_root.as_deref(),
