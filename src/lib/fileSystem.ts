@@ -2226,9 +2226,9 @@ export async function clearAllNotes(): Promise<void> {
 }
 
 /**
- * Fixes permissions on all existing note files to be owner-only (600).
- * This is a privacy improvement to ensure notes are not readable by other users.
- * @returns The number of files that had their permissions fixed
+ * Makes the active Forge's notes owner-only (600) and its note folders 700,
+ * never following a link. Forges outside the app's Forges root are left alone.
+ * @returns The number of files and folders whose permissions changed
  */
 export async function fixNotePermissions(): Promise<number> {
   return await invoke('fix_note_permissions');

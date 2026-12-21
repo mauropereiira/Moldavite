@@ -19,7 +19,7 @@ use rand::rngs::SysRng;
 use rand::Rng;
 use regex::Regex;
 
-use crate::paths::{ensure_trash_dir, get_config_path, get_trash_metadata_path};
+use crate::paths::{ensure_trash_dir, get_config_path, trusted_trash_metadata_path};
 use crate::types::{AppConfig, TrashMetadata};
 
 /// Take inside file coordination, before the conflict-copy mutex. The app and
@@ -198,6 +198,15 @@ fn copy_xattrs(source: &Path, destination: &fs::File) {
     }
 }
 
+/// A path's last component, for error text that reaches the webview: the full
+/// path would name the user's account and folder layout, and it survives the
+/// frontend's redaction when it holds spaces.
+pub(crate) fn display_name(path: &Path) -> String {
+    path.file_name()
+        .map(|name| name.to_string_lossy().into_owned())
+        .unwrap_or_else(|| "the file".to_string())
+}
+
 /// Atomically replace `path` after writing a securely created same-directory temp file.
 pub(crate) fn write_atomic_with<F>(path: &Path, mode: Option<u32>, write: F) -> Result<(), String>
 where
@@ -223,7 +232,146 @@ where
         preserve_xattrs,
         write,
         before_rename,
+        false,
     )
+    .map(|_| ())
+}
+
+/// The error [`write_atomic_guarded`] returns when a file appeared at a path
+/// that was free when the save began.
+pub(crate) const DESTINATION_CHANGED: &str = "The file changed on disk during the save";
+
+/// What a guarded replace pushed out of its destination.
+#[derive(Debug, PartialEq)]
+pub(crate) enum Displaced {
+    /// The destination was free and the new file was created there.
+    Nothing,
+    /// The file the replace displaced, now at this hidden path beside it.
+    Aside(std::path::PathBuf),
+    /// The volume can neither swap nor link names, so the replaced file is gone.
+    Unknown,
+}
+
+/// [`write_atomic_checked`] that keeps whatever the final rename displaces.
+///
+/// `before_rename` can only see the destination before the rename; a writer
+/// outside the app's locks (a sync client, another app, a network share) can
+/// still replace it in between. Swapping the temp file with the destination
+/// in one call leaves exactly the displaced file under the temp name, so the
+/// caller can compare it and keep it rather than lose it. A free destination
+/// is claimed without replacing anything a writer created meanwhile.
+pub(crate) fn write_atomic_guarded<F>(
+    path: &Path,
+    mode: Option<u32>,
+    write: F,
+    before_rename: impl FnOnce() -> Result<(), String>,
+) -> Result<Displaced, String>
+where
+    F: FnOnce(&mut fs::File) -> Result<(), String>,
+{
+    write_atomic_created(
+        path,
+        mode,
+        created_time(path),
+        false,
+        write,
+        before_rename,
+        true,
+    )
+}
+
+#[cfg(test)]
+thread_local! {
+    pub(crate) static NO_SWAP: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// Exchange two existing names in one step.
+fn swap_names(a: &Path, b: &Path) -> std::io::Result<()> {
+    #[cfg(test)]
+    if NO_SWAP.get() {
+        return Err(std::io::ErrorKind::Unsupported.into());
+    }
+    #[cfg(any(target_os = "macos", target_os = "ios", target_os = "linux"))]
+    {
+        use std::os::unix::ffi::OsStrExt;
+        let c = |path: &Path| {
+            std::ffi::CString::new(path.as_os_str().as_bytes())
+                .map_err(|_| std::io::Error::from(std::io::ErrorKind::InvalidInput))
+        };
+        let (a, b) = (c(a)?, c(b)?);
+        // SAFETY: both pointers are NUL-terminated strings that outlive the call.
+        #[cfg(any(target_os = "macos", target_os = "ios"))]
+        let status = unsafe { libc::renamex_np(a.as_ptr(), b.as_ptr(), libc::RENAME_SWAP) };
+        // SAFETY: as above; AT_FDCWD resolves both relative to the working directory.
+        #[cfg(target_os = "linux")]
+        let status = unsafe {
+            libc::renameat2(
+                libc::AT_FDCWD,
+                a.as_ptr(),
+                libc::AT_FDCWD,
+                b.as_ptr(),
+                libc::RENAME_EXCHANGE,
+            )
+        };
+        if status == 0 {
+            Ok(())
+        } else {
+            Err(std::io::Error::last_os_error())
+        }
+    }
+    #[cfg(not(any(target_os = "macos", target_os = "ios", target_os = "linux")))]
+    {
+        let _ = (a, b);
+        Err(std::io::ErrorKind::Unsupported.into())
+    }
+}
+
+fn replace_keeping_displaced(
+    tmp: &Path,
+    path: &Path,
+    parent: &Path,
+    file_name: &str,
+) -> Result<Displaced, String> {
+    let fail = |e: std::io::Error| format!("Failed to write {file_name}: {e}");
+    match fs::symlink_metadata(path) {
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            return if move_new(tmp, path).map_err(fail)? {
+                Ok(Displaced::Nothing)
+            } else {
+                Err(DESTINATION_CHANGED.to_string())
+            };
+        }
+        Err(error) => return Err(fail(error)),
+        Ok(_) => {}
+    }
+    match swap_names(tmp, path) {
+        Ok(()) => return Ok(Displaced::Aside(tmp.to_path_buf())),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            return Err(DESTINATION_CHANGED.to_string())
+        }
+        Err(_) => {}
+    }
+    // No swap on this volume (FAT, some shares, Windows): a hard link still
+    // holds the file being replaced, short of a writer landing between the
+    // link and the rename.
+    let suffix = UnwrapErr(SysRng).next_u64();
+    let aside = parent.join(format!(".{file_name}.{suffix:016x}.displaced"));
+    let linked = hard_link(path, &aside).is_ok();
+    #[cfg(windows)]
+    let renamed = rename_with_retry(tmp, path);
+    #[cfg(not(windows))]
+    let renamed = fs::rename(tmp, path);
+    if let Err(error) = renamed {
+        if linked {
+            let _ = fs::remove_file(&aside);
+        }
+        return Err(fail(error));
+    }
+    Ok(if linked {
+        Displaced::Aside(aside)
+    } else {
+        Displaced::Unknown
+    })
 }
 
 fn created_time(path: &Path) -> Option<std::time::SystemTime> {
@@ -247,7 +395,9 @@ pub(crate) fn write_atomic_as(
         false,
         |file| file.write_all(contents).map_err(|e| e.to_string()),
         || Ok(()),
+        false,
     )
+    .map(|_| ())
 }
 
 fn write_atomic_created<F>(
@@ -257,27 +407,31 @@ fn write_atomic_created<F>(
     preserve_xattrs: bool,
     write: F,
     before_rename: impl FnOnce() -> Result<(), String>,
-) -> Result<(), String>
+    keep_displaced: bool,
+) -> Result<Displaced, String>
 where
     F: FnOnce(&mut fs::File) -> Result<(), String>,
 {
     let parent = path
         .parent()
         .filter(|p| !p.as_os_str().is_empty())
-        .ok_or_else(|| format!("No parent directory for {}", path.display()))?;
+        .ok_or_else(|| format!("No parent directory for {}", display_name(path)))?;
     let file_name = path
         .file_name()
         .map(|n| n.to_string_lossy().to_string())
-        .ok_or_else(|| format!("Invalid file name for {}", path.display()))?;
+        .ok_or_else(|| format!("Invalid file name for {}", display_name(path)))?;
     if fs::symlink_metadata(path)
         .map(|metadata| metadata.file_type().is_symlink())
         .unwrap_or(false)
     {
-        return Err(format!("Refusing to replace symlink {}", path.display()));
+        return Err(format!(
+            "Refusing to replace symlink {}",
+            display_name(path)
+        ));
     }
 
     let (tmp_path, mut file) = open_atomic_temp(parent, &file_name, mode)
-        .map_err(|e| format!("Failed to write {}: {}", path.display(), e))?;
+        .map_err(|e| format!("Failed to write {}: {}", display_name(path), e))?;
     let result = (|| -> Result<(), String> {
         write(&mut file)?;
         #[cfg(target_os = "macos")]
@@ -291,21 +445,27 @@ where
         drop(file);
         Ok(())
     })()
-    .map_err(|e| format!("Failed to write {}: {}", path.display(), e));
+    .map_err(|e| format!("Failed to write {}: {}", display_name(path), e));
     let result = result.and_then(|()| before_rename()).and_then(|()| {
+        if keep_displaced {
+            let displaced = replace_keeping_displaced(&tmp_path, path, parent, &file_name)?;
+            #[cfg(unix)]
+            sync_parent_dir(parent);
+            return Ok(displaced);
+        }
         #[cfg(windows)]
         {
             rename_with_retry(&tmp_path, path)
-                .map_err(|e| format!("Failed to write {}: {e}", path.display()))
+                .map_err(|e| format!("Failed to write {}: {e}", display_name(path)))?;
         }
         #[cfg(not(windows))]
         {
             fs::rename(&tmp_path, path)
-                .map_err(|e| format!("Failed to write {}: {e}", path.display()))?;
+                .map_err(|e| format!("Failed to write {}: {e}", display_name(path)))?;
             #[cfg(unix)]
             sync_parent_dir(parent);
-            Ok(())
         }
+        Ok(Displaced::Unknown)
     });
 
     if result.is_err() {
@@ -346,12 +506,12 @@ pub(crate) fn write_new(path: &Path, contents: &[u8], mode: Option<u32>) -> Resu
     let parent = path
         .parent()
         .filter(|p| !p.as_os_str().is_empty())
-        .ok_or_else(|| format!("No parent directory for {}", path.display()))?;
+        .ok_or_else(|| format!("No parent directory for {}", display_name(path)))?;
     let file_name = path
         .file_name()
         .map(|n| n.to_string_lossy().to_string())
-        .ok_or_else(|| format!("Invalid file name for {}", path.display()))?;
-    let fail = |e: std::io::Error| format!("Failed to write {}: {e}", path.display());
+        .ok_or_else(|| format!("Invalid file name for {}", display_name(path)))?;
+    let fail = |e: std::io::Error| format!("Failed to write {}: {e}", display_name(path));
     let (tmp_path, mut file) = open_atomic_temp(parent, &file_name, mode).map_err(fail)?;
     let written = file.write_all(contents).and_then(|()| file.sync_all());
     drop(file);
@@ -389,16 +549,62 @@ pub(crate) fn move_new(from: &Path, to: &Path) -> std::io::Result<bool> {
     })
 }
 
-pub(crate) fn read_config() -> AppConfig {
-    let config_path = get_config_path();
-    if config_path.exists() {
-        if let Ok(content) = fs::read_to_string(&config_path) {
-            if let Ok(config) = serde_json::from_str::<AppConfig>(&content) {
-                return config;
-            }
+/// How every settings error begins, so the frontend can show it in place of
+/// the note list instead of a generic failure.
+pub(crate) const CONFIG_UNREADABLE: &str = "Moldavite's settings file can't be read";
+
+/// The settings, or an error when `config.json` exists but can't be read or
+/// parsed. Defaults are only for a missing file: falling back on a damaged
+/// one would silently open the default local Forge, and the next settings
+/// write would replace the user's real configuration with it.
+pub(crate) fn try_read_config() -> Result<AppConfig, String> {
+    try_read_config_at(&get_config_path())
+}
+
+fn try_read_config_at(path: &Path) -> Result<AppConfig, String> {
+    let content = match fs::read_to_string(path) {
+        Ok(content) => content,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            return Ok(AppConfig::default())
         }
+        Err(error) => {
+            return Err(format!(
+                "{CONFIG_UNREADABLE} ({error}). Nothing was changed; check its permissions and restart Moldavite."
+            ))
+        }
+    };
+    serde_json::from_str(&content).map_err(|error| {
+        let kept = match back_up_damaged_config(path, &content) {
+            Some(name) => format!(" A copy was kept as {name}."),
+            None => String::new(),
+        };
+        format!(
+            "{CONFIG_UNREADABLE}: it is damaged ({error}).{kept} Fix or remove config.json in Moldavite's settings folder, then restart."
+        )
+    })
+}
+
+/// Settings are read by nearly every command, so the copy is named after its
+/// contents and written once, not on every read.
+fn back_up_damaged_config(path: &Path, content: &str) -> Option<String> {
+    let digest = crate::commands::notes::sha256_hex(content);
+    let name = format!("config.json.damaged-{}", &digest[..12]);
+    let backup = path.with_file_name(&name);
+    if backup.exists() || write_atomic(&backup, content.as_bytes(), Some(0o600)).is_ok() {
+        Some(name)
+    } else {
+        None
     }
-    AppConfig::default()
+}
+
+/// Settings that only tune a feature (semantic search, agent writes) and
+/// never choose where notes live; a damaged file reads as the defaults here.
+/// Anything that selects or rewrites storage must use [`try_read_config`].
+pub(crate) fn read_config() -> AppConfig {
+    try_read_config().unwrap_or_else(|error| {
+        log::debug!("[config] {error}");
+        AppConfig::default()
+    })
 }
 
 pub(crate) fn write_config(config: &AppConfig) -> Result<(), String> {
@@ -418,7 +624,7 @@ pub(crate) fn write_config(config: &AppConfig) -> Result<(), String> {
 }
 
 pub(crate) fn read_trash_metadata() -> Result<TrashMetadata, String> {
-    read_trash_metadata_at(&get_trash_metadata_path()?)
+    read_trash_metadata_at(&trusted_trash_metadata_path()?)
 }
 
 /// Unparseable metadata is renamed aside, since the next write would otherwise
@@ -449,7 +655,7 @@ pub(crate) fn read_trash_metadata_at(metadata_path: &Path) -> Result<TrashMetada
 
 pub(crate) fn write_trash_metadata(metadata: &TrashMetadata) -> Result<(), String> {
     ensure_trash_dir()?;
-    write_trash_metadata_at(&get_trash_metadata_path()?, metadata)
+    write_trash_metadata_at(&trusted_trash_metadata_path()?, metadata)
 }
 
 pub(crate) fn write_trash_metadata_at(
@@ -610,6 +816,50 @@ pub(crate) fn generate_unique_folder_name(parent_dir: &Path, base_name: &str) ->
 mod tests {
     use super::*;
     use std::path::PathBuf;
+
+    #[test]
+    fn finding_15_write_errors_name_the_file_not_its_full_path() {
+        let tmp = TempDir::new("error-names");
+        let folder = tmp.0.join("Dropbox Provider/Client");
+        let error = write_atomic(&folder.join("Plan.md"), b"x", None).unwrap_err();
+        assert!(error.contains("Plan.md"), "{error}");
+        assert!(!error.contains("Dropbox Provider"), "{error}");
+        assert!(!error.contains(&*tmp.0.to_string_lossy()), "{error}");
+    }
+
+    #[test]
+    fn finding_10_a_damaged_config_is_an_error_and_is_kept() {
+        let tmp = TempDir::new("config-damaged");
+        let path = tmp.0.join("config.json");
+        assert_eq!(
+            try_read_config_at(&path).unwrap().forges_root,
+            None,
+            "only a missing file means defaults"
+        );
+
+        let truncated = r#"{"forges_root":"/Volumes/Notes","active_forge":"Wo"#;
+        fs::write(&path, truncated).unwrap();
+        let error = try_read_config_at(&path).unwrap_err();
+        assert!(error.starts_with(CONFIG_UNREADABLE), "{error}");
+        assert!(!error.contains("/Volumes"), "{error}");
+        assert_eq!(fs::read_to_string(&path).unwrap(), truncated);
+        let backups = |dir: &Path| {
+            fs::read_dir(dir)
+                .unwrap()
+                .flatten()
+                .filter(|entry| entry.file_name().to_string_lossy().contains("damaged"))
+                .map(|entry| fs::read_to_string(entry.path()).unwrap())
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(backups(&tmp.0), [truncated]);
+        assert!(try_read_config_at(&path).is_err());
+        assert_eq!(backups(&tmp.0).len(), 1, "one copy, not one per read");
+
+        fs::remove_file(&path).unwrap();
+        fs::create_dir(&path).unwrap();
+        let error = try_read_config_at(&path).unwrap_err();
+        assert!(error.starts_with(CONFIG_UNREADABLE), "{error}");
+    }
 
     struct TempDir(PathBuf);
     impl TempDir {

@@ -8,8 +8,10 @@
 //! # Security
 //!
 //! - All file operations validate paths to prevent traversal attacks
-//! - File permissions are set to 0o600 (owner read/write only)
-//! - Directory permissions are set to 0o700 (owner only)
+//! - Files the app writes are 0o600 (owner read/write only)
+//! - Directories the app creates are 0o700. At startup, notes and note folders
+//!   already in an app-managed Forge are repaired to 0o600/0o700 without
+//!   following links
 //! - Note encryption uses AES-256-GCM with Argon2 key derivation
 //! - Unlock attempts are rate limited in-process; a copied `.locked` file is
 //!   protected only by Argon2id and the password itself
@@ -198,24 +200,27 @@ use calendar::{CalendarFetchResult, CalendarInfo, CalendarSourceStatus};
 
 use commands::activity::{count_note_activity, list_note_activity};
 use commands::backlinks::{create_note_from_link, get_backlinks, scan_note_links};
-use commands::export_import::{
-    export_encrypted_backup, export_notes, export_settings_json, import_encrypted_backup,
-    import_notes, import_settings_json,
-};
+#[cfg(desktop)]
+use commands::export_import::{export_encrypted_backup, export_notes, export_settings_json};
+use commands::export_import::{import_encrypted_backup, import_notes, import_settings_json};
 use commands::folders::{create_folder, delete_folder, list_folders, move_folder, rename_folder};
+#[cfg(desktop)]
+use commands::forges::set_forges_root;
 use commands::forges::{
     create_forge, delete_forge, get_forges_root_path, list_forges, rename_forge, set_active_forge,
-    set_forges_root,
 };
 use commands::graph::get_note_graph;
+#[cfg(desktop)]
 use commands::import_obsidian::{analyze_obsidian_vault, import_obsidian_vault};
 use commands::locking::{is_note_locked, lock_note, permanently_unlock_note, unlock_note};
+#[cfg(desktop)]
 use commands::mcp_settings::{get_app_binary_path, get_mcp_writes_enabled, set_mcp_writes_enabled};
 use commands::misc::{
     ensure_directories, get_all_note_colors, get_note_color, get_notes_directory,
-    open_forge_in_finder, reconcile_forge_indexes, rescan_forge, save_image, set_note_color,
-    write_binary_file,
+    reconcile_forge_indexes, rescan_forge, save_image, set_note_color,
 };
+#[cfg(desktop)]
+use commands::misc::{open_forge_in_finder, write_binary_file};
 use commands::notes::{
     clear_all_notes, create_note, delete_note, duplicate_note, export_single_note,
     find_renamed_note, fix_note_permissions, list_notes, move_note, preserve_buffer_copy,
@@ -228,6 +233,7 @@ use commands::plugins::{
     install_plugin_from_data, install_wordpress_plugin, list_plugins, plugin_secret_delete,
     plugin_secret_get, plugin_secret_set, uninstall_plugin,
 };
+#[cfg(desktop)]
 use commands::root_files::{read_forge_root_file, write_forge_root_file};
 use commands::search::{search_index_rebuild, search_index_status, search_notes_content};
 use commands::semantic::{
@@ -574,12 +580,17 @@ pub fn run() {
             wordpress_disconnect,
             wordpress_sites,
             wordpress_publish,
+            #[cfg(desktop)]
             commands::default_app::default_markdown_app_status,
+            #[cfg(desktop)]
             commands::default_app::make_default_markdown_app,
             agent_writes::take_agent_write,
             ensure_directories,
+            #[cfg(desktop)]
             get_app_binary_path,
+            #[cfg(desktop)]
             get_mcp_writes_enabled,
+            #[cfg(desktop)]
             set_mcp_writes_enabled,
             list_notes,
             search_notes_content,
@@ -676,9 +687,12 @@ pub fn run() {
             get_notes_directory,
             rescan_forge,
             reconcile_forge_indexes,
+            #[cfg(desktop)]
             open_forge_in_finder,
             // Forge-root whitelisted files (AGENTS.md, .gitignore)
+            #[cfg(desktop)]
             write_forge_root_file,
+            #[cfg(desktop)]
             read_forge_root_file,
             // Multi-Forge management commands
             list_forges,
@@ -686,16 +700,23 @@ pub fn run() {
             set_active_forge,
             rename_forge,
             delete_forge,
+            #[cfg(desktop)]
             set_forges_root,
             get_forges_root_path,
             // One-time Obsidian vault COPY importer
+            #[cfg(desktop)]
             analyze_obsidian_vault,
+            #[cfg(desktop)]
             import_obsidian_vault,
             // Export/Import commands
+            #[cfg(desktop)]
             export_notes,
+            #[cfg(desktop)]
             commands::export_import::check_bulk_export,
+            #[cfg(desktop)]
             commands::export_import::preview_forges_folder,
             import_notes,
+            #[cfg(desktop)]
             export_encrypted_backup,
             import_encrypted_backup,
             // Note metadata commands
@@ -704,8 +725,10 @@ pub fn run() {
             get_all_note_colors,
             note_colors::get_note_colors,
             // Binary file write (PDF export)
+            #[cfg(desktop)]
             write_binary_file,
             // Settings JSON export / import
+            #[cfg(desktop)]
             export_settings_json,
             import_settings_json,
             // Image handling
@@ -770,6 +793,39 @@ mod tests {
         }
         for command in ["list_notes", "create_note"] {
             assert!(!super::runs_off_main(command), "{command}");
+        }
+    }
+
+    #[test]
+    fn finding_8_path_taking_desktop_commands_are_not_registered_on_mobile() {
+        let source = include_str!("lib.rs");
+        let handler = &source[source.find(".invoke_handler(").unwrap()..];
+        for command in [
+            "analyze_obsidian_vault",
+            "import_obsidian_vault",
+            "commands::default_app::default_markdown_app_status",
+            "commands::default_app::make_default_markdown_app",
+            "get_app_binary_path",
+            "get_mcp_writes_enabled",
+            "set_mcp_writes_enabled",
+            "read_forge_root_file",
+            "write_forge_root_file",
+            "open_forge_in_finder",
+            "set_forges_root",
+            "commands::export_import::preview_forges_folder",
+            "commands::export_import::check_bulk_export",
+            "write_binary_file",
+            "export_notes",
+            "export_encrypted_backup",
+            "export_settings_json",
+        ] {
+            let at = handler
+                .find(&format!(" {command},"))
+                .unwrap_or_else(|| panic!("{command} is not registered"));
+            assert!(
+                handler[..at].trim_end().ends_with("#[cfg(desktop)]"),
+                "{command} is registered on mobile"
+            );
         }
     }
 

@@ -3,6 +3,9 @@ import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { useOverlayStore, useSettingsStore } from '@/stores';
 import { ChromeShortcutHost } from './ChromeShortcutHost';
 
+const looseFiles = vi.hoisted(() => ({ openFileWithDialog: vi.fn() }));
+vi.mock('@/lib/looseFiles', () => looseFiles);
+
 vi.mock('@/lib/platform', async (original) => ({
   ...(await original<typeof import('@/lib/platform')>()),
   isMobilePlatform: () => true,
@@ -35,4 +38,10 @@ it('leaves the shortcut alone on a phone, where the Index is a page', () => {
   useSettingsStore.setState({ indexMode: 'overlay' });
   render(<ChromeShortcutHost />);
   expect(findInIndex()).not.toHaveBeenCalled();
+});
+
+it('never opens the desktop file dialog from ⌘O on iPhone or iPad', () => {
+  render(<ChromeShortcutHost />);
+  fireEvent.keyDown(window, { key: 'o', code: 'KeyO', metaKey: true });
+  expect(looseFiles.openFileWithDialog).not.toHaveBeenCalled();
 });

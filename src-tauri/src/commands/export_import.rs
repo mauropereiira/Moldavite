@@ -432,7 +432,10 @@ fn add_file<W: IoWrite + Seek>(
 fn tree_exists(path: &Path) -> Result<bool, String> {
     match fs::symlink_metadata(path) {
         Ok(meta) if meta.is_dir() => Ok(true),
-        Ok(_) => Err(format!("Unsafe Forge directory: {}", path.display())),
+        Ok(_) => Err(format!(
+            "Unsafe Forge directory: {}",
+            crate::persist::display_name(path)
+        )),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(false),
         Err(e) => Err(format!("Cannot inspect Forge directory: {e}")),
     }
@@ -448,7 +451,10 @@ fn walk_tree(root: &Path) -> impl Iterator<Item = Result<walkdir::DirEntry, Stri
             let entry = entry
                 .map_err(|e| format!("Cannot read Forge folder: {}", super::walk_error(&e)))?;
             if entry.file_type().is_symlink() {
-                return Err(format!("Refusing linked path: {}", entry.path().display()));
+                return Err(format!(
+                    "Refusing linked path: {}",
+                    crate::persist::display_name(entry.path())
+                ));
             }
             Ok(entry)
         })
@@ -958,7 +964,10 @@ fn check_folder_spellings<'a>(folders: impl Iterator<Item = &'a Path>) -> Result
             #[cfg(not(unix))]
             let id = entry.path().canonicalize().map_err(|e| e.to_string())?;
             if !metadata.is_dir() || !seen.insert(id) {
-                return Err(format!("Conflicting folder '{}'", entry.path().display()));
+                return Err(format!(
+                    "Conflicting folder '{}'",
+                    crate::persist::display_name(&entry.path())
+                ));
             }
             if names.is_empty() {
                 break;
@@ -1025,7 +1034,10 @@ fn merge_staged(
     let result = (|| -> Result<(), String> {
         for dest in &missing {
             validate_path_within_base(dest, notes)?;
-            fs::create_dir(dest).map_err(|e| format!("Cannot add '{}': {e}", dest.display()))?;
+            fs::create_dir(dest).map_err(|e| {
+                let shown = dest.strip_prefix(notes).unwrap_or(dest);
+                format!("Cannot add '{}': {e}", shown.display())
+            })?;
             installed.push(format!("{}/", dest.strip_prefix(notes).unwrap().display()));
         }
         check_folder_spellings(missing.iter().map(PathBuf::as_path))?;
@@ -1419,6 +1431,7 @@ fn import_encrypted_backup_into(
 }
 
 #[tauri::command]
+#[cfg(desktop)]
 pub(crate) fn check_bulk_export(path: String, destination: String) -> Result<String, String> {
     let target = Path::new(&destination);
     let ext = target
@@ -1440,6 +1453,7 @@ pub(crate) fn check_bulk_export(path: String, destination: String) -> Result<Str
 
 #[derive(serde::Serialize)]
 #[serde(rename_all = "camelCase")]
+#[cfg(desktop)]
 pub(crate) struct FolderPreview {
     path: String,
     selected_forge: Option<String>,
@@ -1448,6 +1462,7 @@ pub(crate) struct FolderPreview {
 }
 
 #[tauri::command]
+#[cfg(desktop)]
 pub(crate) fn preview_forges_folder(path: String) -> Result<FolderPreview, String> {
     use super::forges::{validate_storage_location, StorageLocationKind};
     let selected = Path::new(&path);
@@ -1464,9 +1479,10 @@ pub(crate) fn preview_forges_folder(path: String) -> Result<FolderPreview, Strin
         &selected
     };
     let root = validate_storage_location(root, StorageLocationKind::ForgesRoot)?;
-    folder_preview(&selected, &root, &crate::paths::get_active_forge_name())
+    folder_preview(&selected, &root, &crate::paths::get_active_forge_name()?)
 }
 
+#[cfg(desktop)]
 fn folder_preview(selected: &Path, root: &Path, current: &str) -> Result<FolderPreview, String> {
     let mut names = Vec::new();
     for entry in fs::read_dir(root).map_err(|e| e.to_string())? {
@@ -1500,7 +1516,7 @@ fn folder_preview(selected: &Path, root: &Path, current: &str) -> Result<FolderP
 }
 
 fn require_local_files(notes: &Path) -> Result<(), String> {
-    if crate::persist::read_config().active_synced_forge {
+    if crate::persist::try_read_config()?.active_synced_forge {
         for item in crate::cloud_forge::snapshot()? {
             if item.is_directory {
                 continue;
@@ -1516,6 +1532,7 @@ fn require_local_files(notes: &Path) -> Result<(), String> {
 }
 
 #[tauri::command]
+#[cfg(desktop)]
 pub(crate) fn export_notes(destination: String) -> Result<String, String> {
     let notes_dir = get_notes_dir()?;
     require_local_files(&notes_dir)?;
@@ -1525,6 +1542,7 @@ pub(crate) fn export_notes(destination: String) -> Result<String, String> {
     Ok(zip_path.to_string_lossy().to_string())
 }
 
+#[cfg(desktop)]
 fn export_notes_to(notes_dir: &Path, zip_path: &Path) -> Result<(), String> {
     validate_user_export_path(zip_path, "zip")?;
     export_notes_from(notes_dir, zip_path)
@@ -1560,7 +1578,7 @@ async fn run_import(
         return Err("Preview the archive before replacing this Forge".into());
     }
     let notes = get_notes_dir()?;
-    let root = crate::paths::get_forges_root();
+    let root = crate::paths::get_forges_root()?;
     let refresh = matches!(
         transfer,
         None | Some(Transfer::Merge { .. } | Transfer::Replace { .. })
@@ -1599,6 +1617,7 @@ fn refresh_after_import(
 }
 
 #[tauri::command]
+#[cfg(desktop)]
 pub(crate) fn export_encrypted_backup(
     destination: String,
     password: String,
@@ -1611,6 +1630,7 @@ pub(crate) fn export_encrypted_backup(
     Ok(backup_path.to_string_lossy().to_string())
 }
 
+#[cfg(desktop)]
 fn export_encrypted_backup_to(
     notes_dir: &Path,
     backup_path: &Path,
@@ -1777,6 +1797,7 @@ fn read_backup_capped(
 
 /// Write a settings JSON file to a user-chosen path.
 #[tauri::command]
+#[cfg(desktop)]
 pub(crate) fn export_settings_json(path: String, json: String) -> Result<(), String> {
     let file_path = Path::new(&path);
     validate_user_export_path(file_path, "json")?;

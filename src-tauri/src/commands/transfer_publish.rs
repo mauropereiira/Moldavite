@@ -151,10 +151,16 @@ pub(super) fn write_new(path: &Path, mut input: impl Read) -> Result<(), String>
     })();
     let cleanup = fs::remove_file(&temp);
     result.map_err(|e| {
-        let mut message = format!("Cannot publish '{}': {e}", path.display());
+        let mut message = format!(
+            "Cannot publish '{}': {e}",
+            crate::persist::display_name(path)
+        );
         if let Err(cleanup) = cleanup {
             if cleanup.kind() != io::ErrorKind::NotFound {
-                message.push_str(&format!(". Cannot remove '{}': {cleanup}", temp.display()));
+                message.push_str(&format!(
+                    ". Cannot remove '{}': {cleanup}",
+                    crate::persist::display_name(&temp)
+                ));
             }
         }
         message

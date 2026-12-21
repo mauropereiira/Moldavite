@@ -18,7 +18,7 @@ pub(crate) fn get_mcp_writes_enabled() -> bool {
 
 #[tauri::command]
 pub(crate) fn set_mcp_writes_enabled(enabled: bool) -> Result<(), String> {
-    let mut config = read_config();
+    let mut config = crate::persist::try_read_config()?;
     config.mcp_writes_enabled = Some(enabled);
     write_config(&config)
 }

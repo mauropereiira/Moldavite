@@ -316,7 +316,7 @@ impl<'a> ImportContext<'a> {
 #[tauri::command]
 pub(crate) async fn analyze_obsidian_vault(path: String) -> Result<ObsidianVaultPreview, String> {
     tauri::async_runtime::spawn_blocking(move || {
-        analyze_obsidian_vault_from(Path::new(&path), &get_forges_root())
+        analyze_obsidian_vault_from(Path::new(&path), &get_forges_root()?)
     })
     .await
     .map_err(|error| format!("Obsidian analysis task failed: {error}"))?
@@ -329,7 +329,7 @@ pub(crate) async fn import_obsidian_vault(
     app: AppHandle,
 ) -> Result<ObsidianImportReport, String> {
     tauri::async_runtime::spawn_blocking(move || {
-        let source = validate_source_vault(Path::new(&path), &get_forges_root())?;
+        let source = validate_source_vault(Path::new(&path), &get_forges_root()?)?;
         // Reuse the standard Forge validation and creation path. The source is
         // fully scanned before this call, so creating the destination cannot
         // affect traversal even when the configured roots share an ancestor.

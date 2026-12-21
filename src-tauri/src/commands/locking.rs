@@ -20,10 +20,14 @@ use crate::note_file_access::{self, Access};
 use crate::paths::get_notes_dir;
 use crate::security;
 use crate::validation::{
-    is_safe_existing_filename, is_safe_existing_note_path, validate_path_within_base,
+    is_plaintext_note_ref, is_safe_existing_filename, is_safe_existing_note_path,
+    validate_path_within_base,
 };
 
 fn is_valid_note_ref(filename: &str, is_daily: bool, is_weekly: bool) -> bool {
+    if !is_plaintext_note_ref(filename) {
+        return false;
+    }
     if is_daily || is_weekly {
         is_safe_existing_filename(filename)
     } else {
@@ -149,8 +153,12 @@ fn move_aside(path: &Path) -> std::io::Result<PathBuf> {
 /// Return a captured plaintext to its name, or keep it as a conflict copy when
 /// something new already took that name. Runs under the save lock.
 fn put_back(aside: &Path, original: &Path, bytes: &[u8]) -> Result<(), String> {
-    let moved = crate::persist::move_new(aside, original)
-        .map_err(|e| format!("Cannot put {} back: {e}", aside.display()))?;
+    let moved = crate::persist::move_new(aside, original).map_err(|e| {
+        format!(
+            "Cannot put {} back: {e}",
+            crate::persist::display_name(aside)
+        )
+    })?;
     if !moved {
         crate::commands::notes::preserve_conflict_bytes_unlocked(original, bytes)?;
         fs::remove_file(aside).map_err(|e| format!("Failed to remove unlocked copy: {e}"))?;
@@ -184,7 +192,12 @@ fn recover_aside(aside: &Path, original: &Path) -> Result<(), String> {
     if !fs::symlink_metadata(aside).is_ok_and(|meta| meta.is_file()) {
         return Ok(());
     }
-    let fail = |e: std::io::Error| format!("Cannot recover {}: {e}", aside.display());
+    let fail = |e: std::io::Error| {
+        format!(
+            "Cannot recover {}: {e}",
+            crate::persist::display_name(aside)
+        )
+    };
     if crate::persist::move_new(aside, original).map_err(fail)? {
         return Ok(());
     }
@@ -907,7 +920,7 @@ mod tests {
             &path,
             None,
             "B",
-            |path, text| {
+            |path, text, _| {
                 child = Some(
                     std::process::Command::new(std::env::current_exe().unwrap())
                         .args(["--exact", "commands::locking::tests::safety_process_lock_waits_for_mcp_publication"])
@@ -954,7 +967,7 @@ mod tests {
             &original,
             Some(&crate::commands::notes::sha256_hex("A")),
             "B",
-            |path, text| crate::persist::write_atomic(path, text.as_bytes(), Some(0o600)),
+            |path, text, _| crate::persist::write_atomic(path, text.as_bytes(), Some(0o600)),
         )
         .unwrap();
         let result = publish_locked(&original, &locked, &snapshot, "encrypted A");

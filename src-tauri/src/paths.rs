@@ -6,11 +6,10 @@
 //! leaf names. Daily, weekly, standalone, images, trash, templates, and internal
 //! metadata roots remain distinct.
 
-use std::ffi::OsString;
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use crate::persist::read_config;
+use crate::persist::try_read_config;
 
 /// Resolve an OS directory lookup that can return `None` on an unusual
 /// system, falling back to the home directory and finally the current
@@ -47,14 +46,17 @@ pub(crate) const DEFAULT_FORGE_NAME: &str = "Default";
 
 /// Returns the parent directory that holds all Forges. Falls back to the
 /// legacy `notes_directory.parent()` if `forges_root` is unset.
-pub(crate) fn get_forges_root() -> PathBuf {
+pub(crate) fn get_forges_root() -> Result<PathBuf, String> {
     // iOS moves the app's data container on every reinstall and update, so an
     // absolute path persisted last week names a directory that no longer
     // exists. There the root is always the current container's Documents.
     if cfg!(target_os = "ios") {
-        return get_default_notes_dir();
+        return Ok(get_default_notes_dir());
     }
-    let config = read_config();
+    Ok(forges_root_from(&try_read_config()?))
+}
+
+fn forges_root_from(config: &crate::types::AppConfig) -> PathBuf {
     if let Some(root) = config.forges_root.as_deref() {
         let p = PathBuf::from(root);
         if !p.as_os_str().is_empty() {
@@ -72,8 +74,11 @@ pub(crate) fn get_forges_root() -> PathBuf {
 }
 
 /// Returns the active Forge name (a directory under `forges_root`).
-pub(crate) fn get_active_forge_name() -> String {
-    let config = read_config();
+pub(crate) fn get_active_forge_name() -> Result<String, String> {
+    Ok(active_forge_name_from(&try_read_config()?))
+}
+
+fn active_forge_name_from(config: &crate::types::AppConfig) -> String {
     if let Some(name) = config.active_forge.as_deref() {
         if !name.is_empty() {
             return name.to_string();
@@ -93,17 +98,17 @@ pub(crate) fn get_active_forge_name() -> String {
 }
 
 pub(crate) fn get_notes_dir() -> Result<PathBuf, String> {
-    if read_config().active_synced_forge {
+    let config = try_read_config()?;
+    if config.active_synced_forge {
         return crate::cloud_forge::root();
     }
-    Ok(get_local_notes_dir())
+    Ok(local_notes_dir_from(config))
 }
 
-fn get_local_notes_dir() -> PathBuf {
+fn local_notes_dir_from(config: crate::types::AppConfig) -> PathBuf {
     if cfg!(target_os = "ios") {
-        return get_forges_root().join(get_active_forge_name());
+        return get_default_notes_dir().join(active_forge_name_from(&config));
     }
-    let config = read_config();
     // Preferred: forges_root + active_forge.
     if let (Some(root), Some(name)) = (
         config.forges_root.as_deref(),
@@ -157,6 +162,12 @@ pub(crate) fn grant_forge_asset_access<R: tauri::Runtime>(
     use tauri::Manager;
 
     let images = forge_root.join("images");
+    // Tauri grants the canonical target of the folder, so a linked `images`
+    // would open whatever it points at, notes of another Forge included.
+    if is_link(&images) {
+        log::warn!("[paths] the Forge's images folder is a link; its images will not load");
+        return;
+    }
     if let Err(error) = app.asset_protocol_scope().allow_directory(&images, true) {
         log::warn!("[paths] could not grant asset access to {images:?}: {error}");
     }
@@ -166,24 +177,56 @@ pub(crate) fn get_trash_dir() -> Result<PathBuf, String> {
     Ok(get_notes_dir()?.join(".trash"))
 }
 
-pub(crate) fn get_trash_metadata_path() -> Result<PathBuf, String> {
-    Ok(get_trash_dir()?.join("metadata.json"))
-}
-
 pub(crate) fn get_templates_dir() -> Result<PathBuf, String> {
     let path = get_notes_dir()?.join("templates");
     Ok(path)
 }
 
-pub(crate) fn get_metadata_path() -> Result<PathBuf, String> {
-    Ok(get_notes_dir()?.join(".note-metadata.json"))
+/// Create `path` and any missing parents. On Unix a directory the app creates
+/// is owner-only from the start, and nothing is ever chmodded afterwards: an
+/// existing directory, or whatever a link there points at, keeps the mode its
+/// owner gave it.
+pub(crate) fn create_private_dir_all(path: &Path) -> std::io::Result<()> {
+    let mut builder = fs::DirBuilder::new();
+    builder.recursive(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::DirBuilderExt;
+        builder.mode(0o700);
+    }
+    builder.create(path)
 }
+
+const LINKED_TRASH: &str =
+    "The Forge's .trash folder is a link to another location, so Moldavite won't use it";
 
 pub(crate) fn ensure_trash_dir() -> Result<(), String> {
     let trash_dir = get_trash_dir()?;
-    fs::create_dir_all(&trash_dir)
+    create_private_dir_all(&trash_dir)
         .map_err(|e| format!("Failed to create trash directory: {}", e))?;
+    if is_link(&trash_dir) {
+        return Err(LINKED_TRASH.to_string());
+    }
     Ok(())
+}
+
+/// The trash metadata file, refused when it or `.trash` is a link: a write
+/// or a corrupt-file rename there would land wherever the link points.
+pub(crate) fn trusted_trash_metadata_path() -> Result<PathBuf, String> {
+    trusted_trash_metadata_path_in(&get_notes_dir()?)
+}
+
+pub(crate) fn trusted_trash_metadata_path_in(forge: &Path) -> Result<PathBuf, String> {
+    let trash_dir = forge.join(".trash");
+    let metadata = trash_dir.join("metadata.json");
+    if is_link(&trash_dir) || is_link(&metadata) {
+        return Err(LINKED_TRASH.to_string());
+    }
+    Ok(metadata)
+}
+
+fn is_link(path: &Path) -> bool {
+    fs::symlink_metadata(path).is_ok_and(|metadata| metadata.file_type().is_symlink())
 }
 
 pub(crate) fn ensure_templates_dir() -> Result<(), String> {
@@ -213,13 +256,15 @@ fn unix_seconds(time: std::time::SystemTime) -> Option<i64> {
 /// Inside an AppImage `current_exe` points into a FUSE mount that exists only
 /// while the app runs, so a config written with it is dead after the first
 /// quit. The AppImage runtime exports the real file as `APPIMAGE`; prefer it.
+#[cfg(desktop)]
 pub(crate) fn app_binary_path() -> Result<PathBuf, String> {
     let current = std::env::current_exe()
         .map_err(|error| format!("Cannot locate the Moldavite binary: {error}"))?;
     Ok(app_binary_path_from(std::env::var_os("APPIMAGE"), current))
 }
 
-fn app_binary_path_from(appimage: Option<OsString>, current_exe: PathBuf) -> PathBuf {
+#[cfg(desktop)]
+fn app_binary_path_from(appimage: Option<std::ffi::OsString>, current_exe: PathBuf) -> PathBuf {
     match appimage.map(PathBuf::from) {
         Some(path) if path.is_absolute() => path,
         _ => current_exe,
@@ -263,6 +308,35 @@ mod tests {
             !handle.asset_protocol_scope().is_allowed(&note),
             "granting images must not expose notes over asset://"
         );
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn finding_3_a_linked_images_folder_is_never_granted() {
+        use tauri::Manager;
+
+        let app = tauri::test::mock_app();
+        let handle = app.handle();
+        let root = std::env::temp_dir().join(format!(
+            "moldavite-linked-images-{}",
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let forge = root.join("Forge");
+        let other = root.join("Other/notes");
+        std::fs::create_dir_all(&forge).unwrap();
+        std::fs::create_dir_all(&other).unwrap();
+        std::fs::write(other.join("plan.md"), "private").unwrap();
+        std::os::unix::fs::symlink(&other, forge.join("images")).unwrap();
+
+        grant_forge_asset_access(handle, &forge);
+
+        let scope = handle.asset_protocol_scope();
+        assert!(!scope.is_allowed(other.join("plan.md")));
+        assert!(!scope.is_allowed(forge.join("images/plan.md")));
+        let _ = std::fs::remove_dir_all(root);
     }
 
     #[test]
@@ -337,6 +411,7 @@ mod tests {
 
     #[test]
     fn app_binary_path_prefers_the_appimage_file_over_the_mounted_exe() {
+        use std::ffi::OsString;
         // Built from temp_dir so the paths are absolute on every platform; a
         // Unix-rooted literal is relative on Windows and the fallback would win.
         let mounted = std::env::temp_dir().join(".mount_MoldavAbc/usr/bin/moldavite");

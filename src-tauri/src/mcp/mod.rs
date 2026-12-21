@@ -61,7 +61,7 @@ pub fn resolve_named_forge(name: Option<&str>) -> Result<PathBuf, String> {
             if !crate::validation::is_safe_existing_filename(name) {
                 return Err("Invalid Forge name".to_string());
             }
-            validate_forge_root(name, crate::paths::get_forges_root().join(name))
+            validate_forge_root(name, crate::paths::get_forges_root()?.join(name))
         }
         None => resolve_forge(None),
     }
@@ -69,14 +69,15 @@ pub fn resolve_named_forge(name: Option<&str>) -> Result<PathBuf, String> {
 
 fn resolve_forge(requested: Option<&str>) -> Result<PathBuf, String> {
     let explicit = requested.is_some();
-    let name = requested
-        .map(str::to_owned)
-        .unwrap_or_else(crate::paths::get_active_forge_name);
+    let name = match requested {
+        Some(name) => name.to_owned(),
+        None => crate::paths::get_active_forge_name()?,
+    };
     resolve_forge_at(
-        &crate::paths::get_forges_root(),
+        &crate::paths::get_forges_root()?,
         &name,
         explicit,
-        crate::persist::read_config().active_synced_forge,
+        crate::persist::try_read_config()?.active_synced_forge,
         crate::migration::adopt_stray_root_layout,
     )
 }

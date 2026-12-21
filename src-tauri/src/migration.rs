@@ -13,8 +13,8 @@ use serde::Deserialize;
 
 use crate::commands::forges::scaffold_forge;
 use crate::frontmatter;
-use crate::paths::{get_metadata_path, get_notes_dir, DEFAULT_FORGE_NAME};
-use crate::persist::{read_config, write_config};
+use crate::paths::{get_notes_dir, DEFAULT_FORGE_NAME};
+use crate::persist::{try_read_config, write_config};
 
 /// Wrap a legacy single-Forge directory into the new multi-Forge layout.
 ///
@@ -28,7 +28,7 @@ use crate::persist::{read_config, write_config};
 ///
 /// Idempotent. Safe to call on every launch.
 pub fn migrate_legacy_single_forge_to_multi() -> Result<bool, String> {
-    let mut cfg = read_config();
+    let mut cfg = try_read_config()?;
     if cfg.forges_root.is_some() && cfg.active_forge.is_some() {
         return Ok(false);
     }
@@ -110,7 +110,7 @@ pub fn migrate_legacy_single_forge_to_multi() -> Result<bool, String> {
 }
 
 pub(crate) fn adopt_stray_root_layout() -> Result<bool, String> {
-    let cfg = read_config();
+    let cfg = try_read_config()?;
     let Some(root) = cfg.forges_root.as_deref().filter(|root| !root.is_empty()) else {
         return Ok(false);
     };
@@ -190,13 +190,38 @@ fn resolve_note_path(notes_dir: &Path, note_path: &str) -> Option<PathBuf> {
     Some(notes_dir.join(note_path))
 }
 
+/// [`resolve_note_path`] checked against the disk from the Forge root: a note
+/// in one of the three note trees, reached without a link. A sidecar from
+/// another machine or tool could otherwise name a path whose parent is a link
+/// out of the Forge, and the migration would rewrite the file it points at.
+fn migration_target(notes_dir: &Path, note_path: &str) -> Option<PathBuf> {
+    let abs = resolve_note_path(notes_dir, note_path)?;
+    let (category, relative) = note_path.split_once('/')?;
+    if !matches!(category, "daily" | "weekly" | "notes")
+        || !crate::validation::is_plaintext_note_ref(relative)
+    {
+        return None;
+    }
+    crate::validation::validate_path_within_base(&abs, &notes_dir.join(category)).ok()?;
+    Some(abs)
+}
+
 /// Run the migration. Returns the number of notes that had a color stamped
 /// into their frontmatter. Errors during individual files are logged but do
 /// not abort the whole migration.
 pub fn migrate_metadata_to_frontmatter() -> Result<u32, String> {
-    let metadata_path = get_metadata_path()?;
-    if !metadata_path.exists() {
-        return Ok(0);
+    migrate_metadata_to_frontmatter_in(&get_notes_dir()?)
+}
+
+pub(crate) fn migrate_metadata_to_frontmatter_in(notes_dir: &Path) -> Result<u32, String> {
+    let metadata_path = notes_dir.join(".note-metadata.json");
+    match fs::symlink_metadata(&metadata_path) {
+        Ok(metadata) if metadata.is_file() => {}
+        Ok(_) => {
+            log::warn!("[forge migration] .note-metadata.json is not a plain file; skipping");
+            return Ok(0);
+        }
+        Err(_) => return Ok(0),
     }
 
     let raw = match fs::read_to_string(&metadata_path) {
@@ -223,11 +248,10 @@ pub fn migrate_metadata_to_frontmatter() -> Result<u32, String> {
         }
     };
 
-    let notes_dir = get_notes_dir()?;
     let mut migrated = 0u32;
 
     for (note_path, color) in &meta.colors {
-        let Some(abs) = resolve_note_path(&notes_dir, note_path) else {
+        let Some(abs) = migration_target(notes_dir, note_path) else {
             log::warn!("[forge migration] skipping unsafe path: {}", note_path);
             continue;
         };

@@ -62,6 +62,9 @@ import { isNotDownloadedError, openCloudPlaceholder } from '@/lib/cloudNotes';
 import { isMobilePlatform } from '@/lib/platform';
 import { holdKeyboard, requestTitleFocus } from '@/lib/noteTitleFocus';
 
+/** How the backend's settings-file error begins (`persist::CONFIG_UNREADABLE`). */
+const SETTINGS_UNREADABLE = "Moldavite's settings file can't be read";
+
 /**
  * Loads the note list and scans daily notes for task status. The app calls this once
  * at startup through `initializeNotes`; `refresh` calls it again on demand.
@@ -70,7 +73,11 @@ async function loadNoteList(): Promise<void> {
   const { setNotes, setIsLoading } = useNoteStore.getState();
   try {
     setIsLoading(true);
-    await ensureDirectories();
+    // A Forge on a read-only volume or shared folder can refuse a missing
+    // subfolder; the notes already there still list.
+    await ensureDirectories().catch((error: unknown) =>
+      console.error('[useNotes] Could not create the Forge folders:', error)
+    );
     const noteFiles = await listNotes();
     if (!Array.isArray(noteFiles)) {
       throw new Error('Invalid response from list_notes');
@@ -103,9 +110,17 @@ async function loadNoteList(): Promise<void> {
     Promise.all(Array.from({ length: Math.min(8, queue.length) }, scanNext));
   } catch (error) {
     console.error('[useNotes] Failed to initialize:', error);
+    // A damaged settings file is something the user has to fix, so it is
+    // named rather than folded into the generic failure.
+    const message = error instanceof Error ? error.message : String(error);
     useToastStore
       .getState()
-      .addToast('error', 'Failed to load notes. Check the console for details.');
+      .addToast(
+        'error',
+        message.startsWith(SETTINGS_UNREADABLE)
+          ? message
+          : 'Failed to load notes. Check the console for details.'
+      );
   } finally {
     setIsLoading(false);
   }

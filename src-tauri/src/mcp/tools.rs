@@ -401,21 +401,23 @@ impl ToolContext {
         // Resolve through the permissive existing-note check: a note already on
         // disk may carry a name we would refuse to create today.
         let path = self.checked_existing_note(forge_root, &rel)?;
-        let conflict_copy = save_markdown_with_conflict_using(
+        let mut conflict_copy = save_markdown_with_conflict_using(
             forge_root,
             &path,
             base_hash,
             content,
-            |path, serialized| {
+            |path, serialized, publish| {
                 self.write_agent_note(forge_root, &rel, serialized, || {
-                    write_atomic(path, serialized.as_bytes(), Some(0o600))
+                    publish.write(path, serialized)
                 })
             },
         )?
-        .conflict
-        .map(|(conflict_name, _)| conflict_name);
+        .conflicts
+        .into_iter()
+        .map(|(conflict_name, _)| conflict_name)
+        .collect::<Vec<_>>();
         self.note_changed(forge_root, &rel, Action::Edited);
-        if let Some(conflict_name) = conflict_copy.as_deref() {
+        for conflict_name in &conflict_copy {
             let copy = match rel.rsplit_once('/') {
                 Some((folder, _)) => format!("{folder}/{conflict_name}"),
                 None => conflict_name.to_string(),
@@ -428,6 +430,7 @@ impl ToolContext {
                 crate::activity_log::Source::Agent,
             );
         }
+        let conflict_copy = conflict_copy.pop();
         Ok(json!({ "path": rel, "written": true, "conflictCopy": conflict_copy }))
     }
 

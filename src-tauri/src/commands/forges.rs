@@ -17,8 +17,10 @@ use crate::backlinks_index::BacklinksIndex;
 #[cfg(desktop)]
 use crate::forge_watcher;
 use crate::forge_watcher::{RecentWrites, WatcherSlot};
-use crate::paths::{get_active_forge_name, get_forges_root, DEFAULT_FORGE_NAME};
-use crate::persist::{read_config, write_config};
+#[cfg(desktop)]
+use crate::paths::DEFAULT_FORGE_NAME;
+use crate::paths::{get_active_forge_name, get_forges_root};
+use crate::persist::{read_config, try_read_config, write_config};
 use crate::types::ForgeInfo;
 use crate::validation::{is_safe_filename, validate_path_within_base};
 
@@ -65,15 +67,11 @@ pub(crate) fn is_valid_forge_name(name: &str) -> bool {
 
 /// Scaffold an empty Forge at `path` with the standard subdirs.
 pub(crate) fn scaffold_forge(path: &Path) -> Result<(), String> {
-    fs::create_dir_all(path).map_err(|e| format!("Failed to create Forge dir: {}", e))?;
+    crate::paths::create_private_dir_all(path)
+        .map_err(|e| format!("Failed to create Forge dir: {}", e))?;
     for sub in ["daily", "notes", "weekly", "templates", ".trash"] {
-        fs::create_dir_all(path.join(sub))
-            .map_err(|e| format!("Failed to create {}/{}: {}", path.display(), sub, e))?;
-    }
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        let _ = fs::set_permissions(path, fs::Permissions::from_mode(0o700));
+        crate::paths::create_private_dir_all(&path.join(sub))
+            .map_err(|e| format!("Failed to create the Forge's {sub} folder: {e}"))?;
     }
     Ok(())
 }
@@ -92,10 +90,10 @@ fn ensure_forge_at(path: &Path) -> Result<PathBuf, String> {
 }
 
 pub(crate) fn ensure_active_forge() -> Result<PathBuf, String> {
-    let forge = if read_config().active_synced_forge {
+    let forge = if try_read_config()?.active_synced_forge {
         crate::cloud_forge::root()?
     } else {
-        ensure_forge_at(&get_forges_root().join(get_active_forge_name()))?
+        ensure_forge_at(&get_forges_root()?.join(get_active_forge_name()?))?
     };
     recover_asides_soon(forge.clone());
     Ok(forge)
@@ -112,9 +110,9 @@ fn recover_asides_soon(forge: PathBuf) {
 
 #[tauri::command]
 pub(crate) fn list_forges() -> Result<Vec<ForgeInfo>, String> {
-    let root = get_forges_root();
-    let active = get_active_forge_name();
-    let synced = read_config().active_synced_forge;
+    let root = get_forges_root()?;
+    let active = get_active_forge_name()?;
+    let synced = try_read_config()?.active_synced_forge;
     let mut out: Vec<ForgeInfo> = Vec::new();
 
     if root.exists() {
@@ -162,7 +160,7 @@ pub(crate) fn create_forge(name: String) -> Result<ForgeInfo, String> {
     if !is_valid_forge_name(&name) {
         return Err("Invalid Forge name".to_string());
     }
-    let root = get_forges_root();
+    let root = get_forges_root()?;
     fs::create_dir_all(&root).map_err(|e| format!("Failed to create forges root: {}", e))?;
     let path = root.join(&name);
     if path.exists() {
@@ -201,7 +199,7 @@ pub(crate) async fn set_active_forge(
         })
         .await
         .map_err(|error| error.to_string())??;
-        let mut cfg = read_config();
+        let mut cfg = try_read_config()?;
         cfg.active_synced_forge = true;
         write_config(&cfg)?;
         refresh_active_forge(&app, recent.inner().clone(), index.inner().clone(), target);
@@ -211,7 +209,7 @@ pub(crate) async fn set_active_forge(
     if !is_valid_forge_name(&name) {
         return Err("Invalid Forge name".to_string());
     }
-    let root = get_forges_root();
+    let root = get_forges_root()?;
     let target = root.join(&name);
     validate_path_within_base(&target, &root)
         .map_err(|_| "Refusing to use a symlinked Forge".to_string())?;
@@ -224,7 +222,7 @@ pub(crate) async fn set_active_forge(
             .map_err(|_| "Refusing to use a symlinked Forge".to_string())?;
         scaffold_forge(&target)?;
     }
-    let mut cfg = read_config();
+    let mut cfg = try_read_config()?;
     cfg.forges_root = Some(root.to_string_lossy().to_string());
     cfg.active_forge = Some(name.clone());
     cfg.active_synced_forge = false;
@@ -288,8 +286,8 @@ pub(crate) fn rename_forge(
     if !is_valid_forge_name(&old_name) || !is_valid_forge_name(&new_name) {
         return Err("Invalid Forge name".to_string());
     }
-    let root = get_forges_root();
-    let was_active = same_forge(&root, &old_name, &get_active_forge_name());
+    let root = get_forges_root()?;
+    let was_active = same_forge(&root, &old_name, &get_active_forge_name()?);
     if old_name == new_name {
         let path = root.join(&old_name);
         return Ok(ForgeInfo {
@@ -297,14 +295,14 @@ pub(crate) fn rename_forge(
             is_synced: false,
             name: old_name,
             path: path.to_string_lossy().to_string(),
-            is_active: !read_config().active_synced_forge && was_active,
+            is_active: !try_read_config()?.active_synced_forge && was_active,
         });
     }
     let to = rename_forge_dir(&root, &old_name, &new_name)?;
 
     // If the renamed Forge was active, update the config so it stays active
     // under the new name.
-    let mut cfg = read_config();
+    let mut cfg = try_read_config()?;
     if was_active {
         cfg.active_forge = Some(new_name.clone());
         write_config(&cfg)?;
@@ -350,8 +348,10 @@ pub(crate) fn delete_forge(name: String) -> Result<(), String> {
     if !is_valid_forge_name(&name) {
         return Err("Invalid Forge name".to_string());
     }
-    let root = get_forges_root();
-    if !read_config().active_synced_forge && same_forge(&root, &name, &get_active_forge_name()) {
+    let root = get_forges_root()?;
+    if !try_read_config()?.active_synced_forge
+        && same_forge(&root, &name, &get_active_forge_name()?)
+    {
         return Err("Switch to another Forge before deleting the active Forge.".to_string());
     }
     let path = root.join(&name);
@@ -380,6 +380,7 @@ fn delete_forge_dir(path: &Path) -> Result<(), String> {
 }
 
 #[derive(Clone, Copy)]
+#[cfg(desktop)]
 pub(crate) enum StorageLocationKind {
     ForgesRoot,
     /// Validation rules for a single Forge directory rather than the root that
@@ -396,12 +397,14 @@ pub(crate) enum StorageLocationKind {
 }
 
 #[derive(Clone, Copy)]
+#[cfg(desktop)]
 enum LocationPlatform {
     MacOs,
     Windows,
     Linux,
 }
 
+#[cfg(desktop)]
 pub(crate) fn strip_windows_verbatim_prefix(path: &Path) -> PathBuf {
     let value = path.to_string_lossy();
     if value
@@ -416,6 +419,7 @@ pub(crate) fn strip_windows_verbatim_prefix(path: &Path) -> PathBuf {
     path.to_path_buf()
 }
 
+#[cfg(desktop)]
 fn normalize_windows_path(path: &Path) -> String {
     strip_windows_verbatim_prefix(path)
         .to_string_lossy()
@@ -424,6 +428,7 @@ fn normalize_windows_path(path: &Path) -> String {
         .to_lowercase()
 }
 
+#[cfg(desktop)]
 fn windows_path_has_valid_shape(path: &Path) -> bool {
     let path = strip_windows_verbatim_prefix(path)
         .to_string_lossy()
@@ -450,6 +455,7 @@ fn windows_path_has_valid_shape(path: &Path) -> bool {
         && components.next().is_some_and(|share| !share.is_empty())
 }
 
+#[cfg(desktop)]
 fn windows_path_is_within(candidate: &str, root: &str) -> bool {
     candidate == root
         || candidate
@@ -457,6 +463,7 @@ fn windows_path_is_within(candidate: &str, root: &str) -> bool {
             .is_some_and(|suffix| suffix.starts_with('\\'))
 }
 
+#[cfg(desktop)]
 fn macos_forbidden_prefixes(kind: StorageLocationKind) -> &'static [&'static str] {
     const FORGES_ROOT: &[&str] = &[
         "/system",
@@ -495,6 +502,7 @@ fn macos_forbidden_prefixes(kind: StorageLocationKind) -> &'static [&'static str
     }
 }
 
+#[cfg(desktop)]
 fn system_directory_error(kind: StorageLocationKind, platform: LocationPlatform) -> String {
     match (kind, platform) {
         (StorageLocationKind::ForgesRoot, LocationPlatform::MacOs) => {
@@ -518,6 +526,7 @@ fn system_directory_error(kind: StorageLocationKind, platform: LocationPlatform)
     }
 }
 
+#[cfg(desktop)]
 fn validate_storage_location_for_platform(
     candidate: &Path,
     home: Option<&Path>,
@@ -614,6 +623,7 @@ fn validate_storage_location_for_platform(
     Ok(())
 }
 
+#[cfg(desktop)]
 pub(crate) fn validate_storage_location(
     candidate: &Path,
     kind: StorageLocationKind,
@@ -648,6 +658,7 @@ pub(crate) fn validate_storage_location(
 }
 
 #[tauri::command]
+#[cfg(desktop)]
 pub(crate) fn set_forges_root(
     path: String,
     app: AppHandle,
@@ -679,8 +690,8 @@ pub(crate) fn set_forges_root(
 
     fs::create_dir_all(&canonical).map_err(|e| format!("Failed to create root: {}", e))?;
     ensure_forge_at(&canonical.join(DEFAULT_FORGE_NAME))?;
-    let active = active_forge_under(&canonical, &get_active_forge_name());
-    let mut cfg = read_config();
+    let active = active_forge_under(&canonical, &get_active_forge_name()?);
+    let mut cfg = try_read_config()?;
     cfg.forges_root = Some(canonical.to_string_lossy().to_string());
     cfg.active_forge = Some(active.clone());
     cfg.active_synced_forge = false;
@@ -700,6 +711,7 @@ fn same_forge(root: &Path, a: &str, b: &str) -> bool {
 }
 
 /// Keeping a name with no Forge under `root` would scaffold an empty Forge there.
+#[cfg(desktop)]
 fn active_forge_under(root: &Path, current: &str) -> String {
     let name = if is_valid_forge_name(current) && looks_like_forge(&root.join(current)) {
         current
@@ -717,8 +729,8 @@ fn active_forge_under(root: &Path, current: &str) -> String {
 }
 
 #[tauri::command]
-pub(crate) fn get_forges_root_path() -> String {
-    get_forges_root().to_string_lossy().to_string()
+pub(crate) fn get_forges_root_path() -> Result<String, String> {
+    Ok(get_forges_root()?.to_string_lossy().to_string())
 }
 
 #[cfg(test)]
@@ -1174,7 +1186,7 @@ pub(crate) async fn set_synced_forge_enabled(
     let target = if enabled {
         crate::cloud_forge::FORGE_ID.to_string()
     } else {
-        get_active_forge_name()
+        get_active_forge_name()?
     };
     set_active_forge(target, app, recent, index).await
 }

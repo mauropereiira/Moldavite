@@ -20,7 +20,7 @@ use tauri::Emitter;
 
 #[cfg(semantic_runtime)]
 use crate::paths::get_notes_dir;
-use crate::persist::{read_config, write_config};
+use crate::persist::write_config;
 use crate::semantic::{self, ModelInfo, SemanticHit};
 #[cfg(semantic_runtime)]
 use crate::semantic::{Embedder, Phase, CANCELLED};
@@ -48,7 +48,9 @@ struct SemanticProgress {
 
 #[cfg(semantic_runtime)]
 fn semantic_enabled_in_config() -> bool {
-    read_config().semantic_enabled.unwrap_or(false)
+    crate::persist::read_config()
+        .semantic_enabled
+        .unwrap_or(false)
 }
 
 #[tauri::command]
@@ -94,7 +96,7 @@ pub(crate) fn semantic_models() -> Vec<ModelInfo> {
 #[cfg(semantic_runtime)]
 pub(crate) fn semantic_set_model(id: String, app: AppHandle) -> Result<(), String> {
     semantic::model_info(&id)?;
-    let mut cfg = read_config();
+    let mut cfg = crate::persist::try_read_config()?;
     let previous = cfg
         .semantic_model
         .clone()
@@ -131,7 +133,7 @@ pub(crate) fn semantic_set_model(_id: String, _app: AppHandle) -> Result<(), Str
 #[tauri::command]
 #[cfg(semantic_runtime)]
 pub(crate) fn semantic_set_enabled(enabled: bool, app: AppHandle) -> Result<(), String> {
-    let mut cfg = read_config();
+    let mut cfg = crate::persist::try_read_config()?;
     cfg.semantic_enabled = Some(enabled);
     write_config(&cfg)?;
     if enabled {
@@ -148,7 +150,7 @@ pub(crate) fn semantic_set_enabled(enabled: bool, _app: AppHandle) -> Result<(),
     if enabled {
         return Err(semantic::UNSUPPORTED_MESSAGE.to_string());
     }
-    let mut cfg = read_config();
+    let mut cfg = crate::persist::try_read_config()?;
     cfg.semantic_enabled = Some(false);
     write_config(&cfg)?;
     semantic::service().disable();

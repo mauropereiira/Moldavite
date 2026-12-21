@@ -396,7 +396,7 @@ fn new_debouncer(
 /// direct children of the Forges root. Returns a guard whose Drop stops it.
 pub fn spawn(app: AppHandle, recent: Arc<RecentWrites>) -> Result<WatcherHandle, String> {
     let root = get_notes_dir()?;
-    let forges_root = get_forges_root();
+    let forges_root = get_forges_root()?;
     let generation = app
         .try_state::<Arc<BacklinksIndex>>()
         .map(|index| index.generation());

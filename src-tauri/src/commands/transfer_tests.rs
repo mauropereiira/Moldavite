@@ -1285,7 +1285,7 @@ fn cross_process_save(merge: bool) {
             &live.join("notes/old.md"),
             Some(&hash),
             "agent",
-            |path, text| {
+            |path, text, _| {
                 fs::write(dir.join("started"), "").unwrap();
                 wait(&dir.join("resume"));
                 crate::persist::write_atomic(path, text.as_bytes(), Some(0o600))

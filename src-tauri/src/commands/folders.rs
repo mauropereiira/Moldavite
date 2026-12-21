@@ -107,20 +107,18 @@ fn create_folder_in(standalone_dir: &Path, path: &str) -> Result<(), String> {
                     if !path_is_strict {
                         validate_new_folder_name(name)?;
                     }
-                    fs::create_dir(&current)
+                    #[cfg_attr(not(unix), allow(unused_mut))]
+                    let mut builder = fs::DirBuilder::new();
+                    #[cfg(unix)]
+                    std::os::unix::fs::DirBuilderExt::mode(&mut builder, 0o700);
+                    builder
+                        .create(&current)
                         .map_err(|error| format!("Failed to create folder: {error}"))?;
                 }
                 Err(error) => return Err(format!("Failed to inspect folder path: {error}")),
             }
             Ok(())
         })?;
-    }
-
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        let permissions = fs::Permissions::from_mode(0o700);
-        fs::set_permissions(&current, permissions).ok();
     }
 
     Ok(())
@@ -525,6 +523,21 @@ mod tests {
         fn drop(&mut self) {
             let _ = fs::remove_dir_all(&self.0);
         }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn finding_2_creating_a_folder_never_changes_an_existing_folder_s_mode() {
+        use std::os::unix::fs::PermissionsExt;
+        let forge = TempDir::new("existing-mode");
+        let notes = forge.0.join("notes");
+        fs::create_dir_all(notes.join("Shared")).unwrap();
+        fs::set_permissions(notes.join("Shared"), fs::Permissions::from_mode(0o755)).unwrap();
+        create_folder_in(&notes, "Shared").unwrap();
+        create_folder_in(&notes, "Shared/New").unwrap();
+        let mode = |path: PathBuf| fs::metadata(path).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode(notes.join("Shared")), 0o755);
+        assert_eq!(mode(notes.join("Shared/New")), 0o700);
     }
 
     #[cfg(unix)]

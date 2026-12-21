@@ -72,19 +72,16 @@ pub(crate) fn ensure_directories() -> Result<(), String> {
     let daily_dir = get_daily_dir()?;
     let standalone_dir = get_standalone_dir()?;
     let weekly_dir = get_weekly_dir()?;
+    ensure_directories_at(&[&notes_dir, &daily_dir, &standalone_dir, &weekly_dir])
+}
 
-    for dir in [&notes_dir, &daily_dir, &standalone_dir, &weekly_dir] {
-        fs::create_dir_all(dir).map_err(|e| e.to_string())?;
-
-        // Set restrictive directory permissions (700 = owner only)
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            let permissions = fs::Permissions::from_mode(0o700);
-            fs::set_permissions(dir, permissions).map_err(|e| e.to_string())?;
-        }
+fn ensure_directories_at(dirs: &[&Path]) -> Result<(), String> {
+    for dir in dirs {
+        crate::paths::create_private_dir_all(dir).map_err(|e| {
+            let name = dir.file_name().unwrap_or_default().to_string_lossy();
+            format!("Cannot create the Forge's {name} folder: {e}")
+        })?;
     }
-
     Ok(())
 }
 
@@ -166,6 +163,7 @@ pub(crate) async fn reconcile_forge_indexes(
 
 /// Open the Forge directory in the system file browser.
 #[tauri::command]
+#[cfg(desktop)]
 pub(crate) fn open_forge_in_finder() -> Result<(), String> {
     let dir = get_notes_dir()?;
     if !dir.exists() {
@@ -178,6 +176,7 @@ pub(crate) fn open_forge_in_finder() -> Result<(), String> {
     Ok(())
 }
 
+#[cfg(desktop)]
 fn forge_opener(os: &str, dir: &Path) -> Result<std::process::Command, String> {
     let program = match os {
         "macos" => "open",
@@ -194,7 +193,10 @@ fn forge_opener(os: &str, dir: &Path) -> Result<std::process::Command, String> {
 
 fn resolve_note_path_from(root: &Path, note_path: &str) -> Option<PathBuf> {
     let (category, relative) = note_path.split_once('/')?;
-    if !matches!(category, "daily" | "weekly" | "notes") || !is_safe_note_path(relative) {
+    if !matches!(category, "daily" | "weekly" | "notes")
+        || !is_safe_note_path(relative)
+        || !crate::validation::is_plaintext_note_ref(relative)
+    {
         return None;
     }
     Some(root.join(category).join(relative))
@@ -225,8 +227,12 @@ pub(crate) fn set_note_color(
     let (category, relative) = note_path
         .split_once('/')
         .ok_or_else(|| "Invalid note path".to_string())?;
+    if crate::validation::has_locked_suffix(relative) {
+        return Err("Cannot set color on locked note".to_string());
+    }
     if !matches!(category, "daily" | "weekly" | "notes")
         || !crate::validation::is_safe_existing_note_path(relative)
+        || !crate::validation::is_plaintext_note_ref(relative)
     {
         return Err("Invalid note path".to_string());
     }
@@ -340,6 +346,7 @@ pub(crate) fn get_all_note_colors() -> Result<std::collections::HashMap<String, 
 /// ~/Library. This command is callable from any JS context, so the policy
 /// can't rely on the file-save dialog to pick a "sane" path.
 #[tauri::command]
+#[cfg(desktop)]
 pub(crate) fn write_binary_file(
     path: String,
     contents: Vec<u8>,
@@ -374,15 +381,8 @@ pub(crate) fn save_image(data: String, filename: String) -> Result<String, Strin
     let images_dir = get_images_dir()?;
     crate::validation::validate_path_within_base(&images_dir, &forge_root)
         .map_err(|_| "Invalid images directory".to_string())?;
-    fs::create_dir_all(&images_dir)
+    crate::paths::create_private_dir_all(&images_dir)
         .map_err(|e| format!("Failed to create images directory: {}", e))?;
-
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        let permissions = fs::Permissions::from_mode(0o700);
-        let _ = fs::set_permissions(&images_dir, permissions);
-    }
 
     // Mix wall-clock readability with OS entropy so synced clients cannot
     // predict and pre-position the destination leaf.
@@ -417,6 +417,91 @@ pub(crate) fn save_image(data: String, filename: String) -> Result<String, Strin
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(unix)]
+    #[test]
+    fn finding_2_opening_a_forge_sets_modes_only_on_folders_it_creates() {
+        use std::os::unix::fs::PermissionsExt;
+        let mode = |path: &Path| fs::metadata(path).unwrap().permissions().mode() & 0o777;
+        let root = temp_dir("ensure-modes");
+        let forge = root.join("Forge");
+        let sibling = root.join("Sibling");
+        fs::create_dir_all(&forge).unwrap();
+        fs::create_dir_all(&sibling).unwrap();
+        fs::set_permissions(&forge, fs::Permissions::from_mode(0o755)).unwrap();
+        fs::set_permissions(&sibling, fs::Permissions::from_mode(0o755)).unwrap();
+        std::os::unix::fs::symlink(&sibling, forge.join("notes")).unwrap();
+
+        let daily = forge.join("daily");
+        ensure_directories_at(&[&forge, &daily, &forge.join("notes")]).unwrap();
+
+        assert_eq!(mode(&forge), 0o755, "an existing Forge keeps its mode");
+        assert_eq!(
+            mode(&sibling),
+            0o755,
+            "a linked folder's target is untouched"
+        );
+        assert_eq!(
+            mode(&daily),
+            0o700,
+            "a folder the app creates is owner-only"
+        );
+        let _ = fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn finding_2_a_legacy_color_sidecar_cannot_rewrite_through_a_link() {
+        let root = temp_dir("sidecar-link");
+        let forge = root.join("Forge");
+        let outside = root.join("Outside");
+        fs::create_dir_all(forge.join("notes")).unwrap();
+        fs::create_dir_all(&outside).unwrap();
+        fs::write(outside.join("plan.md"), "outside").unwrap();
+        fs::write(forge.join("notes/mine.md"), "mine").unwrap();
+        #[cfg(unix)]
+        std::os::unix::fs::symlink(&outside, forge.join("notes/Linked")).unwrap();
+        fs::write(
+            forge.join(".note-metadata.json"),
+            r#"{"colors":{"notes/Linked/plan.md":"red","notes/mine.md":"blue","images/x.md":"red"}}"#,
+        )
+        .unwrap();
+
+        assert_eq!(
+            crate::migration::migrate_metadata_to_frontmatter_in(&forge),
+            Ok(1)
+        );
+        assert_eq!(
+            fs::read_to_string(outside.join("plan.md")).unwrap(),
+            "outside"
+        );
+        assert!(fs::read_to_string(forge.join("notes/mine.md"))
+            .unwrap()
+            .contains("blue"));
+        let _ = fs::remove_dir_all(root);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn finding_2_trash_metadata_is_never_written_through_a_link() {
+        let root = temp_dir("trash-link");
+        let forge = root.join("Forge");
+        let outside = root.join("Outside");
+        fs::create_dir_all(&forge).unwrap();
+        fs::create_dir_all(&outside).unwrap();
+        std::os::unix::fs::symlink(&outside, forge.join(".trash")).unwrap();
+        assert!(crate::paths::trusted_trash_metadata_path_in(&forge).is_err());
+        fs::remove_file(forge.join(".trash")).unwrap();
+        fs::create_dir_all(forge.join(".trash")).unwrap();
+        std::os::unix::fs::symlink(outside.join("m.json"), forge.join(".trash/metadata.json"))
+            .unwrap();
+        assert!(crate::paths::trusted_trash_metadata_path_in(&forge).is_err());
+        fs::remove_file(forge.join(".trash/metadata.json")).unwrap();
+        assert_eq!(
+            crate::paths::trusted_trash_metadata_path_in(&forge),
+            Ok(forge.join(".trash/metadata.json"))
+        );
+        let _ = fs::remove_dir_all(root);
+    }
 
     #[test]
     fn linux_opens_the_forge_as_one_argument() {

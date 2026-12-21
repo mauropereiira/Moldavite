@@ -24,19 +24,19 @@ use crate::paths::{
 use crate::persist::{generate_unique_filename, write_atomic};
 use crate::types::{NoteFile, NoteRead, NoteWriteResult};
 use crate::validation::{
-    is_linkable_note_name, is_safe_existing_filename, is_safe_existing_note_path, is_safe_filename,
-    sanitize_note_name, validate_path_within_base, MAX_PORTABLE_FILENAME_LENGTH,
+    has_locked_suffix, is_linkable_note_name, is_plaintext_note_ref, is_safe_existing_filename,
+    is_safe_existing_note_path, is_safe_filename, sanitize_note_name, validate_path_within_base,
+    MAX_PORTABLE_FILENAME_LENGTH,
 };
 
 /// Standalone notes may live in folders and are addressed by a notes/-relative
 /// path; daily and weekly notes are always addressed by a bare filename.
 fn is_valid_existing_note_ref(filename: &str, is_daily: bool, is_weekly: bool) -> bool {
-    // A note is addressed by its plaintext name whether it is locked or not;
-    // the `.locked` ciphertext belongs to the locking commands alone. Accepting
-    // it here would let a save replace an encrypted note with plaintext, since
-    // the "is this locked" probe looks for a `.locked` suffix that such a ref
-    // already carries.
-    if filename.ends_with(".locked") {
+    // A note is addressed by its plaintext name whether it is locked or not.
+    // Accepting the ciphertext's name, in any case, would let a save replace
+    // an encrypted note with plaintext, since the "is this locked" probe looks
+    // for a `.locked` suffix that such a ref already carries.
+    if !is_plaintext_note_ref(filename) {
         return false;
     }
     if is_daily || is_weekly {
@@ -47,6 +47,9 @@ fn is_valid_existing_note_ref(filename: &str, is_daily: bool, is_weekly: bool) -
 }
 
 fn is_valid_new_note_ref(dir: &Path, filename: &str, is_daily: bool, is_weekly: bool) -> bool {
+    if !is_plaintext_note_ref(filename) {
+        return false;
+    }
     if is_daily || is_weekly {
         return is_safe_filename(filename);
     }
@@ -125,13 +128,12 @@ pub(super) fn locked_file_exists(locked: &Path) -> Result<bool, String> {
             let wanted = locked.file_name().ok_or("Missing note name")?;
             for entry in fs::read_dir(parent).map_err(|e| e.to_string())? {
                 let name = entry.map_err(|e| e.to_string())?.file_name();
-                // NTFS matches names without regard to case, as the lookup above did.
-                #[cfg(windows)]
-                let same = name.to_string_lossy().to_lowercase()
-                    == wanted.to_string_lossy().to_lowercase();
-                #[cfg(not(windows))]
-                let same = name == wanted;
-                if same {
+                // NTFS and APFS match names without regard to case, as the
+                // lookup above did. On a case-sensitive volume this can only
+                // over-report a lock, which refuses the write instead of
+                // replacing ciphertext.
+                if name.to_string_lossy().to_lowercase() == wanted.to_string_lossy().to_lowercase()
+                {
                     return Ok(true);
                 }
             }
@@ -283,8 +285,32 @@ fn preserve_conflict_copy_at(
     preserve_conflict_copy_unlocked(path, base_hash, new_content, stamp)
 }
 
+#[cfg(test)]
 fn preserve_conflict_copy_unlocked(
     path: &Path,
+    base_hash: Option<&str>,
+    new_content: &str,
+    stamp: &str,
+) -> Result<Option<(String, String)>, String> {
+    if base_hash.is_none() {
+        return Ok(None);
+    }
+    let raw = read_existing_note(path)?;
+    preserve_conflict_of(path, raw.as_deref(), base_hash, new_content, stamp)
+}
+
+fn read_existing_note(path: &Path) -> Result<Option<String>, String> {
+    match fs::read_to_string(path) {
+        Ok(raw) => Ok(Some(raw)),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(error) => Err(format!("Cannot read the existing note: {error}")),
+    }
+}
+
+/// [`preserve_conflict_copy_unlocked`] for a disk version already read.
+fn preserve_conflict_of(
+    path: &Path,
+    raw: Option<&str>,
     base_hash: Option<&str>,
     new_content: &str,
     stamp: &str,
@@ -294,12 +320,10 @@ fn preserve_conflict_copy_unlocked(
         return Ok(None);
     };
     // A missing file can't conflict — the save simply creates it.
-    let raw = match fs::read_to_string(path) {
-        Ok(raw) => raw,
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
-        Err(error) => return Err(format!("Cannot read the existing note: {error}")),
+    let Some(raw) = raw else {
+        return Ok(None);
     };
-    let disk_body = frontmatter::parse_note(&raw).body;
+    let disk_body = frontmatter::parse_note(raw).body;
     // No conflict when the disk still matches what the frontend last read,
     // or when the incoming save is identical to the disk content anyway.
     if sha256_hex(&disk_body) == base || disk_body == new_content {
@@ -536,8 +560,10 @@ fn read_note_within_base(base: &Path, path: &Path) -> Result<NoteRead, String> {
 /// Outcome of a conflict-safe save.
 #[derive(Debug)]
 pub(crate) struct SavedNote {
-    /// `(conflict filename, disk body)` when an external edit was preserved.
-    pub(crate) conflict: Option<(String, String)>,
+    /// `(conflict filename, disk body)` for each external edit preserved,
+    /// oldest first. A second one only appears when a writer changed the
+    /// note again while it was being saved.
+    pub(crate) conflicts: Vec<(String, String)>,
     /// Hash of the body a read of the saved file returns, which is the base
     /// hash the next save must send.
     pub(crate) content_hash: String,
@@ -568,14 +594,98 @@ fn save_note_with_conflict_in(
         base_hash,
         incoming,
         color,
-        |path, serialized| write_atomic(path, serialized.as_bytes(), Some(0o600)),
+        |path, serialized, publish| publish.write(path, serialized),
     )
+}
+
+/// How many times a save starts over because the note changed on disk while
+/// it was being saved. Each pass keeps the version it found as a conflict copy.
+const SAVE_ATTEMPTS: usize = 3;
+
+/// Publishes a save only over the version it was merged with. The recheck
+/// before the rename catches a writer that changed the note during the save;
+/// the guarded replace keeps whatever the rename itself displaced, so a write
+/// landing after that recheck becomes a conflict copy instead of being lost.
+pub(crate) struct NotePublish {
+    expected: Option<Vec<u8>>,
+    displaced: Mutex<Option<crate::persist::Displaced>>,
+}
+
+impl NotePublish {
+    fn new(expected: Option<&str>) -> Self {
+        Self {
+            expected: expected.map(|raw| raw.as_bytes().to_vec()),
+            displaced: Mutex::new(None),
+        }
+    }
+
+    pub(crate) fn write(&self, path: &Path, serialized: &str) -> Result<(), String> {
+        let displaced = crate::persist::write_atomic_guarded(
+            path,
+            Some(0o600),
+            |file| {
+                use std::io::Write;
+                file.write_all(serialized.as_bytes())
+                    .map_err(|e| e.to_string())
+            },
+            || {
+                let now = match fs::read(path) {
+                    Ok(bytes) => Some(bytes),
+                    Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
+                    Err(error) => return Err(format!("Cannot read the existing note: {error}")),
+                };
+                if now == self.expected {
+                    Ok(())
+                } else {
+                    Err(crate::persist::DESTINATION_CHANGED.to_string())
+                }
+            },
+        )?;
+        if let Ok(mut slot) = self.displaced.lock() {
+            *slot = Some(displaced);
+        }
+        Ok(())
+    }
+
+    /// Keep the version the publish displaced as a conflict copy when it is
+    /// not the one this save was merged with and its text differs from the
+    /// save's; otherwise drop it.
+    fn keep_displaced(
+        &self,
+        path: &Path,
+        new_body: &str,
+        stamp: &str,
+    ) -> Result<Option<(String, String)>, String> {
+        let displaced = self.displaced.lock().ok().and_then(|mut slot| slot.take());
+        let Some(crate::persist::Displaced::Aside(aside)) = displaced else {
+            return Ok(None);
+        };
+        let bytes = fs::read(&aside);
+        let unchanged = bytes.as_ref().is_ok_and(|bytes| {
+            Some(bytes) == self.expected.as_ref()
+                || frontmatter::parse_note(&String::from_utf8_lossy(bytes)).body == new_body
+        });
+        if bytes.is_err() || unchanged {
+            let _ = fs::remove_file(&aside);
+            return Ok(None);
+        }
+        let (copy, name) = conflict_copy_destination(path, stamp)?;
+        fs::rename(&aside, &copy).map_err(|error| {
+            format!(
+                "Cannot keep the version replaced on disk (left hidden beside the note): {error}"
+            )
+        })?;
+        let body =
+            frontmatter::parse_note(&String::from_utf8_lossy(&bytes.unwrap_or_default())).body;
+        Ok(Some((name, body)))
+    }
 }
 
 /// Save complete Markdown, as MCP clients send it: a leading frontmatter
 /// block is split off and merged with the keys already on disk. The callback
-/// runs exactly once with the final serialized note while the conflict lock is
-/// still held, immediately before the replacing write that it owns.
+/// runs with the final serialized note while the conflict lock is still held
+/// and owns the replacing write, which must go through `publish`. It runs again
+/// when `publish` finds the note changed on disk, with the note merged afresh.
 pub(crate) fn save_markdown_with_conflict_using<F>(
     forge_root: &Path,
     path: &Path,
@@ -584,7 +694,7 @@ pub(crate) fn save_markdown_with_conflict_using<F>(
     write: F,
 ) -> Result<SavedNote, String>
 where
-    F: FnOnce(&Path, &str) -> Result<(), String> + Send,
+    F: FnMut(&Path, &str, &NotePublish) -> Result<(), String> + Send,
 {
     let incoming = frontmatter::parse_note(markdown);
     save_parsed_with_conflict(forge_root, path, base_hash, incoming, None, write)
@@ -596,38 +706,67 @@ fn save_parsed_with_conflict<F>(
     base_hash: Option<&str>,
     incoming: frontmatter::ParsedNote,
     color: Option<&str>,
-    write: F,
+    mut write: F,
 ) -> Result<SavedNote, String>
 where
-    F: FnOnce(&Path, &str) -> Result<(), String> + Send,
+    F: FnMut(&Path, &str, &NotePublish) -> Result<(), String> + Send,
 {
     with_note_write_lock(forge_root, path, || {
         let stamp = chrono::Local::now().format("%Y-%m-%d %H%M").to_string();
-        let conflict = preserve_conflict_copy_unlocked(path, base_hash, &incoming.body, &stamp)?;
-        let existing = match fs::read_to_string(path) {
-            Ok(raw) => raw,
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => String::new(),
-            Err(error) => return Err(format!("Cannot read the existing note: {error}")),
-        };
-        let parsed_existing = frontmatter::parse_note(&existing);
-        // Keys the caller sent win; disk keys it did not mention are
-        // preserved, so external metadata still survives a round trip.
-        let mut merged_extra = parsed_existing.extra;
-        merged_extra.extend(incoming.extra);
-        let resolved_color = match color {
-            Some("") | Some("default") => None,
-            Some(value) => Some(value.to_string()),
-            None => incoming.color.or(parsed_existing.color),
-        };
-        let serialized =
-            frontmatter::serialize_note(resolved_color.as_deref(), &merged_extra, &incoming.body);
-        write(path, &serialized)?;
-        Ok(SavedNote {
-            conflict,
-            content_hash: sha256_hex(&frontmatter::parse_note(&serialized).body),
-        })
+        let mut conflicts = Vec::new();
+        let mut base = base_hash.map(str::to_owned);
+        for _ in 0..SAVE_ATTEMPTS {
+            // One read serves the conflict check, the merge and the recheck,
+            // so nothing written between them goes unseen.
+            let existing = read_existing_note(path)?;
+            conflicts.extend(preserve_conflict_of(
+                path,
+                existing.as_deref(),
+                base.as_deref(),
+                &incoming.body,
+                &stamp,
+            )?);
+            let parsed_existing = frontmatter::parse_note(existing.as_deref().unwrap_or(""));
+            // Keys the caller sent win; disk keys it did not mention are
+            // preserved, so external metadata still survives a round trip.
+            let mut merged_extra = parsed_existing.extra;
+            merged_extra.extend(incoming.extra.clone());
+            let resolved_color = match color {
+                Some("") | Some("default") => None,
+                Some(value) => Some(value.to_string()),
+                None => incoming.color.clone().or(parsed_existing.color),
+            };
+            let serialized = frontmatter::serialize_note(
+                resolved_color.as_deref(),
+                &merged_extra,
+                &incoming.body,
+            );
+            let publish = NotePublish::new(existing.as_deref());
+            match write(path, &serialized, &publish) {
+                Ok(()) => {
+                    conflicts.extend(publish.keep_displaced(path, &incoming.body, &stamp)?);
+                    return Ok(SavedNote {
+                        conflicts,
+                        content_hash: sha256_hex(&frontmatter::parse_note(&serialized).body),
+                    });
+                }
+                Err(error) if error == crate::persist::DESTINATION_CHANGED => {
+                    if existing.is_some() && !path.exists() {
+                        return Err(NOTE_VANISHED_DURING_SAVE.to_string());
+                    }
+                    // Whatever replaced the version just read is compared
+                    // against it, so the next pass keeps it as a copy.
+                    base = Some(sha256_hex(&parsed_existing.body));
+                }
+                Err(error) => return Err(error),
+            }
+        }
+        // Every caller says the edit is kept, so the reason stays short.
+        Err("The note kept changing on disk".to_string())
     })
 }
+
+const NOTE_VANISHED_DURING_SAVE: &str = "The note was removed or renamed on disk while saving";
 
 /// Read, transform and replace a note inside the same file coordination and
 /// conflict lock every save takes, so the transform always sees the current
@@ -636,7 +775,7 @@ where
 /// the new raw file, or `None` when `rewrite` left it unchanged.
 pub(crate) fn rewrite_note_in_place<F>(path: &Path, rewrite: F) -> Result<Option<String>, String>
 where
-    F: FnOnce(&str) -> Option<String> + Send,
+    F: FnMut(&str) -> Option<String> + Send,
 {
     #[cfg(not(test))]
     let root = get_notes_dir()?;
@@ -648,19 +787,33 @@ where
 fn rewrite_note_in_forge<F>(
     forge_root: &Path,
     path: &Path,
-    rewrite: F,
+    mut rewrite: F,
 ) -> Result<Option<String>, String>
 where
-    F: FnOnce(&str) -> Option<String> + Send,
+    F: FnMut(&str) -> Option<String> + Send,
 {
     with_note_write_lock(forge_root, path, || {
-        let raw = fs::read_to_string(path)
-            .map_err(|error| format!("Cannot read the existing note: {error}"))?;
-        let Some(updated) = rewrite(&raw).filter(|updated| *updated != raw) else {
-            return Ok(None);
-        };
-        write_atomic(path, updated.as_bytes(), Some(0o600))?;
-        Ok(Some(updated))
+        for _ in 0..SAVE_ATTEMPTS {
+            let raw = fs::read_to_string(path)
+                .map_err(|error| format!("Cannot read the existing note: {error}"))?;
+            let Some(updated) = rewrite(&raw).filter(|updated| *updated != raw) else {
+                return Ok(None);
+            };
+            let publish = NotePublish::new(Some(&raw));
+            match publish.write(path, &updated) {
+                Ok(()) => {
+                    let stamp = chrono::Local::now().format("%Y-%m-%d %H%M").to_string();
+                    let body = frontmatter::parse_note(&updated).body;
+                    if let Some((copy, _)) = publish.keep_displaced(path, &body, &stamp)? {
+                        log::warn!("[notes] kept a version changed during a rewrite as {copy}");
+                    }
+                    return Ok(Some(updated));
+                }
+                Err(error) if error == crate::persist::DESTINATION_CHANGED => continue,
+                Err(error) => return Err(error),
+            }
+        }
+        Err("The note kept changing on disk".to_string())
     })
 }
 
@@ -688,7 +841,8 @@ where
 }
 
 fn ensure_note_is_writable(path: &Path) -> Result<(), String> {
-    if has_locked_sibling(path) {
+    let name = path.file_name().map(|name| name.to_string_lossy());
+    if !name.is_some_and(|name| is_plaintext_note_ref(&name)) || has_locked_sibling(path) {
         return Err("Note is locked".to_string());
     }
     Ok(())
@@ -1094,25 +1248,23 @@ pub(crate) fn write_note(
         &content,
         color.as_deref(),
     )?;
-    let conflict_copy = match saved.conflict {
-        Some((conflict_name, disk_body)) => {
-            if let Some(parent) = path.parent() {
-                // The copy is our own write — suppress the watcher echo.
-                recent.record(&parent.join(&conflict_name), &sha256_hex(&disk_body));
-            }
-            // Echo back the same folder-relative shape we were addressed with.
-            let rel = match filename.rsplit_once('/') {
-                Some((folder, _)) => format!("{}/{}", folder, conflict_name),
-                None => conflict_name,
-            };
-            index.update_note(
-                &crate::semantic::note_rel_path(&rel, is_daily, is_weekly),
-                &disk_body,
-            );
-            Some(rel)
+    let mut copies = Vec::new();
+    for (conflict_name, disk_body) in saved.conflicts {
+        if let Some(parent) = path.parent() {
+            // The copy is our own write — suppress the watcher echo.
+            recent.record(&parent.join(&conflict_name), &sha256_hex(&disk_body));
         }
-        None => None,
-    };
+        // Echo back the same folder-relative shape we were addressed with.
+        let rel = match filename.rsplit_once('/') {
+            Some((folder, _)) => format!("{}/{}", folder, conflict_name),
+            None => conflict_name,
+        };
+        index.update_note(
+            &crate::semantic::note_rel_path(&rel, is_daily, is_weekly),
+            &disk_body,
+        );
+        copies.push(rel);
+    }
 
     let content_hash = saved.content_hash;
     recent.record(&path, &content_hash);
@@ -1138,7 +1290,7 @@ pub(crate) fn write_note(
         },
         &crate::semantic::note_rel_path(&filename, is_daily, is_weekly),
     );
-    if let Some(rel) = conflict_copy.as_deref() {
+    for rel in &copies {
         crate::semantic::note_changed(&crate::semantic::note_rel_path(rel, is_daily, is_weekly));
         crate::search_index::note_changed(&crate::semantic::note_rel_path(
             rel, is_daily, is_weekly,
@@ -1151,7 +1303,8 @@ pub(crate) fn write_note(
 
     Ok(NoteWriteResult {
         content_hash,
-        conflict_copy,
+        // The frontend names one copy; the newest is the one it has not seen.
+        conflict_copy: copies.pop(),
     })
 }
 
@@ -1705,6 +1858,254 @@ fn visit_note_files(
     Ok(count)
 }
 
+/// What the walk saw at a name, compared with what the opened descriptor holds
+/// before any chmod.
+#[cfg(unix)]
+#[derive(Clone, Copy, PartialEq, Debug)]
+struct Seen {
+    dev: u64,
+    ino: u64,
+    dir: bool,
+}
+
+#[cfg(unix)]
+impl From<&fs::Metadata> for Seen {
+    fn from(metadata: &fs::Metadata) -> Self {
+        use std::os::unix::fs::MetadataExt;
+        Self {
+            dev: metadata.dev(),
+            ino: metadata.ino(),
+            dir: metadata.is_dir(),
+        }
+    }
+}
+
+/// Open `name` relative to `dir` (or the working directory) without
+/// following a final link. Non-blocking so a FIFO swapped in can't hang it.
+#[cfg(unix)]
+fn open_no_follow(
+    dir: Option<&fs::File>,
+    name: &std::ffi::CStr,
+    directory: bool,
+) -> std::io::Result<fs::File> {
+    use std::os::fd::{AsRawFd, FromRawFd};
+    let mut flags = libc::O_RDONLY | libc::O_NOFOLLOW | libc::O_NONBLOCK | libc::O_CLOEXEC;
+    if directory {
+        flags |= libc::O_DIRECTORY;
+    }
+    let base = dir.map_or(libc::AT_FDCWD, |dir| dir.as_raw_fd());
+    // SAFETY: `name` is NUL-terminated and `base` is AT_FDCWD or a live descriptor.
+    let fd = unsafe { libc::openat(base, name.as_ptr(), flags) };
+    if fd < 0 {
+        return Err(std::io::Error::last_os_error());
+    }
+    // SAFETY: the descriptor was just opened and nothing else owns it.
+    Ok(unsafe { fs::File::from_raw_fd(fd) })
+}
+
+/// Set `mode` through the open descriptor, only when it still holds what the
+/// walk saw: the same device and inode, a regular file or a directory.
+#[cfg(unix)]
+fn fix_mode(file: &fs::File, seen: Seen, mode: u32) -> Result<bool, String> {
+    use std::os::unix::fs::{MetadataExt, PermissionsExt};
+    let now = file.metadata().map_err(|e| e.to_string())?;
+    if Seen::from(&now) != seen || !(now.is_file() || now.is_dir()) {
+        return Err("changed during the permission check".to_string());
+    }
+    if now.mode() & 0o7777 == mode {
+        return Ok(false);
+    }
+    file.set_permissions(fs::Permissions::from_mode(mode))
+        .map_err(|e| e.to_string())?;
+    Ok(true)
+}
+
+#[cfg(all(unix, test))]
+fn repair_mode(path: &Path, seen: &fs::Metadata, mode: u32) -> Result<bool, String> {
+    use std::os::unix::ffi::OsStrExt;
+    let name = std::ffi::CString::new(path.as_os_str().as_bytes()).map_err(|e| e.to_string())?;
+    let file = open_no_follow(None, &name, seen.is_dir()).map_err(|e| e.to_string())?;
+    fix_mode(&file, Seen::from(seen), mode)
+}
+
+#[cfg(unix)]
+fn list_dir(dir: &fs::File) -> std::io::Result<Vec<std::ffi::CString>> {
+    use std::os::fd::AsRawFd;
+    // SAFETY: duplicating a live descriptor; the copy is handed to the stream.
+    let fd = unsafe { libc::dup(dir.as_raw_fd()) };
+    if fd < 0 {
+        return Err(std::io::Error::last_os_error());
+    }
+    // SAFETY: `fd` is an owned directory descriptor; on success the stream owns it.
+    let stream = unsafe { libc::fdopendir(fd) };
+    if stream.is_null() {
+        let error = std::io::Error::last_os_error();
+        // SAFETY: the stream did not take the descriptor.
+        unsafe { libc::close(fd) };
+        return Err(error);
+    }
+    let mut names = Vec::new();
+    loop {
+        // SAFETY: `stream` is open until closedir below.
+        let entry = unsafe { libc::readdir(stream) };
+        if entry.is_null() {
+            break;
+        }
+        // SAFETY: readdir returns a valid entry whose name is NUL-terminated.
+        let name = unsafe { std::ffi::CStr::from_ptr((*entry).d_name.as_ptr()) };
+        if name.to_bytes() != b"." && name.to_bytes() != b".." {
+            names.push(name.to_owned());
+        }
+    }
+    // SAFETY: closes the stream and the duplicated descriptor it owns.
+    unsafe { libc::closedir(stream) };
+    Ok(names)
+}
+
+/// The entry at `name` in `dir`, without following a link: what it is, and
+/// whether its contents are still in iCloud.
+#[cfg(unix)]
+fn stat_at(dir: &fs::File, name: &std::ffi::CStr) -> std::io::Result<(Seen, bool, bool)> {
+    use std::os::fd::AsRawFd;
+    let mut stat = std::mem::MaybeUninit::<libc::stat>::uninit();
+    // SAFETY: `name` is NUL-terminated, `dir` is live and `stat` is writable.
+    let status = unsafe {
+        libc::fstatat(
+            dir.as_raw_fd(),
+            name.as_ptr(),
+            stat.as_mut_ptr(),
+            libc::AT_SYMLINK_NOFOLLOW,
+        )
+    };
+    if status != 0 {
+        return Err(std::io::Error::last_os_error());
+    }
+    // SAFETY: fstatat succeeded, so the buffer is initialized.
+    let stat = unsafe { stat.assume_init() };
+    let kind = stat.st_mode & libc::S_IFMT;
+    // SF_DATALESS: opening such a file would download it from iCloud.
+    #[cfg(any(target_os = "macos", target_os = "ios"))]
+    let dataless = stat.st_flags & 0x4000_0000 != 0;
+    #[cfg(not(any(target_os = "macos", target_os = "ios")))]
+    let dataless = false;
+    // `st_dev` and `st_ino` are u64 on Linux but narrower on Apple platforms.
+    #[allow(clippy::unnecessary_cast)]
+    let seen = Seen {
+        dev: stat.st_dev as u64,
+        ino: stat.st_ino as u64,
+        dir: kind == libc::S_IFDIR,
+    };
+    Ok((seen, kind == libc::S_IFREG, dataless))
+}
+
+/// Notes from older versions or other tools become 0600 and note folders
+/// 0700. Only `daily/`, `weekly/` and `notes/` are walked, through directory
+/// descriptors opened without following links, and every chmod goes through
+/// a descriptor checked against what the walk saw, so neither a link nor a
+/// rename during the walk can point it outside the Forge. Failures are logged
+/// and skipped; returns how many modes changed.
+#[cfg(unix)]
+fn repair_permissions(forge: &Path) -> u32 {
+    use std::os::unix::ffi::OsStrExt;
+    let mut fixed = 0;
+    for name in ["daily", "weekly", "notes"] {
+        let root = forge.join(name);
+        let Ok(seen) = fs::symlink_metadata(&root) else {
+            continue;
+        };
+        if !seen.is_dir() {
+            continue;
+        }
+        let Ok(path) = std::ffi::CString::new(root.as_os_str().as_bytes()) else {
+            continue;
+        };
+        match open_no_follow(None, &path, true) {
+            Ok(dir) => repair_dir(&dir, Seen::from(&seen), name, &mut fixed),
+            Err(error) => log::warn!("[permissions] skipped {name}: {error}"),
+        }
+    }
+    fixed
+}
+
+#[cfg(unix)]
+fn repair_dir(dir: &fs::File, seen: Seen, shown: &str, fixed: &mut u32) {
+    match fix_mode(dir, seen, 0o700) {
+        Ok(changed) => *fixed += u32::from(changed),
+        Err(error) => {
+            log::warn!("[permissions] skipped {shown}: {error}");
+            return;
+        }
+    }
+    let names = match list_dir(dir) {
+        Ok(names) => names,
+        Err(error) => {
+            log::warn!("[permissions] could not list {shown}: {error}");
+            return;
+        }
+    };
+    for name in names {
+        let text = name.to_string_lossy();
+        let child = format!("{shown}/{text}");
+        let Ok((seen, regular, dataless)) = stat_at(dir, &name) else {
+            continue;
+        };
+        if seen.dir {
+            if text.starts_with('.') {
+                continue;
+            }
+            match open_no_follow(Some(dir), &name, true) {
+                Ok(sub) => repair_dir(&sub, seen, &child, fixed),
+                Err(error) => log::warn!("[permissions] skipped {child}: {error}"),
+            }
+        } else if regular && !dataless && (text.ends_with(".md") || text.ends_with(".md.locked")) {
+            let result = open_no_follow(Some(dir), &name, false)
+                .map_err(|e| e.to_string())
+                .and_then(|file| fix_mode(&file, seen, 0o600));
+            match result {
+                Ok(changed) => *fixed += u32::from(changed),
+                Err(error) => log::warn!("[permissions] skipped {child}: {error}"),
+            }
+        }
+    }
+}
+
+/// Whether the permission repair may touch `forge`: the iCloud container
+/// Forge, or a real folder directly under the app's Forges root. There is no
+/// marker on main for a folder the user picked elsewhere, so living under the
+/// Forges root is what makes a Forge app-managed here.
+fn is_app_managed_forge_in(forge: &Path, forges_root: &Path, synced: bool) -> bool {
+    if synced {
+        return true;
+    }
+    if !fs::symlink_metadata(forge).is_ok_and(|metadata| metadata.is_dir()) {
+        return false;
+    }
+    match (
+        forge.parent().and_then(|parent| parent.canonicalize().ok()),
+        forges_root.canonicalize().ok(),
+    ) {
+        (Some(parent), Some(root)) => parent == root,
+        _ => false,
+    }
+}
+
+/// Startup hardening of an app-managed Forge's notes and note folders; see
+/// [`repair_permissions`]. Runs on the blocking pool (`waits_on_forge_scan`).
+#[tauri::command]
+pub(crate) fn fix_note_permissions() -> Result<u32, String> {
+    let synced = crate::persist::try_read_config()?.active_synced_forge;
+    let forge = get_notes_dir()?;
+    if !is_app_managed_forge_in(&forge, &crate::paths::get_forges_root()?, synced) {
+        return Ok(0);
+    }
+    #[cfg(unix)]
+    {
+        Ok(repair_permissions(&forge))
+    }
+    #[cfg(not(unix))]
+    Ok(0)
+}
+
 /// Move a standalone note within `notes/` and return its new relative address.
 #[tauri::command]
 pub(crate) fn move_note(
@@ -1751,10 +2152,10 @@ fn move_note_in(
     note_path: &str,
     to_folder: Option<&str>,
 ) -> Result<(String, String, String, PathBuf), String> {
-    if note_path.ends_with(".locked") {
+    if has_locked_suffix(note_path) {
         return Err("Unlock this note before moving it".into());
     }
-    if !is_safe_existing_note_path(note_path) {
+    if !is_plaintext_note_ref(note_path) || !is_safe_existing_note_path(note_path) {
         return Err("Invalid note path".to_string());
     }
     if let Some(folder) = to_folder {
@@ -1837,33 +2238,6 @@ fn move_note_in(
     };
 
     Ok((filename, final_filename, new_relative_path, dest_path))
-}
-
-#[cfg(unix)]
-fn repair_permissions(forge: &Path) -> Result<u32, String> {
-    use std::os::unix::fs::PermissionsExt;
-    let mut fixed = 0;
-    visit_note_files(forge, |path| {
-        let metadata = fs::symlink_metadata(path).map_err(|e| e.to_string())?;
-        if metadata.is_file() && metadata.permissions().mode() & 0o7777 != 0o600 {
-            fs::set_permissions(path, fs::Permissions::from_mode(0o600))
-                .map_err(|e| e.to_string())?;
-            fixed += 1;
-        }
-        Ok(())
-    })?;
-    Ok(fixed)
-}
-
-#[tauri::command]
-pub(crate) fn fix_note_permissions() -> Result<u32, String> {
-    #[cfg(unix)]
-    {
-        repair_permissions(&get_notes_dir()?)
-    }
-
-    #[cfg(not(unix))]
-    Ok(0)
 }
 
 #[cfg(test)]
@@ -2081,19 +2455,6 @@ mod tests {
         });
         assert!(visited.is_empty(), "{visited:?}");
         assert!(result.is_err());
-    }
-
-    #[cfg(unix)]
-    #[test]
-    fn safety_permission_repair_counts_only_changes() {
-        use std::os::unix::fs::PermissionsExt;
-        let tmp = TempDir::new("permissions-skip");
-        fs::create_dir(tmp.path().join("notes")).unwrap();
-        let note = tmp.path().join("notes/note.md");
-        fs::write(&note, "note").unwrap();
-        fs::set_permissions(&note, fs::Permissions::from_mode(0o644)).unwrap();
-        assert_eq!(repair_permissions(tmp.path()), Ok(1));
-        assert_eq!(repair_permissions(tmp.path()), Ok(0));
     }
 
     struct TempDir(PathBuf);
@@ -2371,7 +2732,8 @@ mod tests {
         let (copy, _) =
             save_note_with_conflict_in(&base, &path, Some(&sha256_hex("")), "my text", None)
                 .unwrap()
-                .conflict
+                .conflicts
+                .pop()
                 .unwrap();
         assert_eq!(
             fs::read_to_string(base.join(copy)).unwrap(),
@@ -2478,9 +2840,13 @@ mod tests {
         fs::write(&path, "---\nkind: note\n---\nold body").unwrap();
 
         let content = "---\nkind: note\naliases:\n- x\n---\nnew body";
-        save_markdown_with_conflict_using(tmp.path(), &path, None, content, |path, serialized| {
-            write_atomic(path, serialized.as_bytes(), Some(0o600))
-        })
+        save_markdown_with_conflict_using(
+            tmp.path(),
+            &path,
+            None,
+            content,
+            |path, serialized, publish| publish.write(path, serialized),
+        )
         .unwrap();
 
         let written = fs::read_to_string(&path).unwrap();
@@ -2534,7 +2900,10 @@ mod tests {
             "fourth",
         ] {
             let saved = save_note_with_conflict(&path, Some(&base), body, None).unwrap();
-            assert!(saved.conflict.is_none(), "{body:?} conflicted with itself");
+            assert!(
+                saved.conflicts.is_empty(),
+                "{body:?} conflicted with itself"
+            );
             base = saved.content_hash;
         }
         assert_eq!(fs::read_dir(tmp.path()).unwrap().count(), 1);
@@ -2806,7 +3175,8 @@ mod tests {
                     barrier.wait();
                     save_note_with_conflict(&path, Some(&base), content, None)
                         .unwrap()
-                        .conflict
+                        .conflicts
+                        .pop()
                         .unwrap()
                         .0
                 }));
@@ -3205,6 +3575,157 @@ mod tests {
         assert!(is_valid_existing_note_ref("2026-01-01.md", true, false));
     }
 
+    fn files_in(dir: &Path) -> Vec<String> {
+        let mut names: Vec<String> = fs::read_dir(dir)
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
+            .collect();
+        names.sort();
+        names
+    }
+
+    #[test]
+    fn finding_5_an_external_edit_written_during_the_save_is_kept() {
+        let tmp = TempDir::new("late-update");
+        let path = tmp.path().join("note.md");
+        fs::write(&path, "base").unwrap();
+        let mut late = true;
+        let saved = save_markdown_with_conflict_using(
+            tmp.path(),
+            &path,
+            Some(&sha256_hex("base")),
+            "mine",
+            |path, text, publish| {
+                if std::mem::take(&mut late) {
+                    fs::write(path, "theirs").unwrap();
+                }
+                publish.write(path, text)
+            },
+        )
+        .unwrap();
+        assert_eq!(fs::read_to_string(&path).unwrap(), "mine");
+        let [(copy, body)] = saved.conflicts.as_slice() else {
+            panic!("expected one conflict copy, got {:?}", saved.conflicts);
+        };
+        assert_eq!(body, "theirs");
+        assert_eq!(fs::read_to_string(tmp.path().join(copy)).unwrap(), "theirs");
+        assert_eq!(files_in(tmp.path()).len(), 2);
+    }
+
+    #[test]
+    fn finding_5_an_external_edit_after_the_last_check_is_kept() {
+        for no_swap in [false, true] {
+            crate::persist::NO_SWAP.set(no_swap);
+            let tmp = TempDir::new("after-check");
+            let path = tmp.path().join("note.md");
+            fs::write(&path, "base").unwrap();
+            let saved = save_markdown_with_conflict_using(
+                tmp.path(),
+                &path,
+                Some(&sha256_hex("base")),
+                "mine",
+                |path, text, publish| {
+                    let displaced = crate::persist::write_atomic_guarded(
+                        path,
+                        Some(0o600),
+                        |file| {
+                            use std::io::Write;
+                            file.write_all(text.as_bytes()).map_err(|e| e.to_string())
+                        },
+                        || {
+                            fs::write(path, "theirs").unwrap();
+                            Ok(())
+                        },
+                    )?;
+                    *publish.displaced.lock().unwrap() = Some(displaced);
+                    Ok(())
+                },
+            )
+            .unwrap();
+            crate::persist::NO_SWAP.set(false);
+            assert_eq!(fs::read_to_string(&path).unwrap(), "mine");
+            let [(copy, _)] = saved.conflicts.as_slice() else {
+                panic!("no_swap={no_swap}: {:?}", saved.conflicts);
+            };
+            assert_eq!(fs::read_to_string(tmp.path().join(copy)).unwrap(), "theirs");
+            assert_eq!(files_in(tmp.path()).len(), 2, "no_swap={no_swap}");
+        }
+    }
+
+    #[test]
+    fn finding_5_an_unchanged_save_leaves_no_copy_or_hidden_file() {
+        let tmp = TempDir::new("guarded-clean");
+        let path = tmp.path().join("note.md");
+        fs::write(&path, "base").unwrap();
+        let saved =
+            save_note_with_conflict_in(tmp.path(), &path, Some(&sha256_hex("base")), "mine", None)
+                .unwrap();
+        assert!(saved.conflicts.is_empty());
+        assert_eq!(files_in(tmp.path()), ["note.md"]);
+        let fresh = tmp.path().join("new.md");
+        save_note_with_conflict_in(tmp.path(), &fresh, None, "new", None).unwrap();
+        assert_eq!(fs::read_to_string(fresh).unwrap(), "new");
+        assert_eq!(files_in(tmp.path()), ["new.md", "note.md"]);
+    }
+
+    #[test]
+    fn finding_5_a_note_removed_during_the_save_holds_the_edit() {
+        let tmp = TempDir::new("vanished");
+        let path = tmp.path().join("note.md");
+        fs::write(&path, "base").unwrap();
+        let error = save_markdown_with_conflict_using(
+            tmp.path(),
+            &path,
+            Some(&sha256_hex("base")),
+            "mine",
+            |path, text, publish| {
+                let _ = fs::remove_file(path);
+                publish.write(path, text)
+            },
+        )
+        .unwrap_err();
+        assert_eq!(error, NOTE_VANISHED_DURING_SAVE);
+        assert!(files_in(tmp.path()).is_empty());
+    }
+
+    #[test]
+    fn finding_9_no_letter_case_of_the_locked_suffix_addresses_the_ciphertext() {
+        for alias in [
+            "secret.md.LOCKED",
+            "secret.md.Locked",
+            "Projects/secret.md.lockeD",
+            "secret.md.loc\u{212A}ed",
+            "secret.txt",
+        ] {
+            assert!(!is_valid_existing_note_ref(alias, false, false), "{alias}");
+            assert!(
+                !is_valid_new_note_ref(Path::new("."), alias, false, false),
+                "{alias}"
+            );
+        }
+        assert!(!is_valid_existing_note_ref(
+            "2026-01-01.md.LOCKED",
+            true,
+            false
+        ));
+        assert!(move_note_in(Path::new("."), "secret.md.LOCKED", None)
+            .unwrap_err()
+            .contains("Unlock"));
+
+        // Below the command checks, the write itself refuses such a path, and
+        // on a case-insensitive volume it would otherwise reach the ciphertext.
+        let tmp = TempDir::new("case-alias-locked");
+        let notes = tmp.path().join("notes");
+        fs::create_dir_all(&notes).unwrap();
+        fs::write(notes.join("secret.md.locked"), "ciphertext").unwrap();
+        let alias = notes.join("secret.md.LOCKED");
+        assert!(save_note_with_conflict_in(&notes, &alias, None, "plain", None).is_err());
+        assert_eq!(
+            fs::read_to_string(notes.join("secret.md.locked")).unwrap(),
+            "ciphertext"
+        );
+    }
+
     #[test]
     fn a_new_note_never_takes_a_locked_note_s_name() {
         // `secret.md` is absent while the note is locked, so an existence
@@ -3370,45 +3891,164 @@ mod tests {
     }
 
     #[cfg(unix)]
-    #[test]
-    fn fix_note_permissions_recursively_secures_weekly_nested_and_locked_files() {
+    fn mode_of(path: &Path) -> u32 {
         use std::os::unix::fs::PermissionsExt;
+        fs::symlink_metadata(path).unwrap().permissions().mode() & 0o777
+    }
 
+    #[cfg(unix)]
+    fn set_mode(path: &Path, mode: u32) {
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(path, fs::Permissions::from_mode(mode)).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn permission_repair_secures_notes_and_note_folders_inside_the_forge() {
         let tmp = TempDir::new("permissions-recursive");
-        let daily = tmp.path().join("daily");
-        let weekly = tmp.path().join("weekly/Nested");
-        let notes = tmp.path().join("notes/Projects");
-        for dir in [&daily, &weekly, &notes] {
+        let forge = tmp.path().join("Forge");
+        let nested = forge.join("weekly/Nested");
+        let projects = forge.join("notes/Projects");
+        for dir in [&forge.join("daily"), &nested, &projects] {
             fs::create_dir_all(dir).unwrap();
         }
         let files = [
-            daily.join("today.md"),
-            weekly.join("week.md"),
-            weekly.join("secret.md.locked"),
-            notes.join("note.md"),
+            forge.join("daily/today.md"),
+            nested.join("week.md"),
+            nested.join("secret.md.locked"),
+            projects.join("note.md"),
         ];
         for path in &files {
             fs::write(path, "note").unwrap();
-            fs::set_permissions(path, fs::Permissions::from_mode(0o644)).unwrap();
+            set_mode(path, 0o644);
         }
+        let dirs = [
+            forge.join("daily"),
+            forge.join("weekly"),
+            forge.join("notes"),
+            nested.clone(),
+            projects.clone(),
+        ];
+        for dir in &dirs {
+            set_mode(dir, 0o755);
+        }
+        let image = projects.join("photo.png");
+        fs::write(&image, "png").unwrap();
+        set_mode(&image, 0o644);
 
-        let fixed = repair_permissions(tmp.path()).unwrap();
-        assert_eq!(fixed, files.len() as u32);
-        for path in files {
-            assert_eq!(
-                fs::metadata(path).unwrap().permissions().mode() & 0o777,
-                0o600
-            );
+        assert_eq!(
+            repair_permissions(&forge),
+            files.len() as u32 + dirs.len() as u32
+        );
+        for path in &files {
+            assert_eq!(mode_of(path), 0o600, "{path:?}");
+        }
+        for dir in &dirs {
+            assert_eq!(mode_of(dir), 0o700, "{dir:?}");
+        }
+        assert_eq!(mode_of(&image), 0o644, "only notes are repaired");
+        assert_eq!(
+            repair_permissions(&forge),
+            0,
+            "a second pass changes nothing"
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn finding_2_permission_repair_never_follows_a_link() {
+        let tmp = TempDir::new("permissions-links");
+        let forge = tmp.path().join("Forge");
+        let outside = tmp.path().join("Outside");
+        fs::create_dir_all(forge.join("notes")).unwrap();
+        fs::create_dir_all(&outside).unwrap();
+        fs::write(outside.join("other.md"), "outside").unwrap();
+        fs::write(outside.join("linked-file.md"), "outside").unwrap();
+        set_mode(&outside, 0o755);
+        set_mode(&outside.join("other.md"), 0o644);
+        set_mode(&outside.join("linked-file.md"), 0o644);
+        std::os::unix::fs::symlink(&outside, forge.join("notes/Linked")).unwrap();
+        std::os::unix::fs::symlink(outside.join("linked-file.md"), forge.join("notes/l.md"))
+            .unwrap();
+        // A linked note root is skipped whole, not walked.
+        std::os::unix::fs::symlink(&outside, forge.join("daily")).unwrap();
+
+        repair_permissions(&forge);
+
+        assert_eq!(mode_of(&outside), 0o755);
+        assert_eq!(mode_of(&outside.join("other.md")), 0o644);
+        assert_eq!(mode_of(&outside.join("linked-file.md")), 0o644);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn finding_2_permission_repair_refuses_an_entry_swapped_after_the_walk_saw_it() {
+        let tmp = TempDir::new("permissions-race");
+        let seen = tmp.path().join("seen.md");
+        let swapped = tmp.path().join("swapped.md");
+        fs::write(&seen, "a").unwrap();
+        fs::write(&swapped, "b").unwrap();
+        set_mode(&swapped, 0o644);
+        let walked = fs::symlink_metadata(&seen).unwrap();
+        // The walk saw `seen`; by the time of the chmod another file sits at
+        // the name. Its device and inode differ, so it is left alone.
+        fs::rename(&swapped, &seen).unwrap();
+        assert!(repair_mode(&seen, &walked, 0o600).is_err());
+        assert_eq!(mode_of(&seen), 0o644);
+
+        // A link swapped in is refused by O_NOFOLLOW before any check.
+        let target = tmp.path().join("target.md");
+        fs::write(&target, "t").unwrap();
+        set_mode(&target, 0o644);
+        let walked = fs::symlink_metadata(&seen).unwrap();
+        fs::remove_file(&seen).unwrap();
+        std::os::unix::fs::symlink(&target, &seen).unwrap();
+        assert!(repair_mode(&seen, &walked, 0o600).is_err());
+        assert_eq!(mode_of(&target), 0o644);
+    }
+
+    #[test]
+    fn permission_repair_runs_only_on_app_managed_forges() {
+        let tmp = TempDir::new("permissions-managed");
+        let root = tmp.path().join("Forges");
+        let forge = root.join("Work");
+        let elsewhere = tmp.path().join("Picked/Folder");
+        fs::create_dir_all(&forge).unwrap();
+        fs::create_dir_all(&elsewhere).unwrap();
+        assert!(is_app_managed_forge_in(&forge, &root, false));
+        assert!(!is_app_managed_forge_in(&elsewhere, &root, false));
+        assert!(!is_app_managed_forge_in(
+            &root.join("Missing"),
+            &root,
+            false
+        ));
+        // The iCloud container Forge is the app's own.
+        assert!(is_app_managed_forge_in(&elsewhere, &root, true));
+        #[cfg(unix)]
+        {
+            let linked = root.join("Linked");
+            std::os::unix::fs::symlink(&elsewhere, &linked).unwrap();
+            assert!(!is_app_managed_forge_in(&linked, &root, false));
         }
     }
 
     #[test]
     fn existing_and_new_note_names_use_different_validation_contracts() {
-        for legacy in ["Q3: Roadmap.md", "Reports..md"] {
-            assert!(is_valid_existing_note_ref(legacy, false, false));
-            assert!(!is_valid_new_note_ref(Path::new("."), legacy, false, false));
+        // A colon can't be in a Windows file name, and NTFS would read it as a
+        // stream of another file, so only other systems have such legacy notes.
+        let legacy: &[&str] = if cfg!(windows) {
+            &["Reports..md"]
+        } else {
+            &["Q3: Roadmap.md", "Reports..md"]
+        };
+        for name in legacy {
+            assert!(is_valid_existing_note_ref(name, false, false));
+            assert!(!is_valid_new_note_ref(Path::new("."), name, false, false));
         }
-        assert!(is_valid_existing_note_ref("Q3: Roadmap.md", false, false));
+        assert_eq!(
+            is_valid_existing_note_ref("Q3: Roadmap.md", false, false),
+            !cfg!(windows)
+        );
     }
 
     #[cfg(unix)]
@@ -3438,7 +4078,8 @@ mod tests {
         let (conflict_name, disk_body) =
             save_note_with_conflict(&path, Some(&sha256_hex("saved")), "mine", None)
                 .unwrap()
-                .conflict
+                .conflicts
+                .pop()
                 .expect("external edit must create a conflict copy");
         assert_eq!(disk_body, "external");
         assert!(is_safe_filename(&conflict_name));
