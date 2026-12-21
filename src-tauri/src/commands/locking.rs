@@ -705,13 +705,16 @@ mod tests {
         names
     }
 
+    #[cfg(unix)]
     struct NoHardLinks;
+    #[cfg(unix)]
     impl NoHardLinks {
         fn on() -> Self {
             crate::persist::NO_HARD_LINKS.set(true);
             Self
         }
     }
+    #[cfg(unix)]
     impl Drop for NoHardLinks {
         fn drop(&mut self) {
             crate::persist::NO_HARD_LINKS.set(false);
