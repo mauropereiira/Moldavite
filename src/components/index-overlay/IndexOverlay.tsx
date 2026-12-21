@@ -1,5 +1,6 @@
 import { useLayoutEffect, useRef } from 'react';
 import { useFocusTrap } from '@/hooks/useFocusTrap';
+import { useEdgeSwipeBack } from '@/hooks/useEdgeSwipeBack';
 import { Sidebar } from '@/components/sidebar/Sidebar';
 import { useOverlayPresence } from '@/components/overlays/useOverlayPresence';
 import { applyImpactOrigin } from '@/lib/impactOrigin';
@@ -21,6 +22,7 @@ export function IndexOverlay({ isOpen, onClose }: IndexOverlayProps) {
   }, [isOpen]);
 
   useFocusTrap(overlayRef, isOpen && isRendered);
+  useEdgeSwipeBack(isOpen, onClose);
 
   if (!isRendered) return null;
 

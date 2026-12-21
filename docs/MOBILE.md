@@ -152,9 +152,11 @@ itself.
 
 ## Onboarding
 
-iOS uses a three-step Welcome, local Forge and touch-navigation tour. It uses
+iOS uses a three-step Welcome, local Forge and touch-navigation tour, plus a
+fourth step offering the seasonal theme while a season is active. It uses
 the app-container Forge without offering a directory picker or desktop AI
-features. Replaying onboarding covers the rail and open pages so it cannot
+features. On an iPhone it fills the screen; an iPad window wide enough for the
+pinned Index shows it as a centred card. Replaying onboarding covers the rail and open pages so it cannot
 get trapped underneath Index.
 
 ## Phone and iPad layout

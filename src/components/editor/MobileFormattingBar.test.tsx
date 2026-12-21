@@ -12,6 +12,13 @@ import { MobileFormattingBar } from './MobileFormattingBar';
 let editor: Editor;
 afterEach(() => editor?.destroy());
 
+function spyOnFocus() {
+  const focus = vi.fn(() => true);
+  const commands = editor.commands;
+  vi.spyOn(editor, 'commands', 'get').mockReturnValue({ ...commands, focus });
+  return focus;
+}
+
 function setup(content = '<p>Selected words</p>') {
   editor = new Editor({
     extensions: [StarterKit, TaskList, TaskItem, ...NoteTables, ResizableImage],
@@ -41,6 +48,43 @@ describe('mobile formatting', () => {
     fireEvent.click(button);
     expect(editor.getHTML()).toBe('<p><strong>Selected</strong> words</p>');
     expect(button).toHaveAttribute('aria-pressed', 'true');
+  });
+
+  it('keeps the keyboard when Format or Insert opens its strip', () => {
+    setup();
+    document.documentElement.dataset.keyboard = 'open';
+    const focus = spyOnFocus();
+    try {
+      for (const name of ['Format', 'Insert']) {
+        const button = screen.getByRole('button', { name });
+        expect(fireEvent.mouseDown(button)).toBe(false);
+        fireEvent.click(button);
+      }
+      expect(focus).toHaveBeenCalledTimes(2);
+    } finally {
+      delete document.documentElement.dataset.keyboard;
+    }
+  });
+
+  it('keeps the caret above a strip that opens over the keyboard', () => {
+    setup();
+    document.documentElement.dataset.keyboard = 'open';
+    const scrollIntoView = vi.fn(() => true);
+    const commands = editor.commands;
+    vi.spyOn(editor, 'commands', 'get').mockReturnValue({ ...commands, scrollIntoView });
+    try {
+      fireEvent.click(screen.getByRole('button', { name: 'Format' }));
+      expect(scrollIntoView).toHaveBeenCalledOnce();
+    } finally {
+      delete document.documentElement.dataset.keyboard;
+    }
+  });
+
+  it('leaves the keyboard down when a strip opens without it', () => {
+    setup();
+    const focus = spyOnFocus();
+    fireEvent.click(screen.getByRole('button', { name: 'Format' }));
+    expect(focus).not.toHaveBeenCalled();
   });
 
   it('keeps the touch target present when focus leaves the editor before click', () => {

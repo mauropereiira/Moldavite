@@ -1,9 +1,10 @@
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { format, parseISO, isValid } from 'date-fns';
 import type { Note } from '@/types';
 import { getNoteTitleError } from '@/lib/validation';
 import { takeTitleFocus } from '@/lib/noteTitleFocus';
 import { looseDisplayPath } from '@/lib/looseId';
+import { isMobilePlatform } from '@/lib/platform';
 
 /**
  * The note's masthead: title set large in the display face, with the date
@@ -56,7 +57,7 @@ export function NoteHeader({
   const [draft, setDraft] = useState(heading);
   const [lastHeading, setLastHeading] = useState(heading);
   const [renameError, setRenameError] = useState<string | null>(null);
-  const inputRef = useRef<HTMLInputElement>(null);
+  const inputRef = useRef<HTMLInputElement & HTMLTextAreaElement>(null);
   // Escape restores the name and then blurs, and blurring is what commits — so
   // without this the abandoned edit would be saved by the very act of leaving
   // the field. A ref rather than state because `commit` must see it in the same
@@ -86,6 +87,22 @@ export function NoteHeader({
     inputRef.current?.select();
   }, [noteId, canRename]);
 
+  // A phone fits about twenty characters of a title on one line, and a
+  // single-line field cut the rest off with no way to read it.
+  const wraps = isMobilePlatform();
+  useLayoutEffect(() => {
+    if (!wraps) return;
+    const fit = () => {
+      const field = inputRef.current;
+      if (!field) return;
+      field.style.height = 'auto';
+      field.style.height = `${field.scrollHeight}px`;
+    };
+    fit();
+    window.addEventListener('resize', fit);
+    return () => window.removeEventListener('resize', fit);
+  }, [wraps, draft, canRename, noteId]);
+
   if (!note) return null;
 
   const label = note.loose
@@ -107,6 +124,7 @@ export function NoteHeader({
     overflowWrap: 'anywhere' as const,
   };
 
+  const TitleField = wraps ? 'textarea' : 'input';
   const trimmed = draft.trim();
   const draftError = trimmed && trimmed !== heading ? getNoteTitleError(trimmed) : null;
   const error = draftError ?? renameError;
@@ -153,7 +171,8 @@ export function NoteHeader({
     >
       {canRename ? (
         <h1 style={{ margin: 0 }}>
-          <input
+          <TitleField
+            rows={wraps ? 1 : undefined}
             ref={inputRef}
             value={draft}
             aria-label="Note title"
@@ -162,7 +181,7 @@ export function NoteHeader({
             enterKeyHint="next"
             spellCheck={false}
             onChange={(event) => {
-              setDraft(event.target.value);
+              setDraft(event.target.value.replace(/[\r\n]+/g, ' '));
               setRenameError(null);
               submittedRef.current = false;
             }}
@@ -194,6 +213,7 @@ export function NoteHeader({
               border: 0,
               background: 'transparent',
               outline: 'none',
+              ...(wraps && { display: 'block', resize: 'none' as const, overflow: 'hidden' }),
             }}
           />
         </h1>

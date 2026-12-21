@@ -201,8 +201,22 @@ export function MobileFormattingBar({
     ...contextControls,
     ...(panel === 'format' ? styleControls : panel === 'insert' ? insertControls : []),
   ];
-  const toggle = (next: Panel) => setPanel((open) => (open === next ? null : next));
-  const keepFocus = (event: React.PointerEvent) => event.preventDefault();
+  // WebKit moves focus on the compatibility mousedown that follows a touch, so
+  // cancelling pointerdown alone let Format and Insert drop the keyboard. Their
+  // taps run no editor command, so they hand the focus back themselves.
+  const toggle = (next: Panel) => {
+    setPanel((open) => (open === next ? null : next));
+    if (document.documentElement.dataset.keyboard === 'open') editor.commands.focus();
+  };
+  const keepFocus = (event: React.SyntheticEvent) => event.preventDefault();
+
+  // The strip takes a row from the note; a caret on the last visible line
+  // would end up behind it.
+  useEffect(() => {
+    if (panel && document.documentElement.dataset.keyboard === 'open') {
+      editor.commands.scrollIntoView();
+    }
+  }, [panel, editor]);
 
   const button = (control: Control) => (
     <button
@@ -212,6 +226,7 @@ export function MobileFormattingBar({
       aria-pressed={control.pressed}
       disabled={control.disabled}
       onPointerDown={keepFocus}
+      onMouseDown={keepFocus}
       onClick={control.run}
     >
       {control.label}
@@ -245,6 +260,7 @@ export function MobileFormattingBar({
           aria-label="Undo"
           disabled={!active.undo}
           onPointerDown={keepFocus}
+          onMouseDown={keepFocus}
           onClick={() => editor.chain().focus().undo().run()}
         >
           <Undo2 className="w-5 h-5" strokeWidth={1.25} aria-hidden="true" />
@@ -255,6 +271,7 @@ export function MobileFormattingBar({
           aria-label="Redo"
           disabled={!active.redo}
           onPointerDown={keepFocus}
+          onMouseDown={keepFocus}
           onClick={() => editor.chain().focus().redo().run()}
         >
           <Redo2 className="w-5 h-5" strokeWidth={1.25} aria-hidden="true" />
@@ -263,6 +280,7 @@ export function MobileFormattingBar({
           type="button"
           aria-expanded={panel === 'format'}
           onPointerDown={keepFocus}
+          onMouseDown={keepFocus}
           onClick={() => toggle('format')}
         >
           Format
@@ -271,6 +289,7 @@ export function MobileFormattingBar({
           type="button"
           aria-expanded={panel === 'insert'}
           onPointerDown={keepFocus}
+          onMouseDown={keepFocus}
           onClick={() => toggle('insert')}
         >
           Insert

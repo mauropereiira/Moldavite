@@ -93,7 +93,8 @@ export function ChromeShortcutHost() {
       if (key === 'f' && !e.altKey && !e.shiftKey) {
         const { indexMode: mode, isSettingsOpen } = useSettingsStore.getState();
         // The Index would open underneath Settings or a dialog and take the typing.
-        if (mode === 'off' || isSettingsOpen || hasOpenDialog() || isMobilePlatform()) return;
+        const phoneLayout = isMobilePlatform() && mode !== 'pinned';
+        if (mode === 'off' || isSettingsOpen || hasOpenDialog() || phoneLayout) return;
         e.preventDefault();
         indexSearchRequest.pending = true;
         useOverlayStore.getState().openIndex(mode === 'pinned');

@@ -2,6 +2,7 @@ import { useLayoutEffect, useRef, type CSSProperties } from 'react';
 import { Calendar } from '@/components/calendar/Calendar';
 import { Timeline } from '@/components/calendar/Timeline';
 import { useFocusTrap } from '@/hooks/useFocusTrap';
+import { useEdgeSwipeBack } from '@/hooks/useEdgeSwipeBack';
 import { useCalendarStore, useSettingsStore } from '@/stores';
 import { useOverlayPresence } from '@/components/overlays/useOverlayPresence';
 import { applyImpactOrigin } from '@/lib/impactOrigin';
@@ -26,6 +27,7 @@ export function AgendaOverlay({ isOpen, onClose }: AgendaOverlayProps) {
   }, [isOpen]);
 
   useFocusTrap(overlayRef, isOpen && isRendered);
+  useEdgeSwipeBack(isOpen, onClose);
 
   if (!isRendered) return null;
 

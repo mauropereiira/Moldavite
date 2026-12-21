@@ -77,7 +77,7 @@ beforeEach(() => {
   vi.mocked(isMobilePlatform).mockReturnValue(false);
   vi.mocked(isTabletPlatform).mockReturnValue(false);
   useQuickSwitcherStore.setState({ pinnedNoteIds: [] });
-  useSettingsStore.setState({ showTabBar: true });
+  useSettingsStore.setState({ showTabBar: true, indexMode: 'overlay' });
   openNotes();
 });
 
@@ -471,11 +471,20 @@ describe('TabBar', () => {
       expect(within(menu).getByRole('menuitem', { name: 'Unpin a' })).toBeInTheDocument();
     });
 
-    it('lays an iPad out like a desktop', () => {
+    it('lays an iPad out like a desktop while its window has room for the pinned Index', () => {
       vi.mocked(isTabletPlatform).mockReturnValue(true);
+      useSettingsStore.setState({ indexMode: 'pinned' });
       openNotes('notes/a.md', 'notes/b.md', 'notes/c.md');
       render(<TabBar />);
       expect(tabNames()).toEqual(['a', 'b', 'c']);
+    });
+
+    it('keeps the phone bar in a narrow iPad window', () => {
+      vi.mocked(isTabletPlatform).mockReturnValue(true);
+      useSettingsStore.setState({ indexMode: 'overlay' });
+      openNotes('notes/a.md', 'notes/b.md', 'notes/c.md');
+      render(<TabBar />);
+      expect(tabNames()).toEqual(['c']);
     });
   });
 

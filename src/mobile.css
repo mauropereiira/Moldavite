@@ -107,6 +107,14 @@ html[data-platform='mobile'] .tiptap :is(th, td) > p {
   min-width: 6em;
 }
 
+/* At the minimum alone a long cell wrapped into a column five lines tall. */
+@media (max-width: 699px), (max-height: 499px) {
+  html[data-platform='mobile'] .tiptap :is(th, td) > p {
+    width: max-content;
+    max-width: 16em;
+  }
+}
+
 /* Chrome is not text to select; the note and every field still are. */
 html[data-platform='mobile']
   :is(
@@ -304,9 +312,12 @@ html[data-platform='mobile'] [data-tooltip].icon-rail-button {
   height: var(--touch-target);
 }
 
-/* Tooltips need a pointer that can hover. The active edge marker stays. */
-html[data-platform='mobile'] [data-tooltip]::after {
-  display: none;
+/* Tooltips need a pointer that can hover: an iPad with a trackpad keeps them.
+   The active edge marker stays. */
+@media (hover: none), (pointer: coarse) {
+  html[data-platform='mobile'] [data-tooltip]::after {
+    display: none;
+  }
 }
 
 /* 3. INDEX AND AGENDA PAGES */
@@ -421,24 +432,27 @@ html[data-platform='mobile'] .app-overlay-title {
   font-size: 24px !important;
 }
 
-/* One column that scrolls as a page: the calendar, then the day's events. The
-   two-column dividers between them become a hairline across. */
-html[data-platform='mobile'] .app-agenda-grid {
-  grid-template-columns: minmax(0, 1fr) !important;
-  gap: 24px !important;
-  padding: 16px 0 24px !important;
-  overflow-y: auto;
-}
+/* A phone-width window only; an iPad keeps the calendar beside the day. */
+@media (max-width: 699px), (max-height: 499px) {
+  /* One column that scrolls as a page: the calendar, then the day's events. The
+     two-column dividers between them become a hairline across. */
+  html[data-platform='mobile'] .app-agenda-grid {
+    grid-template-columns: minmax(0, 1fr) !important;
+    gap: 24px !important;
+    padding: 16px 0 24px !important;
+    overflow-y: auto;
+  }
 
-html[data-platform='mobile'] .app-agenda-calendar {
-  padding: 0 !important;
-  overflow: visible !important;
-}
+  html[data-platform='mobile'] .app-agenda-calendar {
+    padding: 0 !important;
+    overflow: visible !important;
+  }
 
-html[data-platform='mobile'] .app-agenda-timeline {
-  border-left: 0 !important;
-  padding-left: 0 !important;
-  overflow: visible !important;
+  html[data-platform='mobile'] .app-agenda-timeline {
+    border-left: 0 !important;
+    padding-left: 0 !important;
+    overflow: visible !important;
+  }
 }
 
 /* Month arrows and day cells are fingertip targets. */
@@ -455,9 +469,11 @@ html[data-platform='mobile'] .calendar-date {
   font-size: 14px;
 }
 
-html[data-platform='mobile'] .app-agenda-calendar + .app-agenda-timeline {
-  border-top: 1px solid var(--border-default);
-  padding-top: 16px;
+@media (max-width: 699px), (max-height: 499px) {
+  html[data-platform='mobile'] .app-agenda-calendar + .app-agenda-timeline {
+    border-top: 1px solid var(--border-default);
+    padding-top: 16px;
+  }
 }
 
 /* 4. SIDEBAR IN INDEX PRESENTATION */
@@ -502,10 +518,40 @@ html[data-platform='mobile'] .index-overlay-content .section-band {
   min-height: var(--touch-target);
 }
 
-/* Four cards share a phone's height without the page scrolling. */
+/* The cards beside an iPad's note share the column's height. */
 html[data-platform='mobile'] .app-index-grid {
   --index-card-min-height: 132px;
   gap: 16px;
+}
+
+/* On a phone that left each list two rows tall. The Index scrolls as one
+   page there: a card is as tall as its list, up to most of the screen, so the
+   next card's band is always within a swipe. */
+@media (max-width: 699px), (max-height: 499px) {
+  html[data-platform='mobile'] .app-index-overlay .app-index-grid[data-stacked] {
+    height: auto;
+  }
+
+  html[data-platform='mobile']
+    .app-index-overlay
+    .app-index-grid[data-stacked]
+    > .index-card:not(:has(> .index-section[data-collapsed])) {
+    flex: none;
+    min-height: 0;
+    max-height: calc(var(--app-height) * 0.62);
+  }
+
+  html[data-platform='mobile'] .app-index-overlay .index-card .section-body {
+    overscroll-behavior: auto;
+  }
+}
+
+/* index.css starts a folded card at the top of its grid row; in the stacked
+   column that also stopped it stretching across. */
+html[data-platform='mobile']
+  .app-index-grid[data-stacked]
+  > .index-card:has(> .index-section[data-collapsed]) {
+  align-self: stretch;
 }
 
 /* Header controls (toggle, New, sort) grow a hit area without moving. */
@@ -619,27 +665,30 @@ html[data-platform='mobile'] .graph-view-fit {
 
 /* 7. QUICK SWITCHER AS A PAGE */
 
-/* Spans the rail's column too, like Settings: the rail paints above it. */
-html[data-platform='mobile'] .quick-switcher-backdrop {
-  align-items: stretch;
-  padding: 0 var(--rail-inset-right) 0 var(--rail-inset-left);
-  background: var(--bg-surface);
-  animation: none;
-}
+/* A page on a phone-width window; an iPad keeps the centred palette. */
+@media (max-width: 699px), (max-height: 499px) {
+  /* Spans the rail's column too, like Settings: the rail paints above it. */
+  html[data-platform='mobile'] .quick-switcher-backdrop {
+    align-items: stretch;
+    padding: 0 var(--rail-inset-right) 0 var(--rail-inset-left);
+    background: var(--bg-surface);
+    animation: none;
+  }
 
-html[data-platform='mobile'] .quick-switcher-container {
-  width: 100%;
-  height: 100%;
-  max-width: none;
-  max-height: none;
-  border: 0;
-  border-radius: 0;
-  animation: none;
-}
+  html[data-platform='mobile'] .quick-switcher-container {
+    width: 100%;
+    height: 100%;
+    max-width: none;
+    max-height: none;
+    border: 0;
+    border-radius: 0;
+    animation: none;
+  }
 
-html[data-platform='mobile'] .quick-switcher-input-wrapper {
-  padding: calc(var(--safe-top) + 12px) calc(var(--mobile-page-inset) + var(--page-safe-right)) 12px
-    calc(var(--mobile-page-inset) + var(--page-safe-left));
+  html[data-platform='mobile'] .quick-switcher-input-wrapper {
+    padding: calc(var(--safe-top) + 12px) calc(var(--mobile-page-inset) + var(--page-safe-right))
+      12px calc(var(--mobile-page-inset) + var(--page-safe-left));
+  }
 }
 
 html[data-platform='mobile'] .quick-switcher-input {
@@ -647,9 +696,11 @@ html[data-platform='mobile'] .quick-switcher-input {
   min-height: var(--touch-target);
 }
 
-html[data-platform='mobile'] .quick-switcher-results {
-  padding: 8px calc(8px + var(--page-safe-right)) calc(var(--safe-bottom) + 8px)
-    calc(8px + var(--page-safe-left));
+@media (max-width: 699px), (max-height: 499px) {
+  html[data-platform='mobile'] .quick-switcher-results {
+    padding: 8px calc(8px + var(--page-safe-right)) calc(var(--safe-bottom) + 8px)
+      calc(8px + var(--page-safe-left));
+  }
 }
 
 html[data-platform='mobile'] .quick-switcher-item {
@@ -692,19 +743,19 @@ html[data-platform='mobile'] .editor-paper-close-rail button {
 }
 
 html[data-platform='mobile'] .tab-bar {
-  min-height: var(--touch-target);
+  min-height: calc(var(--touch-target) + 2px);
   padding: 0 calc(4px + var(--page-safe-right)) 0 calc(8px + var(--page-safe-left));
 }
 
 html[data-platform='mobile'] :is(.tab, .tab-overflow) {
-  height: 36px;
+  height: var(--touch-target);
 }
 
 /* Touch has no hover, so pin and close are always there. Each is a full
    touch target, drawn over the tab's own height. */
 html[data-platform='mobile'] :is(.tab-close, .tab-pin, .tab-pin-mark) {
-  width: 36px;
-  height: 36px;
+  width: var(--touch-target);
+  height: var(--touch-target);
   opacity: 1;
 }
 
@@ -922,8 +973,11 @@ html[data-platform='mobile'] .app-overlay .modal-backdrop-dark > .modal-elevated
   max-height: calc(100% - 32px);
 }
 
-html[data-platform='mobile'] .modal-elevated .btn {
+html[data-platform='mobile'] .btn {
   min-height: var(--touch-target);
+}
+
+html[data-platform='mobile'] .modal-elevated .btn {
   white-space: normal;
 }
 
@@ -1245,58 +1299,63 @@ html[data-platform='mobile'][data-large-text='true']
   box-shadow: inset 3px 0 0 var(--text-primary);
 }
 
-/* The note runs the full width of the phone. The writing column measure is a
-   desktop idea; here the paper's page inset is the whole margin. The
-   header sets its measure inline, hence !important. */
-html[data-platform='mobile'] .tiptap,
-html[data-platform='mobile'] .note-header,
-html[data-platform='mobile'] .note-view-only {
-  max-width: none !important;
+@media (max-width: 699px), (max-height: 499px) {
+  /* The note runs the full width of the phone. The writing column measure is a
+     desktop idea; here the paper's page inset is the whole margin. The
+     header sets its measure inline, hence !important. */
+  html[data-platform='mobile'] .tiptap,
+  html[data-platform='mobile'] .note-header,
+  html[data-platform='mobile'] .note-view-only {
+    max-width: none !important;
+  }
 }
 
-html[data-platform='mobile'] .app-onboarding-scrim {
-  background: var(--bg-base);
-  padding: calc(var(--safe-top) + 16px) calc(16px + var(--safe-right))
-    calc(var(--safe-bottom) + 16px) calc(16px + var(--safe-left));
-  height: var(--app-height);
-}
+/* Full screen on a phone-width window; an iPad keeps the centred card. */
+@media (max-width: 699px), (max-height: 499px) {
+  html[data-platform='mobile'] .app-onboarding-scrim {
+    background: var(--bg-base);
+    padding: calc(var(--safe-top) + 16px) calc(16px + var(--safe-right))
+      calc(var(--safe-bottom) + 16px) calc(16px + var(--safe-left));
+    height: var(--app-height);
+  }
 
-html[data-platform='mobile'] .app-onboarding-scrim .modal-elevated {
-  width: 100% !important;
-  height: 100%;
-  max-width: none;
-  max-height: none;
-  background: var(--bg-base) !important;
-  border: 0;
-}
+  html[data-platform='mobile'] .app-onboarding-scrim .modal-elevated {
+    width: 100% !important;
+    height: 100%;
+    max-width: none;
+    max-height: none;
+    background: var(--bg-base) !important;
+    border: 0;
+  }
 
-/* The step indicator and the footer are fixed landmarks: they must not move
-   between steps. Steps differ a lot in height (the tour is a four-tile grid,
-   the welcome is a paragraph), and an auto-height sheet centred in the scrim
-   re-centres on every step, sliding both. A full-height column with the body
-   taking the slack keeps them put, and the shared step stack (index.css)
-   keeps the icon put inside it. */
-html[data-platform='mobile'] .app-onboarding-scrim .p-8 {
-  display: flex;
-  flex-direction: column;
-  height: 100%;
-  padding: 24px 8px;
-}
+  /* The step indicator and the footer are fixed landmarks: they must not move
+     between steps. Steps differ a lot in height (the tour is a four-tile grid,
+     the welcome is a paragraph), and an auto-height sheet centred in the scrim
+     re-centres on every step, sliding both. A full-height column with the body
+     taking the slack keeps them put, and the shared step stack (index.css)
+     keeps the icon put inside it. */
+  html[data-platform='mobile'] .app-onboarding-scrim .p-8 {
+    display: flex;
+    flex-direction: column;
+    height: 100%;
+    padding: 24px 8px;
+  }
 
-html[data-platform='mobile'] .app-onboarding-steps {
-  flex: none;
-  margin-bottom: 32px;
-}
+  html[data-platform='mobile'] .app-onboarding-steps {
+    flex: none;
+    margin-bottom: 32px;
+  }
 
-html[data-platform='mobile'] .app-onboarding-body {
-  flex: 1;
-  -webkit-overflow-scrolling: touch;
-}
+  html[data-platform='mobile'] .app-onboarding-body {
+    flex: 1;
+    -webkit-overflow-scrolling: touch;
+  }
 
-html[data-platform='mobile'] .app-onboarding-footer {
-  flex: none;
-  margin-top: 24px;
-  gap: 8px;
+  html[data-platform='mobile'] .app-onboarding-footer {
+    flex: none;
+    margin-top: 24px;
+    gap: 8px;
+  }
 }
 
 html[data-platform='mobile'] .app-onboarding-scrim button {
@@ -1471,7 +1530,8 @@ html[data-platform='mobile'] .mobile-field-keyboard-bar button {
   color: var(--text-primary);
 }
 
-html[data-platform='mobile'][data-keyboard='open'] :is(.modal-backdrop-dark, .settings-scrim) {
+html[data-platform='mobile'][data-keyboard='open']
+  :is(.modal-backdrop-dark, .settings-scrim, .quick-switcher-backdrop) {
   bottom: auto;
   height: var(--app-height);
 }
@@ -1550,4 +1610,200 @@ html[data-platform='mobile'][data-large-text='true'] .settings-dialog nav button
   width: 20px;
   height: 20px;
   flex-shrink: 0;
+}
+
+/* After the 2.12 device audit
+   Seen on iPhone 17e, iPhone 17 Pro Max, iPad mini, iPad Air 11 and iPad Pro
+   13 simulators on 2026-12-20. */
+
+/* Apple's floor for text is 11pt; these labels were 9 and 10. */
+html[data-platform='mobile']
+  :is(
+    .editor-footer,
+    .section-header,
+    .count-badge,
+    .section-actions button,
+    .note-tag,
+    .settings-nav-label,
+    .settings-result-path,
+    .forge-switcher-caption,
+    .note-view-only,
+    .calendar-legend
+  ) {
+  font-size: 11px;
+}
+
+/* index.css sets these two with !important or inline. */
+html[data-platform='mobile'] .settings-body h3,
+html[data-platform='mobile'] :is(.welcome-reveal-date, .welcome-reveal-stats) {
+  font-size: 11px !important;
+}
+
+/* A field shows its caret and its own rule; the global ring drew a second box
+   round it. A hardware keyboard and trackpad keep the ring. */
+@media (hover: none) {
+  html[data-platform='mobile']
+    :is(input:not([type='checkbox'], [type='radio'], [type='range']), textarea):focus-visible {
+    outline: none;
+  }
+}
+
+/* With the title or a dialog field on the keyboard, the footer and Linked
+   mentions stacked 90pt of chrome between the note and the keys. */
+html[data-platform='mobile'][data-keyboard='open']
+  :is(.editor-footer, .editor-root > .backlinks-panel) {
+  display: none !important;
+}
+
+/* The caret stops short of the formatting row instead of flush against it. */
+html[data-platform='mobile'] .editor-paper {
+  scroll-padding-bottom: 24px;
+}
+
+/* One header for every page: the title's centre and the close control sit at
+   the same height on Agenda, Trash, Timeline, Graph and Settings. Sizes are
+   inline in the components. */
+html[data-platform='mobile'] :is(.app-agenda-overlay, .app-trash-overlay) {
+  padding-top: calc(var(--shell-safe-top) + 8px) !important;
+}
+
+html[data-platform='mobile'] .app-overlay-header {
+  min-height: 52px;
+  padding-bottom: 8px !important;
+}
+
+html[data-platform='mobile'] .timeline-view-header {
+  min-height: calc(var(--shell-safe-top) + 60px);
+  padding-top: calc(var(--shell-safe-top) + 8px);
+  padding-bottom: 8px;
+}
+
+html[data-platform='mobile'] .graph-view-header {
+  min-height: calc(var(--safe-top) + 60px);
+}
+
+html[data-platform='mobile'] .settings-dialog > header {
+  min-height: 60px !important;
+  padding-block: 8px;
+}
+
+html[data-platform='mobile']
+  :is(
+    .app-overlay-title,
+    .timeline-view-header h2,
+    .graph-view-header h2,
+    .settings-dialog > header h2
+  ) {
+  font-family: var(--font-display);
+  font-size: 22px !important;
+  font-weight: 500;
+  letter-spacing: -0.015em;
+}
+
+/* Onboarding's last steps drew bordered boxes beside the other steps'
+   underlined action. Borders are inline. */
+html[data-platform='mobile'] .app-onboarding-footer button {
+  border-color: transparent !important;
+}
+
+html[data-platform='mobile'] .app-onboarding-footer > div:last-child button:last-child {
+  border-bottom-color: var(--text-primary) !important;
+}
+
+/* IPAD
+   A window wide and tall enough for the pinned Index. */
+@media (min-width: 700px) and (min-height: 500px) {
+  html[data-platform='mobile'] .app-agenda-grid {
+    padding: 16px 0 24px !important;
+  }
+
+  html[data-platform='mobile'] .app-agenda-calendar + .app-agenda-timeline {
+    border-left: 1px solid var(--border-default);
+    padding-left: 32px;
+  }
+
+  /* The palette's box stops at the keyboard, so its last rows stay in reach. */
+  html[data-platform='mobile'] .quick-switcher-backdrop {
+    padding-bottom: 16px;
+  }
+
+  html[data-platform='mobile'] .quick-switcher-container {
+    max-height: min(420px, 100%);
+  }
+
+  /* Settings: the section list beside the open section. */
+  html[data-platform='mobile'] .settings-panes[data-wide] > nav {
+    flex: 0 0 300px;
+    border-right: 1px solid var(--border-default);
+  }
+
+  /* index.css clears every Settings button's fill and shadow with !important. */
+  html[data-platform='mobile'] .settings-panes[data-wide] > nav button[aria-current='page'] {
+    background-color: var(--hover-overlay) !important;
+    box-shadow: inset 3px 0 0 var(--text-primary) !important;
+  }
+
+  html[data-platform='mobile'] .settings-panes[data-wide] > .settings-body > div {
+    max-width: 640px;
+  }
+
+  html[data-platform='mobile'] .app-onboarding-scrim .app-onboarding-card {
+    width: min(35rem, calc(100% - 2rem)) !important;
+  }
+}
+
+/* The scene picks its cut by the window's width in index.css, so the Home
+   column beside a pinned Index got the wide strip. Here the column decides. */
+html[data-platform='mobile'] .editor-welcome {
+  container-type: inline-size;
+}
+
+@container (max-width: 600px) {
+  html[data-platform='mobile'] .autumn-field {
+    bottom: 16px;
+    aspect-ratio: 1202 / 486;
+    opacity: 0.4;
+    -webkit-mask-image: url('/seasonal/autumn-field-narrow.webp');
+    mask-image: url('/seasonal/autumn-field-narrow.webp');
+  }
+
+  html[data-platform='mobile'] .winter-field {
+    bottom: 16px;
+    aspect-ratio: 1259 / 543;
+    opacity: 0.4;
+    -webkit-mask-image: url('/seasonal/winter-field-day-narrow.webp');
+    mask-image: url('/seasonal/winter-field-day-narrow.webp');
+  }
+
+  html[data-platform='mobile'].dark .winter-field {
+    -webkit-mask-image: url('/seasonal/winter-field-night-narrow.webp');
+    mask-image: url('/seasonal/winter-field-night-narrow.webp');
+  }
+}
+
+/* LARGER TEXT at the accessibility sizes */
+
+/* The band's explicit minimum let the card squeeze its second row over the
+   list. */
+html[data-platform='mobile'][data-large-text='true'] .section-band {
+  flex-shrink: 0;
+  padding-block: 8px;
+}
+
+html[data-platform='mobile'][data-large-text='true'] .quick-switcher-item-title {
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+
+html[data-platform='mobile'][data-large-text='true']
+  :is(.welcome-reveal-date, .welcome-reveal-stats) {
+  max-width: 100%;
+  white-space: normal;
+  text-align: center;
+  overflow-wrap: anywhere;
+}
+
+html[data-platform='mobile'][data-large-text='true'] .icon-rail-button svg {
+  width: 24px;
+  height: 24px;
 }

@@ -108,7 +108,10 @@ const TopBar = memo(function TopBar({
   const showTabBar = useSettingsStore((state) => state.showTabBar);
   const { switchTab, closeTab, reorderTabs } = useNoteStore.getState();
   const { togglePinned, movePinnedNote } = useQuickSwitcherStore.getState();
-  const compact = isMobilePlatform() && !isTabletPlatform();
+  // A narrow iPad window (Slide Over, a third of Split View) is laid out like
+  // a phone; `Layout` pins the Index only on windows wide enough for tabs.
+  const indexPinned = useSettingsStore((state) => state.indexMode === 'pinned');
+  const compact = isMobilePlatform() && !(isTabletPlatform() && indexPinned);
   const openTabs = Array.from({ length: tabFields.length / 3 }, (_, i) => ({
     id: tabFields[i * 3],
     title: tabFields[i * 3 + 1],

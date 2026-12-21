@@ -5,6 +5,7 @@ import { useShallow } from 'zustand/react/shallow';
 import { format, isValid, parse } from 'date-fns';
 import { useEditor, EditorContent } from '@tiptap/react';
 import Placeholder from '@tiptap/extension-placeholder';
+import { useCaretAboveKeyboard } from './useCaretAboveKeyboard';
 import { createNoteExtensions } from './noteExtensions';
 import { safeInvoke as invoke } from '@/lib/ipc';
 import { noteNameToFilename, slugifyNoteName } from '@/lib/fileSystem';
@@ -823,6 +824,7 @@ export function Editor() {
   useLayoutEffect(() => {
     editorRef.current = editor;
   }, [editor]);
+  useCaretAboveKeyboard(editor);
 
   useEffect(() => {
     if (editor && !editor.isDestroyed) editor.setEditable(!isViewOnly, false);
