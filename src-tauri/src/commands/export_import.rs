@@ -1245,16 +1245,20 @@ fn open_archive<R: IoRead + Seek>(mut reader: R) -> Result<ZipArchive<R>, String
     reader
         .seek(SeekFrom::Start(start))
         .map_err(|e| e.to_string())?;
-    let mut tail = vec![0; (length - start) as usize];
+    // For a decrypted backup this holds note paths and possibly note content.
+    let mut tail = Zeroizing::new(vec![0; (length - start) as usize]);
     reader.read_exact(&mut tail).map_err(|e| e.to_string())?;
-    let mut records = tail
-        .windows(4)
-        .enumerate()
-        .filter(|(_, sig)| *sig == b"PK\x05\x06");
-    let (pos, _) = records.next().ok_or("Missing ZIP central directory")?;
+    // Only a record whose comment runs exactly to the end of the file counts,
+    // so note bytes that happen to spell the signature don't make it ambiguous.
+    let mut records = (0..tail.len().saturating_sub(21)).filter(|&pos| {
+        tail[pos..pos + 4] == *b"PK\x05\x06"
+            && pos + 22 + usize::from(u16::from_le_bytes([tail[pos + 20], tail[pos + 21]]))
+                == tail.len()
+    });
+    let pos = records.next().ok_or("Missing ZIP central directory")?;
     let end = &tail[pos..];
-    if records.next().is_some() || end.len() < 22 {
-        return Err("Ambiguous or truncated ZIP central directory".into());
+    if records.next().is_some() {
+        return Err("Ambiguous ZIP central directory".into());
     }
     let field = |i| u16::from_le_bytes([end[i], end[i + 1]]);
     let count = usize::from(field(10));

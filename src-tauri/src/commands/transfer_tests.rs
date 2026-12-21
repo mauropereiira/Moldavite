@@ -911,7 +911,6 @@ fn short_staging_name_does_not_replace_a_preserved_template() {
     assert_eq!(fs::read(live.join("templates/.entry")).unwrap(), b"keep");
 }
 
-
 #[test]
 fn backup_written_by_the_original_export_still_imports() {
     let tmp = TempDir::new("legacy-fixture");
@@ -950,7 +949,9 @@ fn backup_format_matches_the_original_code_path_both_ways() {
     let new = tmp.0.join("new.moldavite-backup");
     export_encrypted_backup_from(&source, &new, "pw").unwrap();
     let text = fs::read_to_string(&new).unwrap();
-    let sealed = text.strip_prefix("MOLDAVITE_ENCRYPTED_BACKUP_V1\n").unwrap();
+    let sealed = text
+        .strip_prefix("MOLDAVITE_ENCRYPTED_BACKUP_V1\n")
+        .unwrap();
     let encoded = encryption::decrypt_content(sealed, "pw").unwrap();
     let zip = base64::engine::general_purpose::STANDARD
         .decode(encoded)
@@ -979,7 +980,10 @@ fn backup_format_matches_the_original_code_path_both_ways() {
     let destination = tmp.0.join("destination");
     scaffold(&destination);
     import_encrypted_backup_into(&destination, &new, "pw", true).unwrap();
-    assert_eq!(fs::read(destination.join("images/noise.png")).unwrap(), image);
+    assert_eq!(
+        fs::read(destination.join("images/noise.png")).unwrap(),
+        image
+    );
 }
 
 #[test]
@@ -1030,4 +1034,41 @@ fn tampered_backups_are_refused() {
         fs::write(&path, bytes).unwrap();
         assert!(read_backup(&path, "pw").is_err());
     }
+}
+
+#[test]
+fn stored_bytes_that_look_like_an_end_record_do_not_block_preview() {
+    let tmp = TempDir::new("end-record-bytes");
+    scaffold(&tmp.0);
+    let path = tmp.0.join("lookalike.zip");
+    let mut zip = zip::ZipWriter::new(fs::File::create(&path).unwrap());
+    let options = SimpleFileOptions::default().compression_method(zip::CompressionMethod::Stored);
+    zip.start_file("notes/one.md", options).unwrap();
+    zip.write_all(b"# One\n\nPK\x05\x06 appears in this note.\n")
+        .unwrap();
+    zip.finish().unwrap();
+    let Outcome::Preview(counts) =
+        transfer_file(&tmp.0, &tmp.0, &path, None, Some(Transfer::Preview), false).unwrap()
+    else {
+        panic!("expected a preview")
+    };
+    assert_eq!(counts.counts.standalone_notes, 1);
+}
+
+#[test]
+fn an_end_record_hidden_in_the_comment_is_still_ambiguous() {
+    let tmp = TempDir::new("end-record-comment");
+    scaffold(&tmp.0);
+    let path = tmp.0.join("ambiguous.zip");
+    let mut zip = zip::ZipWriter::new(fs::File::create(&path).unwrap());
+    let options = SimpleFileOptions::default().compression_method(zip::CompressionMethod::Stored);
+    zip.start_file("notes/one.md", options).unwrap();
+    zip.write_all(b"# One\n").unwrap();
+    let mut fake = String::from("PK\x05\x06");
+    fake.push_str(&"\0".repeat(18));
+    zip.set_comment(fake);
+    zip.finish().unwrap();
+    let message =
+        transfer_file(&tmp.0, &tmp.0, &path, None, Some(Transfer::Preview), false).unwrap_err();
+    assert!(message.contains("Ambiguous"), "{message}");
 }
