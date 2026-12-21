@@ -284,6 +284,7 @@ fn update_backlinks(index: &BacklinksIndex, root: &Path, rel: &str, path: &Path)
     }
     let readable = std::fs::symlink_metadata(path).is_ok_and(|meta| meta.is_file())
         && crate::validation::validate_path_within_base(path, root).is_ok()
+        && !crate::commands::notes::has_locked_sibling(path)
         && !crate::cloud_forge::is_evicted(path);
     let body = if readable {
         std::fs::read_to_string(path)
@@ -607,6 +608,24 @@ mod tests {
     /// searchable without the frontend in the loop, so the branch that decides
     /// upsert-versus-remove is asserted directly. Wiring it to a real notify
     /// event would only re-test the debouncer.
+    #[test]
+    fn safety_locked_event_removes_an_indexed_plaintext_twin() {
+        let rel = "notes/Seeds/seed.md";
+        let (tmp, index) = indexed_forge("locked-twin", &[rel]);
+        let root = tmp.path();
+        assert_eq!(backlink_sources(&index), [rel]);
+        let locked = format!("{rel}.locked");
+        write_note(root, &locked, "ciphertext");
+        index_external_change(root, &locked, Some(&index));
+        assert!(backlink_sources(&index).is_empty());
+        index_external_change(root, rel, Some(&index));
+        assert!(backlink_sources(&index).is_empty());
+        fs::remove_file(root.join(&locked)).unwrap();
+        index_external_change(root, &locked, Some(&index));
+        assert_eq!(backlink_sources(&index), [rel]);
+        crate::search_index::delete_for(root);
+    }
+
     #[test]
     fn an_external_write_reaches_the_search_and_backlinks_indexes_and_a_deletion_removes_it() {
         let tmp = TempDir::new("index-external");

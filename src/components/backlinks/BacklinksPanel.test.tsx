@@ -1,4 +1,4 @@
-import { fireEvent, render, screen } from '@testing-library/react';
+import { act, fireEvent, render, screen } from '@testing-library/react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import type { Backlink } from '@/hooks/useBacklinks';
 import type { NoteFile } from '@/types';
@@ -59,6 +59,28 @@ describe('BacklinksPanel', () => {
 
     expect(loadNote).toHaveBeenCalledTimes(1);
     expect(loadNote.mock.calls[0][0].path).toBe('notes/B/plan.md');
+  });
+
+  it('hides a cached snippet as soon as its exact source locks', () => {
+    backlinks = [
+      { fromPath: 'notes/A/plan.md', fromNote: 'plan.md', fromTitle: 'Plan A', context: 'secret' },
+      { fromPath: 'notes/B/plan.md', fromNote: 'plan.md', fromTitle: 'Plan B', context: 'public' },
+    ];
+    render(<BacklinksPanel />);
+    fireEvent.click(screen.getByRole('button', { name: /Linked mentions/ }));
+    expect(screen.getByText('secret')).toBeInTheDocument();
+
+    act(() => {
+      useNoteStore.setState({
+        notes: [
+          { ...noteFile('notes/A/plan.md', 'A'), isLocked: true },
+          noteFile('notes/B/plan.md', 'B'),
+        ],
+      });
+    });
+    expect(screen.queryByText('secret')).not.toBeInTheDocument();
+    expect(screen.getByText('public')).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: /Linked mentions/ })).toHaveTextContent('(1)');
   });
 
   it('shows a snippet as readable text, not raw Markdown and HTML', () => {
