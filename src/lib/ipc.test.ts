@@ -27,6 +27,26 @@ describe('sanitizeIpcError', () => {
     );
   });
 
+  it('redacts a whole path through apostrophes and other punctuation', () => {
+    expect(sanitizeIpcError('/private/O’Brien/Client/Plan.md')).toBe('<path>');
+    expect(sanitizeIpcError("/private/O'Brien/Client/Plan.md")).toBe('<path>');
+    expect(sanitizeIpcError("Failed to read '/Users/al/O'Brien/x.md': denied")).toBe(
+      "Failed to read '<path>': denied"
+    );
+    expect(sanitizeIpcError("Cannot open /Users/al/Students'/Plan (v2) #1 & co.md")).toBe(
+      'Cannot open <path>'
+    );
+    expect(sanitizeIpcError('Failed to move /Users/al/Smith, John/Plan.md: denied')).toBe(
+      'Failed to move <path>: denied'
+    );
+    expect(sanitizeIpcError("Cannot open C:\\Users\\O'Brien\\Notes\\x.md")).toBe(
+      'Cannot open <path>'
+    );
+    expect(sanitizeIpcError('Failed to read /Users/al/x.md, retry later')).toBe(
+      'Failed to read <path>, retry later'
+    );
+  });
+
   it('leaves non-path messages untouched', () => {
     expect(sanitizeIpcError('Invalid password')).toBe('Invalid password');
   });

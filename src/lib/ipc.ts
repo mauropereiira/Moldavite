@@ -16,16 +16,19 @@ import { useToastStore } from '@/stores/toastStore';
 // Matches:
 //   /Users/... /home/... /Volumes/... /private/... and other POSIX roots
 //   C:\Users\...                                  (Windows)
-// Folder names often hold spaces ("Dropbox Provider/Client"), so a path runs
-// on through spaces until the `: ` before an OS reason, `, `, a quote, a line
-// break or the end. Ending at the first space left the rest of the path behind.
-const PATH_END = String.raw`(?=: |, |["'\n]|$)`;
+// Folder names often hold spaces and punctuation ("Dropbox Provider/Client",
+// "O'Brien", "Smith, John"), so a path runs on until the `: ` before an OS
+// reason, a `, ` with no further folder after it, a double quote, a closing
+// single quote, a line break or the end. An apostrophe inside a name is
+// followed by a letter, digit or separator, so it doesn't end the path; ending
+// at any quote or comma left the rest of the path behind.
+const PATH_END = String.raw`(?=: |, (?![^\s/\\]*[/\\])|"|'(?![\p{L}\p{N}/\\])|\n|$)`;
 const PATH_PATTERNS: RegExp[] = [
   new RegExp(
-    String.raw`/(?:Users|home|Volumes|mnt|media|private|var|tmp|opt|etc)/[^\n"']*?` + PATH_END,
-    'g'
+    String.raw`/(?:Users|home|Volumes|mnt|media|private|var|tmp|opt|etc)/[^\n"]*?` + PATH_END,
+    'gu'
   ),
-  new RegExp(String.raw`[A-Za-z]:\\[^\n"']*?` + PATH_END, 'g'),
+  new RegExp(String.raw`[A-Za-z]:\\[^\n"]*?` + PATH_END, 'gu'),
 ];
 
 export function sanitizeIpcError(raw: string): string {
