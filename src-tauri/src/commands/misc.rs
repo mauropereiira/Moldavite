@@ -112,26 +112,24 @@ pub(crate) fn open_forge_in_finder() -> Result<(), String> {
         return Err("Forge directory does not exist".to_string());
     }
 
-    #[cfg(target_os = "macos")]
-    {
-        std::process::Command::new("open")
-            .arg(&dir)
-            .spawn()
-            .map_err(|e| format!("failed to open Finder: {}", e))?;
-        Ok(())
-    }
+    forge_opener(std::env::consts::OS, &dir)?
+        .spawn()
+        .map_err(|e| format!("Failed to open the Forge directory: {e}"))?;
+    Ok(())
+}
 
-    #[cfg(target_os = "windows")]
-    {
-        std::process::Command::new("explorer.exe")
-            .arg(&dir)
-            .spawn()
-            .map_err(|e| format!("failed to open Explorer: {}", e))?;
-        Ok(())
-    }
-
-    #[cfg(not(any(target_os = "macos", target_os = "windows")))]
-    Err("Opening the Forge directory is not supported on this platform".to_string())
+fn forge_opener(os: &str, dir: &Path) -> Result<std::process::Command, String> {
+    let program = match os {
+        "macos" => "open",
+        "windows" => "explorer.exe",
+        "linux" => "xdg-open",
+        _ => {
+            return Err("Opening the Forge directory is not supported on this platform".to_string())
+        }
+    };
+    let mut command = std::process::Command::new(program);
+    command.arg(dir);
+    Ok(command)
 }
 
 fn resolve_note_path_from(root: &Path, note_path: &str) -> Option<PathBuf> {
@@ -362,6 +360,14 @@ pub(crate) fn save_image(data: String, filename: String) -> Result<String, Strin
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn linux_opens_the_forge_as_one_argument() {
+        let dir = Path::new("/home/me/My Forge");
+        let command = forge_opener("linux", dir).unwrap();
+        assert_eq!(command.get_program(), "xdg-open");
+        assert_eq!(command.get_args().collect::<Vec<_>>(), [dir.as_os_str()]);
+    }
 
     fn temp_dir(tag: &str) -> PathBuf {
         let dir = std::env::temp_dir().join(format!(

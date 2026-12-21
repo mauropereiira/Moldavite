@@ -44,7 +44,7 @@ struct GraphFile {
     id: String,
     filename: String,
     name: String,
-    body: String,
+    targets: Vec<String>,
 }
 
 fn display_name(id: &str) -> String {
@@ -65,6 +65,7 @@ fn relative_id(root: &Path, path: &Path) -> Option<String> {
 
 fn read_graph_file(root: &Path, path: &Path) -> Option<GraphFile> {
     if path.extension().and_then(|ext| ext.to_str()) != Some("md")
+        || crate::commands::notes::has_locked_sibling(path)
         || crate::cloud_forge::is_evicted(path)
     {
         return None;
@@ -76,7 +77,7 @@ fn read_graph_file(root: &Path, path: &Path) -> Option<GraphFile> {
             name: display_name(&id),
             id,
             filename,
-            body: crate::frontmatter::parse_note(&raw).body,
+            targets: parse_wiki_links(&crate::frontmatter::parse_note(&raw).body),
         }),
         Err(error) => {
             log::warn!("graph: failed to read {:?}: {}", path, error);
@@ -212,9 +213,9 @@ fn build_note_graph(root: &Path) -> NoteGraph {
     let mut edges: HashSet<GraphEdge> = HashSet::new();
 
     for file in &files {
-        for raw_target in parse_wiki_links(&file.body) {
-            let target = resolve_target(&raw_target, &by_filename).unwrap_or_else(|| {
-                let filename = target_filename(&raw_target);
+        for raw_target in &file.targets {
+            let target = resolve_target(raw_target, &by_filename).unwrap_or_else(|| {
+                let filename = target_filename(raw_target);
                 let id = format!("missing:{filename}");
                 missing_nodes
                     .entry(id.clone())
@@ -253,6 +254,28 @@ pub(crate) fn get_note_graph() -> Result<NoteGraph, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn safety_graph_discards_unlinked_body_text() {
+        let root = make_vault();
+        fs::write(root.join("notes/plan.md"), "unlinked prose [[target]]").unwrap();
+        let files = collect_graph_files(&root);
+        fs::remove_dir_all(root).unwrap();
+        assert_eq!(files.len(), 1);
+        assert_eq!(files[0].targets, ["target"]);
+    }
+
+    #[test]
+    fn safety_graph_omits_interrupted_locks() {
+        let root = make_vault();
+        for dir in ["daily", "weekly", "notes/Projects"] {
+            fs::write(root.join(dir).join("plan.md"), "[[secret]]").unwrap();
+            fs::write(root.join(dir).join("plan.md.locked"), "locked").unwrap();
+        }
+        let graph = build_note_graph(&root);
+        fs::remove_dir_all(root).unwrap();
+        assert!(graph.nodes.is_empty());
+    }
 
     fn make_vault() -> std::path::PathBuf {
         static NEXT_ID: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);

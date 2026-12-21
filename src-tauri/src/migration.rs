@@ -134,9 +134,7 @@ pub(crate) fn adopt_stray_root_layout_at(root: &Path, active: &str) -> Result<bo
         return Ok(false);
     }
 
-    fs::create_dir_all(&forge)
-        .map_err(|e| format!("Failed to create active Forge for stray layout: {}", e))?;
-    for entry in [
+    let entries = [
         "daily",
         "notes",
         "weekly",
@@ -144,7 +142,18 @@ pub(crate) fn adopt_stray_root_layout_at(root: &Path, active: &str) -> Result<bo
         "images",
         ".trash",
         ".note-metadata.json",
-    ] {
+    ];
+    for entry in entries {
+        let candidate = root.join(entry);
+        if crate::commands::forges::looks_like_forge(&candidate) || candidate.is_symlink() {
+            log::warn!("[forge migration] leaving ambiguous layout at {candidate:?} in place");
+            return Ok(false);
+        }
+    }
+
+    fs::create_dir_all(&forge)
+        .map_err(|e| format!("Failed to create active Forge for stray layout: {}", e))?;
+    for entry in entries {
         let source = root.join(entry);
         if !source.exists() {
             continue;
@@ -276,6 +285,21 @@ pub fn migrate_metadata_to_frontmatter() -> Result<u32, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn safety_adoption_leaves_ambiguous_layout_intact() {
+        let root = temp_root("ambiguous");
+        fs::create_dir_all(root.join("daily")).unwrap();
+        fs::create_dir_all(root.join("notes/notes")).unwrap();
+        fs::write(root.join("notes/notes/mine.md"), "keep").unwrap();
+        let result = adopt_stray_root_layout_at(&root, "Missing");
+        let intact = root.join("notes/notes/mine.md").is_file()
+            && root.join("daily").is_dir()
+            && !root.join("Missing").is_dir();
+        fs::remove_dir_all(root).unwrap();
+        assert!(intact);
+        assert_eq!(result, Ok(false));
+    }
 
     fn temp_root(label: &str) -> PathBuf {
         std::env::temp_dir().join(format!(

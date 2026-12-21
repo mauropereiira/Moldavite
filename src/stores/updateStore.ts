@@ -7,13 +7,14 @@ import { create } from 'zustand';
 import { persist } from 'zustand/middleware';
 import { check, type Update } from '@tauri-apps/plugin-updater';
 import { relaunch } from '@tauri-apps/plugin-process';
-import { getVersion } from '@tauri-apps/api/app';
+import { getBundleType, getVersion } from '@tauri-apps/api/app';
 import { settleOwedWritesFor } from '@/lib/autosaveFlush';
 
 export const INITIAL_UPDATE_CHECK_DELAY_MS = 15 * 1000;
 export const UPDATE_CHECK_INTERVAL_MS = 24 * 60 * 60 * 1000;
 
 export interface UpdateState {
+  linuxPackage: 'deb' | 'rpm' | null | undefined;
   availableVersion: string | null;
   downloading: boolean;
   progress: number;
@@ -42,6 +43,7 @@ type PersistedUpdateState = Pick<
 >;
 
 const initialUpdateState = {
+  linuxPackage: undefined,
   availableVersion: null,
   downloading: false,
   progress: 0,
@@ -94,8 +96,22 @@ function errorMessage(error: unknown, fallback: string): string {
 export const useUpdateStore = create<UpdateState>()(
   persist(
     (set, get) => {
+      const usesSystemPackage = async () => {
+        if (get().linuxPackage === undefined) {
+          try {
+            const type = await getBundleType();
+            set({ linuxPackage: type === 'deb' || type === 'rpm' ? type : null });
+          } catch {
+            set({ linuxPackage: null });
+          }
+        }
+        if (!get().linuxPackage) return false;
+        set({ availableVersion: null, update: null, dismissed: false, progress: 0, error: null });
+        return true;
+      };
+
       const runCheck = async (silent: boolean) => {
-        if (get().isChecking) return;
+        if ((await usesSystemPackage()) || get().isChecking) return;
 
         set({ isChecking: true, error: null });
         try {
@@ -148,6 +164,7 @@ export const useUpdateStore = create<UpdateState>()(
         checkForUpdateSilently: () => runCheck(true),
 
         reconcileWithInstalledVersion: async () => {
+          if (await usesSystemPackage()) return;
           const pending = get().availableVersion;
           if (!pending) return;
           let installed: string;
