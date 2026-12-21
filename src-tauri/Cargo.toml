@@ -46,7 +46,7 @@ keyring = { version = "3.6.3", features = ["apple-native", "windows-native", "li
 aes-gcm = { version = "0.11", features = ["zeroize"] }
 argon2 = { version = "0.6", default-features = false, features = ["alloc", "zeroize"] }
 rand = "0.10"
-base64 = "0.22"
+base64 = "0.23"
 zeroize = { version = "1.7", features = ["derive"] }
 
 # Export/Import and file dialogs
