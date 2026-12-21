@@ -3071,6 +3071,7 @@ dependencies = [
  "webview2-com",
  "windows-core",
  "windows-native-keyring-store",
+ "windows-sys 0.101.0",
  "winreg",
  "xattr",
  "zeroize",

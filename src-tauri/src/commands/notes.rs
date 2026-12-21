@@ -3941,6 +3941,23 @@ mod tests {
         );
     }
 
+    #[cfg(windows)]
+    #[test]
+    fn a_clean_save_on_windows_replaces_in_one_step_and_leaves_no_backup() {
+        let tmp = TempDir::new("replacefile-clean");
+        let path = tmp.path().join("note.md");
+        fs::write(&path, "base").unwrap();
+        // Only the set-aside fallback runs this hook, so the save must have
+        // gone through ReplaceFileW.
+        crate::persist::AFTER_SET_ASIDE.set(Some(|_| panic!("took the set-aside fallback")));
+        let saved =
+            save_note_with_conflict_in(tmp.path(), &path, Some(&sha256_hex("base")), "mine", None);
+        crate::persist::AFTER_SET_ASIDE.set(None);
+        assert!(saved.unwrap().conflicts.is_empty());
+        assert_eq!(fs::read_to_string(&path).unwrap(), "mine");
+        assert_eq!(files_in(tmp.path()), ["note.md"]);
+    }
+
     #[test]
     fn finding_5_an_unchanged_save_leaves_no_copy_or_hidden_file() {
         let tmp = TempDir::new("guarded-clean");

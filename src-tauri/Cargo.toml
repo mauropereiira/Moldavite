@@ -159,6 +159,9 @@ winreg = "0.56"
 # ones Tauri 2.13's wry links, so `PlatformWebview::controller` is this type.
 webview2-com = "0.39"
 windows-core = "0.62"
+# `ReplaceFileW`, the one-step replace that keeps the file it displaced
+# (`persist::replace_on_windows`). Already in the graph through other crates.
+windows-sys = { version = "0.101", features = ["Win32_Foundation", "Win32_Storage_FileSystem"] }
 windows-native-keyring-store = { version = "1.1", default-features = false }
 
 [profile.release]
