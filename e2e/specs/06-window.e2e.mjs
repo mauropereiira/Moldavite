@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 
-import { ctrl, isWindows, note, shot } from '../lib/app.mjs';
+import { ctrl, invoke, isWindows, note, shot } from '../lib/app.mjs';
 import { createNote, ensureReady, rootState, typeInEditor } from '../lib/ui.mjs';
 
 async function zoomState(keys) {
@@ -92,14 +92,24 @@ describe('6. Window: zoom, minimize, resize', () => {
       }
       const state = await rootState();
       const problems = await layoutProblems();
+      const physical = await invoke('plugin:window|inner_size', { label: 'main' });
+      const scale = await invoke('plugin:window|scale_factor', { label: 'main' });
+      const native = [Math.round(physical.width / scale), Math.round(physical.height / scale)];
       note(`resize-${label}`, {
         requested: [width, height],
         rect,
         innerWidth: state.innerWidth,
+        native,
         problems,
       });
       await shot(`06-size-${label}`);
       assert.deepEqual(problems, []);
+      if (label === 'below-minimum') {
+        assert.ok(
+          native[0] >= 900 && native[1] >= 600,
+          `The app window went below its 900x600 minimum: ${native.join('x')}`
+        );
+      }
     });
   }
 });
