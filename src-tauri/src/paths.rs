@@ -6,7 +6,6 @@
 //! leaf names. Daily, weekly, standalone, images, trash, templates, and internal
 //! metadata roots remain distinct.
 
-use std::ffi::OsString;
 use std::fs;
 use std::path::{Path, PathBuf};
 
@@ -257,13 +256,15 @@ fn unix_seconds(time: std::time::SystemTime) -> Option<i64> {
 /// Inside an AppImage `current_exe` points into a FUSE mount that exists only
 /// while the app runs, so a config written with it is dead after the first
 /// quit. The AppImage runtime exports the real file as `APPIMAGE`; prefer it.
+#[cfg(desktop)]
 pub(crate) fn app_binary_path() -> Result<PathBuf, String> {
     let current = std::env::current_exe()
         .map_err(|error| format!("Cannot locate the Moldavite binary: {error}"))?;
     Ok(app_binary_path_from(std::env::var_os("APPIMAGE"), current))
 }
 
-fn app_binary_path_from(appimage: Option<OsString>, current_exe: PathBuf) -> PathBuf {
+#[cfg(desktop)]
+fn app_binary_path_from(appimage: Option<std::ffi::OsString>, current_exe: PathBuf) -> PathBuf {
     match appimage.map(PathBuf::from) {
         Some(path) if path.is_absolute() => path,
         _ => current_exe,
@@ -410,6 +411,7 @@ mod tests {
 
     #[test]
     fn app_binary_path_prefers_the_appimage_file_over_the_mounted_exe() {
+        use std::ffi::OsString;
         // Built from temp_dir so the paths are absolute on every platform; a
         // Unix-rooted literal is relative on Windows and the fallback would win.
         let mounted = std::env::temp_dir().join(".mount_MoldavAbc/usr/bin/moldavite");

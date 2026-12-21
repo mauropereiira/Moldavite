@@ -10,13 +10,18 @@ pub mod backlinks;
 /// has no browser extension to pair.
 #[cfg(desktop)]
 pub mod browser_bridge;
+#[cfg(desktop)]
 pub mod default_app;
 pub mod export_import;
 pub mod folders;
 pub mod forges;
 pub mod graph;
+// Imports from a vault folder picked in a native dialog anywhere on disk; a
+// phone has no such picker, so the commands are not registered there at all.
+#[cfg(desktop)]
 pub mod import_obsidian;
 pub mod locking;
+#[cfg(desktop)]
 pub mod mcp_settings;
 pub mod misc;
 pub mod notes;
@@ -24,6 +29,7 @@ pub mod notes;
 pub mod plugin_package;
 #[cfg(desktop)]
 pub mod plugins;
+#[cfg(desktop)]
 pub mod root_files;
 pub mod search;
 pub mod semantic;

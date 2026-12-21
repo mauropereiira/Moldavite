@@ -163,6 +163,7 @@ pub(crate) async fn reconcile_forge_indexes(
 
 /// Open the Forge directory in the system file browser.
 #[tauri::command]
+#[cfg(desktop)]
 pub(crate) fn open_forge_in_finder() -> Result<(), String> {
     let dir = get_notes_dir()?;
     if !dir.exists() {
@@ -175,6 +176,7 @@ pub(crate) fn open_forge_in_finder() -> Result<(), String> {
     Ok(())
 }
 
+#[cfg(desktop)]
 fn forge_opener(os: &str, dir: &Path) -> Result<std::process::Command, String> {
     let program = match os {
         "macos" => "open",
@@ -344,6 +346,7 @@ pub(crate) fn get_all_note_colors() -> Result<std::collections::HashMap<String, 
 /// ~/Library. This command is callable from any JS context, so the policy
 /// can't rely on the file-save dialog to pick a "sane" path.
 #[tauri::command]
+#[cfg(desktop)]
 pub(crate) fn write_binary_file(
     path: String,
     contents: Vec<u8>,

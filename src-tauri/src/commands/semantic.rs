@@ -48,7 +48,9 @@ struct SemanticProgress {
 
 #[cfg(semantic_runtime)]
 fn semantic_enabled_in_config() -> bool {
-    crate::persist::read_config().semantic_enabled.unwrap_or(false)
+    crate::persist::read_config()
+        .semantic_enabled
+        .unwrap_or(false)
 }
 
 #[tauri::command]

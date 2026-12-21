@@ -1419,6 +1419,7 @@ fn import_encrypted_backup_into(
 }
 
 #[tauri::command]
+#[cfg(desktop)]
 pub(crate) fn check_bulk_export(path: String, destination: String) -> Result<String, String> {
     let target = Path::new(&destination);
     let ext = target
@@ -1440,6 +1441,7 @@ pub(crate) fn check_bulk_export(path: String, destination: String) -> Result<Str
 
 #[derive(serde::Serialize)]
 #[serde(rename_all = "camelCase")]
+#[cfg(desktop)]
 pub(crate) struct FolderPreview {
     path: String,
     selected_forge: Option<String>,
@@ -1448,6 +1450,7 @@ pub(crate) struct FolderPreview {
 }
 
 #[tauri::command]
+#[cfg(desktop)]
 pub(crate) fn preview_forges_folder(path: String) -> Result<FolderPreview, String> {
     use super::forges::{validate_storage_location, StorageLocationKind};
     let selected = Path::new(&path);
@@ -1467,6 +1470,7 @@ pub(crate) fn preview_forges_folder(path: String) -> Result<FolderPreview, Strin
     folder_preview(&selected, &root, &crate::paths::get_active_forge_name()?)
 }
 
+#[cfg(desktop)]
 fn folder_preview(selected: &Path, root: &Path, current: &str) -> Result<FolderPreview, String> {
     let mut names = Vec::new();
     for entry in fs::read_dir(root).map_err(|e| e.to_string())? {
@@ -1516,6 +1520,7 @@ fn require_local_files(notes: &Path) -> Result<(), String> {
 }
 
 #[tauri::command]
+#[cfg(desktop)]
 pub(crate) fn export_notes(destination: String) -> Result<String, String> {
     let notes_dir = get_notes_dir()?;
     require_local_files(&notes_dir)?;
@@ -1525,6 +1530,7 @@ pub(crate) fn export_notes(destination: String) -> Result<String, String> {
     Ok(zip_path.to_string_lossy().to_string())
 }
 
+#[cfg(desktop)]
 fn export_notes_to(notes_dir: &Path, zip_path: &Path) -> Result<(), String> {
     validate_user_export_path(zip_path, "zip")?;
     export_notes_from(notes_dir, zip_path)
@@ -1599,6 +1605,7 @@ fn refresh_after_import(
 }
 
 #[tauri::command]
+#[cfg(desktop)]
 pub(crate) fn export_encrypted_backup(
     destination: String,
     password: String,
@@ -1611,6 +1618,7 @@ pub(crate) fn export_encrypted_backup(
     Ok(backup_path.to_string_lossy().to_string())
 }
 
+#[cfg(desktop)]
 fn export_encrypted_backup_to(
     notes_dir: &Path,
     backup_path: &Path,
@@ -1777,6 +1785,7 @@ fn read_backup_capped(
 
 /// Write a settings JSON file to a user-chosen path.
 #[tauri::command]
+#[cfg(desktop)]
 pub(crate) fn export_settings_json(path: String, json: String) -> Result<(), String> {
     let file_path = Path::new(&path);
     validate_user_export_path(file_path, "json")?;

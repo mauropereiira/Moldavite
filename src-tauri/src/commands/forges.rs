@@ -17,7 +17,9 @@ use crate::backlinks_index::BacklinksIndex;
 #[cfg(desktop)]
 use crate::forge_watcher;
 use crate::forge_watcher::{RecentWrites, WatcherSlot};
-use crate::paths::{get_active_forge_name, get_forges_root, DEFAULT_FORGE_NAME};
+#[cfg(desktop)]
+use crate::paths::DEFAULT_FORGE_NAME;
+use crate::paths::{get_active_forge_name, get_forges_root};
 use crate::persist::{read_config, try_read_config, write_config};
 use crate::types::ForgeInfo;
 use crate::validation::{is_safe_filename, validate_path_within_base};
@@ -378,6 +380,7 @@ fn delete_forge_dir(path: &Path) -> Result<(), String> {
 }
 
 #[derive(Clone, Copy)]
+#[cfg(desktop)]
 pub(crate) enum StorageLocationKind {
     ForgesRoot,
     /// Validation rules for a single Forge directory rather than the root that
@@ -394,12 +397,14 @@ pub(crate) enum StorageLocationKind {
 }
 
 #[derive(Clone, Copy)]
+#[cfg(desktop)]
 enum LocationPlatform {
     MacOs,
     Windows,
     Linux,
 }
 
+#[cfg(desktop)]
 pub(crate) fn strip_windows_verbatim_prefix(path: &Path) -> PathBuf {
     let value = path.to_string_lossy();
     if value
@@ -414,6 +419,7 @@ pub(crate) fn strip_windows_verbatim_prefix(path: &Path) -> PathBuf {
     path.to_path_buf()
 }
 
+#[cfg(desktop)]
 fn normalize_windows_path(path: &Path) -> String {
     strip_windows_verbatim_prefix(path)
         .to_string_lossy()
@@ -422,6 +428,7 @@ fn normalize_windows_path(path: &Path) -> String {
         .to_lowercase()
 }
 
+#[cfg(desktop)]
 fn windows_path_has_valid_shape(path: &Path) -> bool {
     let path = strip_windows_verbatim_prefix(path)
         .to_string_lossy()
@@ -448,6 +455,7 @@ fn windows_path_has_valid_shape(path: &Path) -> bool {
         && components.next().is_some_and(|share| !share.is_empty())
 }
 
+#[cfg(desktop)]
 fn windows_path_is_within(candidate: &str, root: &str) -> bool {
     candidate == root
         || candidate
@@ -455,6 +463,7 @@ fn windows_path_is_within(candidate: &str, root: &str) -> bool {
             .is_some_and(|suffix| suffix.starts_with('\\'))
 }
 
+#[cfg(desktop)]
 fn macos_forbidden_prefixes(kind: StorageLocationKind) -> &'static [&'static str] {
     const FORGES_ROOT: &[&str] = &[
         "/system",
@@ -493,6 +502,7 @@ fn macos_forbidden_prefixes(kind: StorageLocationKind) -> &'static [&'static str
     }
 }
 
+#[cfg(desktop)]
 fn system_directory_error(kind: StorageLocationKind, platform: LocationPlatform) -> String {
     match (kind, platform) {
         (StorageLocationKind::ForgesRoot, LocationPlatform::MacOs) => {
@@ -516,6 +526,7 @@ fn system_directory_error(kind: StorageLocationKind, platform: LocationPlatform)
     }
 }
 
+#[cfg(desktop)]
 fn validate_storage_location_for_platform(
     candidate: &Path,
     home: Option<&Path>,
@@ -612,6 +623,7 @@ fn validate_storage_location_for_platform(
     Ok(())
 }
 
+#[cfg(desktop)]
 pub(crate) fn validate_storage_location(
     candidate: &Path,
     kind: StorageLocationKind,
@@ -646,6 +658,7 @@ pub(crate) fn validate_storage_location(
 }
 
 #[tauri::command]
+#[cfg(desktop)]
 pub(crate) fn set_forges_root(
     path: String,
     app: AppHandle,
@@ -698,6 +711,7 @@ fn same_forge(root: &Path, a: &str, b: &str) -> bool {
 }
 
 /// Keeping a name with no Forge under `root` would scaffold an empty Forge there.
+#[cfg(desktop)]
 fn active_forge_under(root: &Path, current: &str) -> String {
     let name = if is_valid_forge_name(current) && looks_like_forge(&root.join(current)) {
         current

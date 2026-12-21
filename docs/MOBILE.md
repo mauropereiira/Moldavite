@@ -82,6 +82,13 @@ enum-restricted command that calls the shell plugin's native Rust opener. The
 JavaScript shell opener takes a desktop code path and fails on iOS. Both public
 links live in Settings → About.
 
+Tauri has no access list for the app's own commands, so a command registered on
+iOS is callable by any webview code. Commands that take a path the user picked
+in a desktop dialog (the Obsidian importer, exports and backups to a chosen
+file, the Forges-folder picker, PDF export, default-app and agent settings) are
+registered only under `cfg(desktop)`; the phone exports through
+`export_mobile_document` instead. `lib.rs` has a test that keeps them there.
+
 Mobile Agenda always shows the month calendar for daily/weekly note navigation,
 then the selected day's events on the hourly timeline unless Show events is off;
 the phone has no Agenda switches in Settings. A saved desktop preference cannot
