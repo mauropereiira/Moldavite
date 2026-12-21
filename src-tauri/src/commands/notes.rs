@@ -949,7 +949,9 @@ fn moved_note_target(error: &str) -> Option<&str> {
 }
 
 /// How recently a rename must have touched a file for it to be the one a
-/// vanished note went to. A rename updates the inode change time only.
+/// vanished note went to. A rename updates the inode change time only, which
+/// Windows doesn't expose, so there every unique match counts.
+#[cfg(unix)]
 const MOVED_NOTE_WINDOW: std::time::Duration = std::time::Duration::from_secs(120);
 
 /// Where a standalone note that vanished since it was last read went: the one
