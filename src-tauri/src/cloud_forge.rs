@@ -137,6 +137,8 @@ struct ChangeEffects {
     updates: Vec<ItemUpdate>,
     /// Notes with unresolved iCloud conflict versions.
     conflicts: Vec<String>,
+    /// Local notes iCloud now calls stale, whose newest version to request.
+    downloads: Vec<String>,
 }
 
 #[cfg(any(target_os = "macos", target_os = "ios", test))]
@@ -207,6 +209,13 @@ fn apply_change(items: &mut BTreeMap<String, CloudItem>, change: &CloudChange) -
                     && previous.modified != item.modified)
                     || previous.download_state != item.download_state
                     || (previous.is_downloading && !item.is_downloading);
+                if item.download_state == DownloadState::Downloaded
+                    && previous.download_state != DownloadState::Downloaded
+                    && !item.is_directory
+                    && is_note_item(&item.path)
+                {
+                    effects.downloads.push(item.path.clone());
+                }
                 if was_local != is_local {
                     effects.refresh_list = true;
                     if is_local {
@@ -235,12 +244,72 @@ fn apply_change(items: &mut BTreeMap<String, CloudItem>, change: &CloudChange) -
     effects
 }
 
+/// Size and modification time of a note's local bytes, read without
+/// downloading anything.
+#[cfg(any(target_os = "macos", target_os = "ios", test))]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct Stamp {
+    len: u64,
+    modified: Option<std::time::SystemTime>,
+}
+
+#[cfg(any(target_os = "macos", target_os = "ios"))]
+fn local_stamp(path: &Path) -> Option<Stamp> {
+    let metadata = std::fs::symlink_metadata(path).ok()?;
+    (metadata.is_file() && !is_dataless(&metadata)).then(|| Stamp {
+        len: metadata.len(),
+        modified: metadata.modified().ok(),
+    })
+}
+
+/// Notes whose local bytes changed since the last metadata update that
+/// listed them. iCloud can move the content date before the new bytes land,
+/// and the update in which they land may change no metadata field the diff
+/// watches; iOS has no file watcher to notice the write instead.
+#[cfg(any(target_os = "macos", target_os = "ios", test))]
+fn landed_bytes(
+    stamps: &mut BTreeMap<String, Stamp>,
+    change: &CloudChange,
+    stamp_of: impl Fn(&str) -> Option<Stamp>,
+) -> Vec<String> {
+    if change.kind != ChangeKind::Changed {
+        stamps.clear();
+        return Vec::new();
+    }
+    for path in &change.removed {
+        stamps.remove(path);
+    }
+    change
+        .items
+        .iter()
+        .filter(|item| !item.is_directory && is_note_item(&item.path))
+        .filter_map(|item| match stamp_of(&item.path) {
+            Some(stamp) => stamps
+                .insert(item.path.clone(), stamp)
+                .filter(|previous| *previous != stamp)
+                .map(|_| item.path.clone()),
+            None => {
+                stamps.remove(&item.path);
+                None
+            }
+        })
+        .collect()
+}
+
 #[cfg(any(target_os = "macos", target_os = "ios"))]
 fn changed(change: CloudChange) {
-    let effects = match ITEMS.lock() {
+    static STAMPS: Mutex<BTreeMap<String, Stamp>> = Mutex::new(BTreeMap::new());
+    let mut effects = match ITEMS.lock() {
         Ok(mut items) => apply_change(&mut items, &change),
         Err(_) => return,
     };
+    if let (Ok(root), Ok(mut stamps)) = (root(), STAMPS.lock()) {
+        for path in landed_bytes(&mut stamps, &change, |rel| local_stamp(&root.join(rel))) {
+            if !effects.modified.contains(&path) {
+                effects.modified.push(path);
+            }
+        }
+    }
     let initial = change.kind == ChangeKind::Initial;
     if change.kind == ChangeKind::AccountChanged {
         if let Ok(mut readiness) = READINESS.lock() {
@@ -289,6 +358,13 @@ fn changed(change: CloudChange) {
     }
     for path in effects.conflicts {
         resolve_conflicts(app, path);
+    }
+    for path in effects.downloads {
+        tauri::async_runtime::spawn_blocking(move || {
+            if let Err(error) = native::start_download(&path) {
+                log::warn!("[icloud] could not refresh {path}: {error}");
+            }
+        });
     }
 }
 
@@ -636,6 +712,11 @@ fn merge_note_items(
     items: Vec<CloudItem>,
     has_local_bytes: impl Fn(&str) -> bool,
 ) {
+    let mut index: std::collections::HashMap<String, usize> = notes
+        .iter()
+        .enumerate()
+        .map(|(position, note)| (note.path.clone(), position))
+        .collect();
     for item in items {
         let Some((category, relative)) = item.path.split_once('/') else {
             continue;
@@ -659,11 +740,13 @@ fn merge_note_items(
         };
         let path = format!("{category}/{relative}");
         let not_downloaded = !has_local_bytes(&item.path);
-        if let Some(existing) = notes.iter_mut().find(|note| note.path == path) {
+        if let Some(&position) = index.get(&path) {
+            let existing = &mut notes[position];
             existing.is_locked |= locked;
             existing.not_downloaded |= not_downloaded;
             continue;
         }
+        index.insert(path.clone(), notes.len());
         let name = relative.rsplit('/').next().unwrap_or(relative).to_string();
         let stem = name.trim_end_matches(".md").to_string();
         notes.push(crate::types::NoteFile {
@@ -729,8 +812,14 @@ fn merge_folder_items(folders: &mut Vec<crate::types::FolderInfo>, items: Vec<Cl
             }
         };
         insert(&mut folders[position].children, rest, &path);
-        folders.sort_by_key(|folder| folder.name.to_lowercase());
     }
+    fn sort(folders: &mut [crate::types::FolderInfo]) {
+        folders.sort_by_key(|folder| folder.name.to_lowercase());
+        for folder in folders {
+            sort(&mut folder.children);
+        }
+    }
+    let mut parents = std::collections::BTreeSet::new();
     for item in items {
         let Some(relative) = item.path.strip_prefix("notes/") else {
             continue;
@@ -750,8 +839,12 @@ fn merge_folder_items(folders: &mut Vec<crate::types::FolderInfo>, items: Vec<Cl
             };
             parent
         };
+        parents.insert(parent.to_string());
+    }
+    for parent in &parents {
         insert(folders, &parent.split('/').collect::<Vec<_>>(), "");
     }
+    sort(folders);
 }
 
 #[cfg(test)]
@@ -1086,6 +1179,77 @@ mod tests {
         );
         assert_eq!(effects.modified, vec!["notes/a.md"]);
         assert!(!effects.refresh_list);
+    }
+
+    #[test]
+    fn bytes_that_land_without_a_metadata_diff_are_reported_once() {
+        let mut items = BTreeMap::new();
+        let note = CloudItem {
+            modified: Some(20.0),
+            ..at("notes/a.md", DownloadState::Current)
+        };
+        apply_change(
+            &mut items,
+            &change(ChangeKind::Initial, vec![note.clone()], vec![]),
+        );
+        let batch = change(ChangeKind::Changed, vec![note], vec![]);
+        assert_eq!(apply_change(&mut items, &batch), ChangeEffects::default());
+
+        let stamp = |len| Stamp {
+            len,
+            modified: Some(std::time::UNIX_EPOCH + std::time::Duration::from_secs(len)),
+        };
+        let mut stamps = BTreeMap::new();
+        let disk = std::cell::Cell::new(Some(stamp(4)));
+        let landed = |stamps: &mut BTreeMap<String, Stamp>, batch: &CloudChange| {
+            landed_bytes(stamps, batch, |_| disk.get())
+        };
+        assert!(landed(&mut stamps, &batch).is_empty());
+        assert!(landed(&mut stamps, &batch).is_empty());
+        disk.set(Some(stamp(9)));
+        assert_eq!(landed(&mut stamps, &batch), ["notes/a.md"]);
+        assert!(landed(&mut stamps, &batch).is_empty());
+
+        disk.set(None);
+        assert!(landed(&mut stamps, &batch).is_empty());
+        disk.set(Some(stamp(9)));
+        assert!(landed(&mut stamps, &batch).is_empty());
+
+        let folder = change(ChangeKind::Changed, vec![item("notes/Sub", true)], vec![]);
+        disk.set(Some(stamp(1)));
+        assert!(landed(&mut stamps, &folder).is_empty());
+        landed(&mut stamps, &change(ChangeKind::Initial, vec![], vec![]));
+        assert!(stamps.is_empty());
+    }
+
+    #[test]
+    fn a_local_note_that_turns_stale_asks_for_its_newest_version_once() {
+        let mut items = BTreeMap::new();
+        apply_change(
+            &mut items,
+            &change(
+                ChangeKind::Initial,
+                vec![
+                    at("notes/a.md", DownloadState::Current),
+                    at("notes/evicted.md", DownloadState::Current),
+                    at("notes/Secret.md.locked", DownloadState::Current),
+                ],
+                vec![],
+            ),
+        );
+        let stale = change(
+            ChangeKind::Changed,
+            vec![
+                at("notes/a.md", DownloadState::Downloaded),
+                at("notes/evicted.md", DownloadState::Pending),
+                at("notes/Secret.md.locked", DownloadState::Downloaded),
+            ],
+            vec![],
+        );
+        let effects = apply_change(&mut items, &stale);
+        assert_eq!(effects.downloads, ["notes/a.md"]);
+        assert!(effects.modified.contains(&"notes/a.md".to_string()));
+        assert!(apply_change(&mut items, &stale).downloads.is_empty());
     }
 
     #[test]

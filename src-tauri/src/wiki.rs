@@ -123,34 +123,94 @@ pub(crate) fn rewrite_links_for_rename(
     new_stem: &str,
     slug_shared: bool,
 ) -> Option<String> {
+    if !content.contains("[[") {
+        return None;
+    }
     let old_slug = note_name_to_filename(old_stem);
-    let mut changed = false;
-    let result = WIKI_LINK_REGEX.replace_all(content, |caps: &regex::Captures| {
-        let display = caps.get(1).map(|m| m.as_str()).unwrap_or("");
-        let target = caps.get(2).map(|m| m.as_str());
-        let effective = target.unwrap_or(display).trim();
-        // A link matches if it names the old file directly or slugifies to it,
-        // mirroring how links are resolved when clicked.
-        let names_old =
-            same_note_name(effective.strip_suffix(".md").unwrap_or(effective), old_stem);
-        let matches = !effective.is_empty()
-            && (names_old || (!slug_shared && note_name_to_filename(effective) == old_slug));
-        if matches {
-            changed = true;
-            match target {
-                Some(_) => format!("[[{}|{}]]", display, new_stem),
-                None => format!("[[{}]]", new_stem),
+    let body = crate::frontmatter::split_frontmatter(content)
+        .map_or_else(|| content.trim_start_matches('\u{feff}'), |(_, body)| body);
+    let mut out = String::new();
+    let mut copied = 0;
+    visit_prose(body, |offset, span| {
+        let start = content.len() - body.len() + offset;
+        for caps in WIKI_LINK_REGEX.captures_iter(span) {
+            if escaped(&span[..caps.get(0).unwrap().start()]) {
+                continue;
             }
-        } else {
-            caps.get(0)
-                .map(|m| m.as_str().to_string())
-                .unwrap_or_default()
+            let target = caps.get(2).unwrap_or_else(|| caps.get(1).unwrap());
+            let effective = target.as_str().trim();
+            let names_old =
+                same_note_name(effective.strip_suffix(".md").unwrap_or(effective), old_stem);
+            if !effective.is_empty()
+                && (names_old || (!slug_shared && note_name_to_filename(effective) == old_slug))
+            {
+                out.push_str(&content[copied..start + target.start()]);
+                out.push_str(new_stem);
+                copied = start + target.end();
+            }
         }
     });
-    if changed {
-        Some(result.into_owned())
-    } else {
-        None
+    if copied == 0 {
+        return None;
+    }
+    out.push_str(&content[copied..]);
+    Some(out)
+}
+
+fn escaped(before: &str) -> bool {
+    before.bytes().rev().take_while(|&b| b == b'\\').count() % 2 == 1
+}
+
+fn visit_prose(body: &str, mut visit: impl FnMut(usize, &str)) {
+    let mut fence = None;
+    let mut inline = 0;
+    let mut offset = 0;
+    for line in body.split_inclusive('\n') {
+        let base = offset;
+        offset += line.len();
+        let trimmed = line.trim_start_matches([' ', '\t', '>']);
+        if let Some((marker, width)) = fence {
+            let rest = trimmed.trim_start_matches(marker);
+            if trimmed.len() - rest.len() >= width && rest.trim().is_empty() {
+                fence = None;
+            }
+            continue;
+        }
+        if let Some(marker @ ('`' | '~')) = trimmed.chars().next() {
+            let width = trimmed.len() - trimmed.trim_start_matches(marker).len();
+            if width >= 3 {
+                fence = Some((marker, width));
+                inline = 0;
+                continue;
+            }
+        }
+        if trimmed.is_empty() {
+            inline = 0;
+            continue;
+        }
+        if line.starts_with("    ") || line.starts_with('\t') {
+            continue;
+        }
+        let mut rest = line;
+        while let Some(pos) = rest.find('`') {
+            let ticks = &rest[pos..];
+            let after = ticks.trim_start_matches('`');
+            let width = ticks.len() - after.len();
+            if inline == 0 {
+                visit(base + line.len() - rest.len(), &rest[..pos]);
+                if escaped(&rest[..pos]) {
+                    rest = &ticks[1..];
+                    continue;
+                }
+                inline = width;
+            } else if inline == width {
+                inline = 0;
+            }
+            rest = after;
+        }
+        if inline == 0 {
+            visit(base + line.len() - rest.len(), rest);
+        }
     }
 }
 
@@ -213,6 +273,30 @@ pub(crate) fn get_link_context(content: &str, link_text: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn safety_rename_preserves_escaped_examples_and_multiline_code() {
+        let literals = "\\[[plan]] `code\n[[plan]]` and ";
+        assert_eq!(
+            rewrite_links_for_rename(&format!("{literals}[[plan]]"), "plan", "cost", false),
+            Some(format!("{literals}[[cost]]"))
+        );
+    }
+
+    #[test]
+    fn safety_rename_preserves_yaml_and_code() {
+        let literals = concat!(
+            "\u{feff}---\r\ncustom: '[[plan]]'\r\n---\r\n",
+            "~~~md\r\n[[plan]]\r\n~~~\r\n",
+            "````\r\n```\r\n[[plan]]\r\n````\r\n",
+            "`[[plan]]` and ``a ` [[plan]]`` "
+        );
+        let raw = format!("{literals}[[view|plan]]");
+        assert_eq!(
+            rewrite_links_for_rename(&raw, "plan", "cost", false),
+            Some(format!("{literals}[[view|cost]]"))
+        );
+    }
 
     #[test]
     fn parse_wiki_links_plain() {

@@ -28,8 +28,7 @@ public final class CloudMetadataObserver {
         try documents.validateIdentity()
         stop()
         query.searchScopes = [NSMetadataQueryUbiquitousDocumentsScope]
-        query.predicate = NSPredicate(format: "%K BEGINSWITH %@", NSMetadataItemPathKey,
-                                      documents.root.path + "/")
+        query.predicate = documents.metadataPredicate()
         let center = NotificationCenter.default
         observers.append(center.addObserver(forName: .NSMetadataQueryDidFinishGathering,
                                             object: query, queue: .main) { [weak self] _ in

@@ -1,5 +1,7 @@
 import { useState } from 'react';
 import { isMobilePlatform } from '@/lib/platform';
+import { settleOwedWritesFor } from '@/lib/autosaveFlush';
+import { safeInvoke } from '@/lib/ipc';
 import { join } from '@tauri-apps/api/path';
 import { open } from '@tauri-apps/plugin-dialog';
 import {
@@ -24,20 +26,6 @@ interface BulkExportModalProps {
   onClose: () => void;
 }
 
-/**
- * Bulk export modal triggered from the sidebar's `BulkActionBar`. Lets the
- * user pick a format (Markdown / PDF / Plaintext), choose a destination
- * folder, and writes one file per selected note into that folder.
- *
- * Implementation note (intentional scope choice):
- *   We loop on the frontend instead of bundling the result into a ZIP.
- *   JSZip is not currently in the dependency tree — adding it would push
- *   us closer to the 420 KB / 120 KB gz app-bundle budget — and the
- *   existing backend `export_notes` command exports the *entire* vault,
- *   not a subset. The path of least resistance that doesn't require a
- *   new Rust command is to write the files directly into a user-chosen
- *   folder, which is what this component does.
- */
 export function BulkExportModal({ isOpen, onClose }: BulkExportModalProps) {
   const [format, setFormat] = useState<BulkFormat>('markdown');
   const [busy, setBusy] = useState(false);
@@ -53,6 +41,11 @@ export function BulkExportModal({ isOpen, onClose }: BulkExportModalProps) {
     const targets: NoteFile[] = allNotes.filter((n) => selectedIds.has(n.path));
     if (targets.length === 0) {
       onClose();
+      return;
+    }
+
+    if (targets.some((note) => note.isLocked)) {
+      toast.error('Unlock the selected notes before exporting');
       return;
     }
 
@@ -88,19 +81,26 @@ export function BulkExportModal({ isOpen, onClose }: BulkExportModalProps) {
       // User cancelled.
       return;
     }
+    try {
+      await settleOwedWritesFor('Export');
+    } catch (error) {
+      toast.error(String(error));
+      return;
+    }
     const folder = destDir;
     setBusy(true);
 
-    // Sanitize a note path/name into a safe per-platform filename stem. The
-    // stem is built from the folder-relative path, not the basename: the
-    // destination is one flat folder, so two selected notes named `roadmap.md`
-    // in different folders would otherwise export onto each other.
+    const used = new Set<string>();
     const safeStem = (note: NoteFile): string => {
-      const raw = noteFileBackendPath(note).replace(/\.md$/, '');
-      // Drop folder separators and characters that confuse common filesystems.
-      // We intentionally keep unicode letters/digits — the user picked the
-      // names, and the OS dialogs handle them fine.
-      return raw.replace(/[\\/:*?"<>|]/g, '_');
+      const base = noteFileBackendPath(note)
+        .replace(/\.md$/, '')
+        .replace(/[\\/:*?"<>|]/g, '_');
+      let stem = base;
+      for (let suffix = 2; used.has(stem.normalize().toLowerCase()); suffix++) {
+        stem = `${base} (${suffix})`;
+      }
+      used.add(stem.normalize().toLowerCase());
+      return stem;
     };
 
     let succeeded = 0;
@@ -119,6 +119,8 @@ export function BulkExportModal({ isOpen, onClose }: BulkExportModalProps) {
       try {
         const extension = format === 'markdown' ? 'md' : format === 'plaintext' ? 'txt' : 'pdf';
         const destination = await join(folder, `${stem}.${extension}`);
+        const category = note.isWeekly ? 'weekly' : note.isDaily ? 'daily' : 'notes';
+        await safeInvoke('check_bulk_export', { path: `${category}/${backendPath}`, destination });
         if (format === 'markdown') {
           await exportSingleNote(
             backendPath,
@@ -163,7 +165,7 @@ export function BulkExportModal({ isOpen, onClose }: BulkExportModalProps) {
     if (failures.length === 0) {
       toast.success(`Exported ${succeeded} note${succeeded === 1 ? '' : 's'}`);
     } else if (succeeded === 0) {
-      toast.error(`Failed to export ${failures.length} note${failures.length === 1 ? '' : 's'}`);
+      toast.error(`Skipped ${failures.length}. Check for locked notes or existing files.`);
     } else {
       toast.error(`Exported ${succeeded}, failed ${failures.length}`);
     }
@@ -196,8 +198,8 @@ export function BulkExportModal({ isOpen, onClose }: BulkExportModalProps) {
         </div>
         <p className="text-xs mb-4" style={{ color: 'var(--text-muted)' }}>
           {isMobilePlatform()
-            ? 'Save the selected Markdown notes as a ZIP archive. Folder paths are preserved.'
-            : "You'll be asked for a destination folder next. One file is written per note."}
+            ? 'Save Markdown notes and folders in a ZIP. Images are excluded.'
+            : "You'll be asked for a destination folder next. Existing files are skipped."}
         </p>
 
         {!isMobilePlatform() && (

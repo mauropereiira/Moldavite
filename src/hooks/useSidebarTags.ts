@@ -1,17 +1,20 @@
 /**
  * Sidebar tag aggregation and filtering over unlocked note content.
- * Content is cached by note path until its modification time changes or a save
+ * Tags are cached by note path until its modification time changes or a save
  * or watcher event marks it stale (`markNoteTagsStale`), locked
  * notes and notes still in iCloud are never read (a read must not start a
  * download), and selected-tag filtering uses AND semantics while the tag
  * feature is enabled.
  */
 
-import { useEffect, useRef } from 'react';
+import { useEffect, useMemo, useRef } from 'react';
 import { normalizeTag, extractTags, readNoteSnapshot, noteFileBackendPath } from '@/lib';
 import { isNotDownloadedError } from '@/lib/cloudNotes';
-import { markNoteTagsStale, takeNoteTagsStale, useSettingsStore, useTagStore } from '@/stores';
+import { takeNoteTagsStale, useForgeStore, useSettingsStore, useTagStore } from '@/stores';
 import type { NoteFile } from '@/types';
+
+type TagCache = Map<string, { modifiedAt?: number; tags: string[] }>;
+const scans = new WeakMap<Map<string, number>, { forge: string | null; cache: TagCache }>();
 
 /**
  * Reads every unlocked note (results cached in-memory per path and modification time),
@@ -23,17 +26,29 @@ export function useSidebarTags(notes: NoteFile[]) {
   const { tagsEnabled } = useSettingsStore();
   const { selectedTags, setAllTags, setSelectedTag } = useTagStore();
 
-  const noteContentCacheRef = useRef<
-    Map<string, { modifiedAt?: number; content: string; tags: string[] }>
-  >(new Map());
+  const forge = useForgeStore((state) => state.active);
+  const refreshHashes = useRef(new WeakMap<string[], string>());
+  const cache = useMemo<TagCache>(() => {
+    const scan = scans.get(useTagStore.getState().allTags);
+    return scan?.forge === forge ? scan.cache : new Map();
+  }, [forge]);
+  const readablePaths = useMemo(
+    () =>
+      new Set(
+        !tagsEnabled
+          ? []
+          : notes.filter((note) => !note.isLocked && !note.notDownloaded).map((note) => note.path)
+      ),
+    [notes, tagsEnabled]
+  );
 
-  const getNoteTags = (notePath: string): string[] => {
-    return noteContentCacheRef.current.get(notePath)?.tags ?? [];
-  };
+  const getNoteTags = (notePath: string): string[] =>
+    readablePaths.has(notePath) ? (cache.get(notePath)?.tags ?? []) : [];
 
   // Aggregate tags from all notes (only when tags are enabled).
   useEffect(() => {
     if (!tagsEnabled) {
+      cache.clear();
       setAllTags(new Map());
       setSelectedTag(null);
       return;
@@ -43,21 +58,17 @@ export function useSidebarTags(notes: NoteFile[]) {
 
     const run = async () => {
       const tags = new Map<string, number>();
-      const readablePaths = new Set(
-        notes.filter((note) => !note.isLocked && !note.notDownloaded).map((note) => note.path)
-      );
-      for (const path of noteContentCacheRef.current.keys()) {
-        if (!readablePaths.has(path)) noteContentCacheRef.current.delete(path);
+      scans.set(useTagStore.getState().allTags, { forge, cache });
+      for (const path of cache.keys()) {
+        if (!readablePaths.has(path)) cache.delete(path);
       }
       for (const note of notes) {
         if (cancelled) return;
-        if (note.isLocked || note.notDownloaded) continue;
-        const cached = noteContentCacheRef.current.get(note.path);
-        let noteTags = cached?.tags ?? [];
-        const stale = takeNoteTagsStale(note.path);
-        let content =
-          !stale && cached?.modifiedAt === note.modifiedAt ? cached?.content : undefined;
-        if (content === undefined) {
+        if (!readablePaths.has(note.path)) continue;
+        const cached = cache.get(note.path);
+        let noteTags = cached?.tags;
+        if (takeNoteTagsStale(note.path) || !noteTags || cached?.modifiedAt !== note.modifiedAt) {
+          cache.delete(note.path);
           try {
             // Snapshot read: tag scanning must not adopt the note's save
             // baseline, or a later save could overwrite an external edit
@@ -67,19 +78,15 @@ export function useSidebarTags(notes: NoteFile[]) {
               note.isDaily || false,
               note.isWeekly || false
             );
-            // A newer scan owns the cache once this one is cancelled: this
-            // read may predate the write that cancelled it.
-            if (cancelled) {
-              if (stale) markNoteTagsStale(note.path);
-              return;
-            }
-            content = snapshot.content;
-            noteTags = cached?.content === content ? cached.tags : extractTags(content);
-            noteContentCacheRef.current.set(note.path, {
-              modifiedAt: note.modifiedAt,
-              content,
-              tags: noteTags,
-            });
+            if (cancelled) return;
+            noteTags =
+              cached &&
+              snapshot.contentHash &&
+              refreshHashes.current.get(cached.tags) === snapshot.contentHash
+                ? cached.tags
+                : extractTags(snapshot.content);
+            if (cached) refreshHashes.current.set(noteTags, snapshot.contentHash);
+            cache.set(note.path, { modifiedAt: note.modifiedAt, tags: noteTags });
           } catch (error) {
             if (isNotDownloadedError(error)) continue;
             console.error('[Sidebar] Failed to read note for tags:', note.name);
@@ -91,6 +98,7 @@ export function useSidebarTags(notes: NoteFile[]) {
         }
       }
       if (cancelled) return;
+      scans.set(tags, { forge, cache });
       setAllTags(tags);
       // Only a finished scan can say a tag is gone; earlier, a tag just tapped would be cleared.
       const { selectedTag } = useTagStore.getState();
@@ -102,7 +110,7 @@ export function useSidebarTags(notes: NoteFile[]) {
     return () => {
       cancelled = true;
     };
-  }, [notes, setAllTags, setSelectedTag, tagsEnabled]);
+  }, [cache, forge, notes, readablePaths, setAllTags, setSelectedTag, tagsEnabled]);
 
   // Filter notes by the user's selected-tag set (AND semantics).
   // Not wrapped in useMemo — React Compiler handles the equivalent
@@ -110,8 +118,7 @@ export function useSidebarTags(notes: NoteFile[]) {
   const filterByTag = (list: NoteFile[]): NoteFile[] => {
     if (selectedTags.length === 0) return list;
     return list.filter((note) => {
-      const tags = noteContentCacheRef.current.get(note.path)?.tags;
-      if (!tags) return false;
+      const tags = getNoteTags(note.path);
       return selectedTags.every((tag) => tags.includes(normalizeTag(tag)));
     });
   };

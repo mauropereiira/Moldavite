@@ -249,6 +249,49 @@ fn collision_free_restore_name(
     ))
 }
 
+fn reject_interrupted_lock(path: &std::path::Path) -> Result<(), String> {
+    let plain = if path.extension().is_some_and(|ext| ext == "locked") {
+        path.with_extension("")
+    } else {
+        path.to_owned()
+    };
+    if plain.extension().is_some_and(|ext| ext == "md")
+        && plain.is_file()
+        && super::notes::has_locked_sibling(&plain)
+    {
+        return Err(
+            "Both copies of this note exist. Please unlock it once before moving it.".into(),
+        );
+    }
+    Ok(())
+}
+
+fn move_to_trash(
+    source: &std::path::Path,
+    trash_dir: &std::path::Path,
+    item: TrashedNoteMetadata,
+) -> Result<TrashedNoteMetadata, String> {
+    let trash_path = trash_item_path(trash_dir, &item);
+    validate_path_within_base(&trash_path, trash_dir)
+        .map_err(|_| "Invalid trash destination".to_string())?;
+    let path = trash_dir.join("metadata.json");
+    validate_path_within_base(&path, trash_dir)?;
+    let mut metadata = crate::persist::read_trash_metadata_at(&path)?;
+    metadata.items.push(item.clone());
+    crate::persist::write_trash_metadata_at(&path, &metadata)?;
+    if let Err(error) = fs::rename(source, &trash_path) {
+        metadata.items.pop();
+        crate::persist::write_trash_metadata_at(&path, &metadata).map_err(|rollback| {
+            format!(
+                "Failed to move {} to Trash: {error}. Failed to undo the Trash entry: {rollback}",
+                source.display()
+            )
+        })?;
+        return Err(format!("Failed to move to trash: {error}"));
+    }
+    Ok(item)
+}
+
 #[allow(clippy::too_many_arguments)]
 fn trash_note_on_disk(
     source_dir: &std::path::Path,
@@ -272,6 +315,7 @@ fn trash_note_on_disk(
     let mut source_path = source_dir.join(filename);
     validate_path_within_base(&source_path, source_dir)
         .map_err(|_| "Invalid filename".to_string())?;
+    reject_interrupted_lock(&source_path)?;
     // Callers address a locked note by its plaintext name, but it exists on
     // disk only as `<name>.md.locked`. The ciphertext moves as it is, under
     // that spelling, so a restore puts it back locked.
@@ -289,22 +333,20 @@ fn trash_note_on_disk(
         return Err("Note does not exist".to_string());
     }
 
-    let trash_path = trash_dir.join(trash_item_filename(id, &filename));
-    validate_path_within_base(&trash_path, trash_dir)
-        .map_err(|_| "Invalid trash destination".to_string())?;
-    fs::rename(&source_path, &trash_path)
-        .map_err(|error| format!("Failed to move to trash: {error}"))?;
-
-    Ok(TrashedNoteMetadata {
-        id: id.to_string(),
-        filename: filename.clone(),
-        original_path: filename,
-        is_daily,
-        is_weekly,
-        is_folder: false,
-        contained_files: Vec::new(),
-        trashed_at,
-    })
+    move_to_trash(
+        &source_path,
+        trash_dir,
+        TrashedNoteMetadata {
+            id: id.to_string(),
+            filename: filename.clone(),
+            original_path: filename,
+            is_daily,
+            is_weekly,
+            is_folder: false,
+            contained_files: Vec::new(),
+            trashed_at,
+        },
+    )
 }
 
 #[tauri::command]
@@ -327,7 +369,7 @@ pub(crate) fn trash_note(
     ensure_trash_dir()?;
 
     let trash_dir = get_trash_dir()?;
-    let item = trash_note_on_disk(
+    trash_note_on_disk(
         &source_dir,
         &trash_dir,
         &filename,
@@ -337,10 +379,6 @@ pub(crate) fn trash_note(
         &id,
         chrono::Utc::now().timestamp(),
     )?;
-
-    let mut metadata = read_trash_metadata()?;
-    metadata.items.push(item);
-    write_trash_metadata(&metadata)?;
 
     index.remove_note(&crate::semantic::note_rel_path(
         &filename, is_daily, is_weekly,
@@ -555,7 +593,9 @@ fn reindex_folder(dir: &std::path::Path, rel_dir: &str, index: &BacklinksIndex) 
         };
         if path.is_dir() {
             reindex_folder(&path, &format!("{rel_dir}/{name}"), index);
-        } else if path.extension().and_then(|s| s.to_str()) == Some("md") {
+        } else if path.extension().and_then(|s| s.to_str()) == Some("md")
+            && !super::notes::has_locked_sibling(&path)
+        {
             let content = fs::read_to_string(&path).unwrap_or_default();
             index.update_note(&format!("{rel_dir}/{name}"), &content);
         }
@@ -754,23 +794,20 @@ fn trash_folder_on_disk(
         .and_then(|s| s.to_str())
         .unwrap_or(path)
         .to_string();
-    let trash_filename = trash_item_filename(id, path);
-    let trash_path = trash_dir.join(&trash_filename);
-    validate_path_within_base(&trash_path, trash_dir)
-        .map_err(|_| "Invalid trash destination".to_string())?;
-    fs::rename(&source_path, &trash_path)
-        .map_err(|e| format!("Failed to move folder to trash: {}", e))?;
-
-    Ok(TrashedNoteMetadata {
-        id: id.to_string(),
-        filename: folder_name,
-        original_path: path.to_string(),
-        is_daily: false,
-        is_weekly: false,
-        is_folder: true,
-        contained_files,
-        trashed_at,
-    })
+    move_to_trash(
+        &source_path,
+        trash_dir,
+        TrashedNoteMetadata {
+            id: id.to_string(),
+            filename: folder_name,
+            original_path: path.to_string(),
+            is_daily: false,
+            is_weekly: false,
+            is_folder: true,
+            contained_files,
+            trashed_at,
+        },
+    )
 }
 
 #[tauri::command]
@@ -796,10 +833,6 @@ pub(crate) fn trash_folder(
         .iter()
         .map(|rel| format!("notes/{}/{}", path, rel))
         .collect();
-
-    let mut metadata = read_trash_metadata()?;
-    metadata.items.push(item.clone());
-    write_trash_metadata(&metadata)?;
 
     for path in &semantic_paths {
         index.remove_note(path);
@@ -885,6 +918,8 @@ fn restore_note_from_folder_on_disk(
     let note_path_in_trash = trash_folder_path.join(note_filename);
     validate_path_within_base(&note_path_in_trash, trash_folder_path)
         .map_err(|_| "Invalid note filename".to_string())?;
+    reject_interrupted_lock(&note_path_in_trash)
+        .map_err(|_| "Restore the whole folder, then unlock this note once.".to_string())?;
     if !note_path_in_trash.exists() {
         return Err("Note not found in trashed folder".to_string());
     }
@@ -933,6 +968,95 @@ mod tests {
     use super::*;
     use std::collections::HashSet;
     use std::path::PathBuf;
+
+    #[test]
+    fn safety_folder_restore_keeps_both_forms_together() {
+        let tmp = TempDir::new("folder-twin");
+        let folder = tmp.0.join("trash/Work");
+        fs::create_dir(&folder).unwrap();
+        for name in ["plan.md", "plan.md.locked"] {
+            fs::write(folder.join(name), "keep").unwrap();
+        }
+        for name in ["plan.md", "plan.md.locked"] {
+            assert!(
+                restore_note_from_folder_on_disk(&folder, &tmp.0.join("notes"), "Work", name)
+                    .is_err()
+            );
+        }
+    }
+
+    #[test]
+    fn safety_failed_move_leaves_no_trash_record() {
+        let tmp = TempDir::new("trash-rollback");
+        let trash = tmp.0.join("trash");
+        let missing = tmp.0.join("notes/missing.md");
+        let record = item("1".into(), "missing.md".into(), 0);
+        assert!(move_to_trash(&missing, &trash, record).is_err());
+        assert!(
+            crate::persist::read_trash_metadata_at(&trash.join("metadata.json"))
+                .unwrap()
+                .items
+                .is_empty()
+        );
+    }
+
+    #[test]
+    fn safety_metadata_read_failure_keeps_the_note_in_place() {
+        let tmp = TempDir::new("metadata-read");
+        let notes = tmp.0.join("notes");
+        let trash = tmp.0.join("trash");
+        fs::create_dir(trash.join("metadata.json")).unwrap();
+        fs::write(notes.join("plan.md"), "keep").unwrap();
+        assert!(
+            trash_note_on_disk(&notes, &trash, "plan.md", false, false, false, "1", 0).is_err()
+        );
+        assert_eq!(fs::read_to_string(notes.join("plan.md")).unwrap(), "keep");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn safety_metadata_write_failure_keeps_the_folder_in_place() {
+        let tmp = TempDir::new("metadata-write");
+        let notes = tmp.0.join("notes");
+        let trash = tmp.0.join("trash");
+        let target = tmp.0.join("target.json");
+        fs::write(&target, r#"{"items":[]}"#).unwrap();
+        std::os::unix::fs::symlink(&target, trash.join("metadata.json")).unwrap();
+        fs::create_dir(notes.join("Work")).unwrap();
+        fs::write(notes.join("Work/plan.md"), "keep").unwrap();
+        assert!(trash_folder_on_disk(&notes, &trash, "Work", "1", 0).is_err());
+        assert_eq!(
+            fs::read_to_string(notes.join("Work/plan.md")).unwrap(),
+            "keep"
+        );
+    }
+
+    #[test]
+    fn safety_reindex_omits_interrupted_locks() {
+        let tmp = TempDir::new("reindex-twin");
+        let notes = tmp.0.join("notes");
+        fs::write(notes.join("plan.md"), "private [[target]]").unwrap();
+        fs::write(notes.join("plan.md.locked"), "locked").unwrap();
+        let index = BacklinksIndex::new();
+        reindex_folder(&notes, "notes", &index);
+        assert!(index.get("target.md", "target").is_empty());
+    }
+
+    #[test]
+    fn safety_trash_refuses_either_form_of_an_interrupted_lock() {
+        let tmp = TempDir::new("trash-twin");
+        let notes = tmp.0.join("notes");
+        let trash = tmp.0.join("trash");
+        fs::write(notes.join("plan.md"), "private").unwrap();
+        fs::write(notes.join("plan.md.locked"), "locked").unwrap();
+        for name in ["plan.md", "plan.md.locked"] {
+            let result = trash_note_on_disk(&notes, &trash, name, false, false, false, "1", 0);
+            assert!(result.unwrap_err().contains("unlock"));
+        }
+        assert!(notes.join("plan.md").is_file());
+        assert!(notes.join("plan.md.locked").is_file());
+        assert_eq!(fs::read_dir(trash).unwrap().count(), 0);
+    }
 
     struct TempDir(PathBuf);
     impl TempDir {
@@ -1307,7 +1431,8 @@ mod tests {
         let restored_day =
             restore_item_on_disk(&trash, &daily, &tmp.0.join("weekly"), &notes, &day).unwrap();
         assert_eq!(restored_day, daily.join("2026-09-23.md.locked"));
-        assert_eq!(fs::read_dir(&trash).unwrap().count(), 0);
+        assert!(!trash_item_path(&trash, &standalone).is_file());
+        assert!(!trash_item_path(&trash, &day).is_file());
     }
 
     #[test]

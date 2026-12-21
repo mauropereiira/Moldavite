@@ -181,7 +181,22 @@ fn deliver<R: Runtime>(app: &AppHandle<R>, request: DeepLinkRequest) {
     }
 }
 
+#[cfg(desktop)]
+pub(crate) fn route_second_launch<R: Runtime>(
+    app: &AppHandle<R>,
+    argv: &[String],
+    cwd: &std::path::Path,
+) {
+    if argv.len() <= 1 {
+        focus_main_window(app);
+    } else {
+        route_paths(app, loose_files::file_args(argv, cwd));
+    }
+}
+
 fn focus_main_window<R: Runtime>(app: &AppHandle<R>) {
+    #[cfg(all(test, desktop, not(windows)))]
+    tests::FOCUS.set(true);
     #[cfg(desktop)]
     if let Some(window) = app.get_webview_window("main") {
         let _ = window.show();
@@ -240,6 +255,7 @@ where
     S: AsRef<str>,
 {
     let mut paths = Vec::new();
+    let mut accepted = false;
     for url in urls {
         let url = url.as_ref();
 
@@ -265,6 +281,10 @@ where
         };
 
         deliver(app, request);
+        accepted = true;
+    }
+    if accepted {
+        focus_main_window(app);
     }
     if !paths.is_empty() {
         route_paths(app, paths);
@@ -295,6 +315,36 @@ mod tests {
         note_path_from_url, plugin_id_from_url, request_from_url, DeepLinkRequest,
         PendingDeepLinks, MAX_PENDING_DEEP_LINKS,
     };
+
+    #[cfg(all(desktop, not(windows)))]
+    thread_local! {
+        pub(super) static FOCUS: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    }
+
+    #[cfg(all(desktop, not(windows)))]
+    #[test]
+    fn second_launch_without_arguments_restores_the_window() {
+        let app = tauri::test::mock_app();
+        FOCUS.set(false);
+        super::route_second_launch(app.handle(), &["moldavite".into()], &std::env::temp_dir());
+        assert!(FOCUS.get());
+    }
+
+    #[cfg(all(desktop, not(windows)))]
+    #[test]
+    fn only_accepted_links_restore_the_window() {
+        use tauri::Manager;
+        let app = tauri::test::mock_app();
+        app.manage(PendingDeepLinks::default());
+        FOCUS.set(false);
+        super::route_urls(app.handle(), ["moldavite://plugin/../bad"]);
+        assert!(!FOCUS.get());
+        for url in ["moldavite://note/Read.md", "moldavite://plugin/clipper"] {
+            FOCUS.set(false);
+            super::route_urls(app.handle(), [url]);
+            assert!(FOCUS.get(), "{url}");
+        }
+    }
 
     #[test]
     fn routes_only_the_plugin_install_shape() {

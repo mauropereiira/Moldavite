@@ -298,6 +298,28 @@ fn update_backlinks(index: &BacklinksIndex, root: &Path, rel: &str, path: &Path)
     }
 }
 
+/// Note folders the watcher has seen on disk. Windows reports a folder as
+/// modified on every save inside it, so only a folder that appeared or went
+/// away is worth a note-list refresh.
+#[derive(Debug, Default)]
+struct KnownFolders(HashSet<String>);
+
+impl KnownFolders {
+    fn membership_changed(&mut self, root: &Path, rel: &str) -> bool {
+        let path = root.join(rel);
+        if path.is_dir() {
+            return self.0.insert(rel.to_string());
+        }
+        if path.is_file() {
+            return false;
+        }
+        let prefix = format!("{rel}/");
+        self.0
+            .retain(|known| known != rel && !known.starts_with(&prefix));
+        true
+    }
+}
+
 /// Index one debounced event under the Forge. Returns the path the frontend
 /// should hear about, if any.
 fn apply_forge_event(
@@ -306,6 +328,7 @@ fn apply_forge_event(
     recent: &RecentWrites,
     backlinks: Option<&BacklinksIndex>,
     stale: &mut Vec<String>,
+    known: &mut KnownFolders,
 ) -> Option<String> {
     let rel = rel_path(root, path)?;
     let folder = is_note_folder(&rel);
@@ -316,9 +339,7 @@ fn apply_forge_event(
         return None;
     }
     stale.extend(index_external_change(root, &rel, backlinks));
-    // Windows can report a note's folder as modified on each save, so emitting
-    // folder events could refresh the note list after every autosave there.
-    (!folder).then_some(rel)
+    (!folder || known.membership_changed(root, &rel)).then_some(rel)
 }
 
 /// Index one debounced batch under the Forge and log, for the Timeline, what
@@ -329,13 +350,19 @@ fn apply_forge_batch(
     paths: &[PathBuf],
     recent: &RecentWrites,
     backlinks: Option<&BacklinksIndex>,
+    known: &mut KnownFolders,
 ) -> (Vec<String>, Vec<String>) {
     let mut stale = Vec::new();
     let changed: Vec<String> = paths
         .iter()
-        .filter_map(|path| apply_forge_event(root, path, recent, backlinks, &mut stale))
+        .filter_map(|path| apply_forge_event(root, path, recent, backlinks, &mut stale, known))
         .collect();
-    crate::activity_log::outside_changes_in(root, changed.clone());
+    let notes = changed
+        .iter()
+        .filter(|rel| !is_note_folder(rel))
+        .cloned()
+        .collect();
+    crate::activity_log::outside_changes_in(root, notes);
     (changed, stale)
 }
 
@@ -379,6 +406,7 @@ pub fn spawn(app: AppHandle, recent: Arc<RecentWrites>) -> Result<WatcherHandle,
             // Hold the debouncer for the lifetime of this thread so it keeps
             // running. When the thread exits (on shutdown) it drops.
             let _debouncer = debouncer;
+            let mut known = KnownFolders::default();
             loop {
                 // Wake up periodically so the stop signal can break the loop
                 // even when no fs events arrive.
@@ -423,6 +451,7 @@ pub fn spawn(app: AppHandle, recent: Arc<RecentWrites>) -> Result<WatcherHandle,
                     &forge_paths,
                     &recent_for_thread,
                     backlinks.as_deref().map(Arc::as_ref),
+                    &mut known,
                 );
                 for rel in changed {
                     let payload = ForgeChange {
@@ -558,6 +587,7 @@ mod tests {
             &[root.join("notes/mine.md"), root.join("notes/theirs.md")],
             &recent,
             None,
+            &mut KnownFolders::default(),
         );
         assert_eq!(changed, vec!["notes/theirs.md".to_string()]);
         let logged: Vec<(String, String)> = crate::activity_log::page(root, None, None, 10)
@@ -928,6 +958,7 @@ mod tests {
             &recent,
             None,
             &mut stale,
+            &mut KnownFolders::default(),
         );
         svc.notes_changed_in(stale, root.to_path_buf());
         wait_for(|| indexed() == ["notes/agent.md"]);
@@ -940,6 +971,7 @@ mod tests {
             &recent,
             None,
             &mut stale,
+            &mut KnownFolders::default(),
         );
         svc.notes_changed_in(stale, root.to_path_buf());
         wait_for(|| indexed().is_empty());
@@ -991,6 +1023,46 @@ mod tests {
         crate::search_index::delete_for(root);
     }
 
+    #[test]
+    fn a_folder_that_appears_or_goes_away_reaches_the_frontend_once() {
+        let tmp = TempDir::new("folder-membership");
+        let root = tmp.path();
+        write_note(root, "notes/Old/one.md", "seed");
+        let recent = RecentWrites::new();
+        let mut known = KnownFolders::default();
+        let mut batch = |paths: &[&str]| {
+            let paths: Vec<PathBuf> = paths.iter().map(|rel| root.join(rel)).collect();
+            apply_forge_batch(root, &paths, &recent, None, &mut known).0
+        };
+
+        fs::rename(root.join("notes/Old"), root.join("notes/New")).unwrap();
+        assert_eq!(
+            batch(&["notes/Old", "notes/New"]),
+            ["notes/Old", "notes/New"]
+        );
+        // Windows reports the folder again on every save inside it.
+        write_note(root, "notes/New/two.md", "seed");
+        assert_eq!(
+            batch(&["notes/New", "notes/New/two.md"]),
+            ["notes/New/two.md"]
+        );
+        assert!(batch(&["notes/New"]).is_empty());
+
+        fs::remove_dir_all(root.join("notes/New")).unwrap();
+        assert_eq!(batch(&["notes/New"]), ["notes/New"]);
+        fs::create_dir_all(root.join("notes/New")).unwrap();
+        assert_eq!(batch(&["notes/New"]), ["notes/New"]);
+
+        let logged: Vec<String> = crate::activity_log::page(root, None, None, 10)
+            .entries
+            .into_iter()
+            .map(|entry| entry.path)
+            .collect();
+        assert_eq!(logged, ["notes/New/two.md"]);
+        crate::activity_log::delete_for(root);
+        crate::search_index::delete_for(root);
+    }
+
     /// The other tests feed folder events by hand. This one lets the real
     /// backend (FSEvents, inotify or ReadDirectoryChangesW) report them, so
     /// each platform proves it delivers a path the watcher acts on.
@@ -1034,6 +1106,7 @@ mod tests {
                             &recent,
                             Some(&backlinks),
                             &mut Vec::new(),
+                            &mut KnownFolders::default(),
                         );
                     }
                 }
