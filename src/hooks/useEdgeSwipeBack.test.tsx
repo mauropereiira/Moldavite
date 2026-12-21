@@ -57,11 +57,11 @@ it('leaves fields, tables, the formatting strip and a text selection alone', () 
     '<div class="mobile-formatting-bar"><button>Bold</button></div>' +
     '<div contenteditable="true">note</div><p>words to select</p>';
   for (const selector of ['input', 'td', '.mobile-formatting-bar button', '[contenteditable]']) {
-    swipe(page.querySelector(selector)!, [6, 400], [160, 400]);
+    swipe(page.querySelector(selector) as HTMLElement, [6, 400], [160, 400]);
   }
   const range = document.createRange();
-  range.selectNodeContents(page.querySelector('p')!);
-  window.getSelection()!.addRange(range);
+  range.selectNodeContents(page.querySelector('p') as HTMLElement);
+  window.getSelection()?.addRange(range);
   swipe(page, [6, 400], [160, 400]);
   expect(onBack).not.toHaveBeenCalled();
 });
