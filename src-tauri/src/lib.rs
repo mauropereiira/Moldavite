@@ -656,6 +656,8 @@ pub fn run() {
             import_obsidian_vault,
             // Export/Import commands
             export_notes,
+            commands::export_import::check_bulk_export,
+            commands::export_import::preview_forges_folder,
             import_notes,
             export_encrypted_backup,
             import_encrypted_backup,

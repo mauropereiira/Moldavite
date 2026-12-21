@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react';
 import { useForgeStore } from '@/stores';
 import { useToast } from '@/hooks/useToast';
-import { open as openDialog } from '@tauri-apps/plugin-dialog';
+import { ForgeFolderPicker } from '@/components/settings/ForgeFolderPicker';
 import { DialogSurface } from '@/components/ui/DialogSurface';
 import { ConfirmDialog } from '@/components/ui/ConfirmDialog';
 import { isMobilePlatform } from '@/lib/platform';
@@ -14,8 +14,7 @@ interface ManageForgesModalProps {
 }
 
 export function ManageForgesModal({ isOpen, onClose }: ManageForgesModalProps) {
-  const { forges, forgesRoot, loadForges, renameForge, deleteForge, setForgesRoot } =
-    useForgeStore();
+  const { forges, forgesRoot, loadForges, renameForge, deleteForge } = useForgeStore();
   const [renamingName, setRenamingName] = useState<string | null>(null);
   const [renameValue, setRenameValue] = useState('');
   const [confirmingDelete, setConfirmingDelete] = useState<string | null>(null);
@@ -53,21 +52,6 @@ export function ManageForgesModal({ isOpen, onClose }: ManageForgesModalProps) {
       toast.success(`Forge "${name}" deleted`);
     } catch (e) {
       toast.error(`Delete failed: ${(e as Error).message}`);
-    }
-  };
-
-  const handlePickRoot = async () => {
-    try {
-      const selected = await openDialog({
-        directory: true,
-        multiple: false,
-        title: 'Pick Forges root directory',
-      });
-      if (typeof selected !== 'string') return;
-      const resolved = await setForgesRoot(selected);
-      toast.success(`Forges root set to ${resolved}`);
-    } catch (e) {
-      toast.error(`Could not set Forges root: ${(e as Error).message}`);
     }
   };
 
@@ -186,16 +170,7 @@ export function ManageForgesModal({ isOpen, onClose }: ManageForgesModalProps) {
           <SyncedForgeControl />
 
           <div className="mt-4 flex items-center justify-between">
-            {!mobile && (
-              <button
-                type="button"
-                onClick={() => void handlePickRoot()}
-                className="text-xs px-3 py-1.5 rounded border"
-                style={{ borderColor: 'var(--border-default)' }}
-              >
-                Change Forges root…
-              </button>
-            )}
+            {!mobile && <ForgeFolderPicker label="Change Forges folder…" />}
             <button
               type="button"
               onClick={onClose}

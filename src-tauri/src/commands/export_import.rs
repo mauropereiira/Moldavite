@@ -79,10 +79,19 @@ fn prepare_mobile_export(
 ) -> Result<PreparedExport, String> {
     let date = chrono::Local::now().format("%Y-%m-%d");
     let filename = match &request {
-        MobileExport::Notes => format!("moldavite-export-{date}.zip"),
+        MobileExport::Notes => format!(
+            "{}.zip",
+            crate::validation::sanitize_path_segment(
+                notes
+                    .file_name()
+                    .and_then(|s| s.to_str())
+                    .unwrap_or("Forge"),
+                "Forge"
+            )
+        ),
         MobileExport::Backup { .. } => format!("moldavite-backup-{date}.moldavite-backup"),
         MobileExport::Settings { .. } => format!("moldavite-settings-{date}.json"),
-        MobileExport::Note { path } => mobile_note_source(notes, path)?
+        MobileExport::Note { path } => export_note_source(notes, path)?
             .file_name()
             .unwrap()
             .to_string_lossy()
@@ -121,7 +130,7 @@ fn prepare_mobile_export(
             write_settings_json(&prepared.file, &json)?;
         }
         MobileExport::Note { path } => {
-            let source = mobile_note_source(notes, &path)?;
+            let source = export_note_source(notes, &path)?;
             let content = fs::read(source).map_err(|e| e.to_string())?;
             crate::persist::write_atomic(&prepared.file, &content, Some(0o600))?;
         }
@@ -129,15 +138,14 @@ fn prepare_mobile_export(
             export_selected_mobile_notes(notes, &prepared.file, &paths)?;
         }
         MobileExport::Text { path, content, .. } => {
-            mobile_note_source(notes, &path)?;
+            export_note_source(notes, &path)?;
             crate::persist::write_atomic(&prepared.file, content.as_bytes(), Some(0o600))?;
         }
     }
     Ok(prepared)
 }
 
-#[cfg(any(target_os = "ios", test))]
-fn mobile_note_source(notes: &Path, path: &str) -> Result<PathBuf, String> {
+fn export_note_source(notes: &Path, path: &str) -> Result<PathBuf, String> {
     let (category, relative) = path.split_once('/').ok_or("Invalid note path")?;
     if !matches!(category, "notes" | "daily" | "weekly")
         || !crate::validation::is_safe_existing_note_path(relative)
@@ -149,8 +157,7 @@ fn mobile_note_source(notes: &Path, path: &str) -> Result<PathBuf, String> {
     let base = notes.join(category);
     let source = base.join(relative);
     validate_path_within_base(&source, &base).map_err(|_| "Invalid note path")?;
-    let locked = source.with_extension("md.locked");
-    if locked.exists() {
+    if has_locked_twin(&source)? {
         return Err("Unlock the selected note before exporting".to_string());
     }
     if !source.is_file() {
@@ -170,7 +177,7 @@ fn export_selected_mobile_notes(
     }
     let sources = paths
         .iter()
-        .map(|path| mobile_note_source(notes, path))
+        .map(|path| export_note_source(notes, path))
         .collect::<Result<Vec<_>, _>>()?;
     let mut options = fs::OpenOptions::new();
     options.write(true).create_new(true);
@@ -181,16 +188,11 @@ fn export_selected_mobile_notes(
     }
     let file = options.open(destination).map_err(|e| e.to_string())?;
     let mut archive = zip::ZipWriter::new(file);
+    let mut inventory = Inventory::default();
     for (relative, source) in paths.iter().zip(sources) {
-        archive
-            .start_file(
-                relative,
-                SimpleFileOptions::default().unix_permissions(0o600),
-            )
-            .map_err(|e| e.to_string())?;
-        let mut input = fs::File::open(source).map_err(|e| e.to_string())?;
-        std::io::copy(&mut input, &mut archive).map_err(|e| e.to_string())?;
+        add_file(&mut archive, &mut inventory, &source, relative)?;
     }
+    inventory.mark(&mut archive, "selection")?;
     archive
         .finish()
         .map_err(|e| e.to_string())?
@@ -203,17 +205,25 @@ fn export_selected_mobile_notes(
 pub(crate) async fn export_mobile_document(
     app: tauri::AppHandle,
     request: MobileExport,
+    share: Option<bool>,
 ) -> Result<bool, String> {
     use tauri::Manager;
     use tauri_plugin_document_export::DocumentExportExt;
     let notes = get_notes_dir()?;
     let cache = app.path().app_cache_dir().map_err(|e| e.to_string())?;
     let prepared = tauri::async_runtime::spawn_blocking(move || {
+        if matches!(request, MobileExport::Notes | MobileExport::Backup { .. }) {
+            require_local_files(&notes)?;
+        }
         prepare_mobile_export(&notes, &cache, request)
     })
     .await
     .map_err(|e| e.to_string())??;
-    app.document_export().export(&prepared.file).await
+    if share.unwrap_or(false) {
+        app.document_export().share(&prepared.file).await
+    } else {
+        app.document_export().export(&prepared.file).await
+    }
 }
 
 /// Hand one note's Markdown file to the system share sheet. The staged copy
@@ -249,7 +259,8 @@ fn validated_archive_destination(notes_dir: &Path, name: &str) -> Option<(String
         return None;
     }
     let (subdir, rest) = name.split_once('/')?;
-    if !["daily", "notes", "templates", "weekly", "images"].contains(&subdir)
+    if !TREES.contains(&subdir)
+        || (cfg!(windows) && !crate::validation::is_safe_note_path(rest))
         || !crate::validation::is_safe_existing_note_path(rest)
     {
         return None;
@@ -282,156 +293,502 @@ fn ensure_import_parent(notes_dir: &Path, destination: &Path) -> Result<(), Stri
     validate_path_within_base(destination, notes_dir)
 }
 
-fn add_archive_tree<W: IoWrite + Seek>(
-    zip: &mut zip::ZipWriter<W>,
-    notes_dir: &Path,
-    subdir: &str,
-    options: SimpleFileOptions,
-) -> Result<(), String> {
-    let root = notes_dir.join(subdir);
-    if !root.is_dir() {
-        return Ok(());
-    }
-    for entry in WalkDir::new(&root)
-        .follow_links(false)
-        .into_iter()
-        .filter_entry(|entry| {
-            entry.depth() == 0 || !entry.file_name().to_string_lossy().starts_with('.')
-        })
-        .flatten()
-    {
-        if !entry.file_type().is_file()
-            || (entry.path().extension().and_then(|ext| ext.to_str()) == Some("md")
-                && entry.path().with_extension("md.locked").exists())
-        {
-            continue;
+const TREES: [&str; 5] = ["daily", "weekly", "notes", "images", "templates"];
+const MARKER: &str = "moldavite-archive.json\n";
+const MAX_BACKUP_BYTES: u64 = 512 * 1024 * 1024;
+
+#[derive(Default)]
+struct Inventory {
+    counts: ImportResult,
+    entries: usize,
+}
+
+impl Inventory {
+    fn record(&mut self, name: &str, size: u64) -> Result<(), String> {
+        self.entries += 1;
+        if self.entries > MAX_ARCHIVE_ENTRIES {
+            return Err(format!(
+                "Archive has too many entries (maximum {MAX_ARCHIVE_ENTRIES})"
+            ));
         }
-        let relative = entry
-            .path()
-            .strip_prefix(notes_dir)
-            .map_err(|_| "Failed to compute archive path".to_string())?;
-        let archive_path = relative.to_string_lossy().replace('\\', "/");
-        zip.start_file(&archive_path, options)
-            .map_err(|e| format!("Failed to add file to ZIP: {e}"))?;
-        let mut source = fs::File::open(entry.path())
-            .map_err(|e| format!("Failed to read archive source: {e}"))?;
-        std::io::copy(&mut source, zip)
-            .map_err(|e| format!("Failed to write file content: {e}"))?;
+        if size > MAX_ENTRY_UNCOMPRESSED_SIZE {
+            return Err(format!(
+                "Archive entry '{name}' exceeds per-file size limit"
+            ));
+        }
+        self.counts.bytes += size;
+        if self.counts.bytes > MAX_TOTAL_UNCOMPRESSED_SIZE {
+            return Err("Archive total uncompressed size exceeds limit".into());
+        }
+        if !name.ends_with('/') {
+            match name.split('/').next() {
+                Some("daily") => self.counts.daily_notes += 1,
+                Some("weekly") => self.counts.weekly_notes += 1,
+                Some("notes") => self.counts.standalone_notes += 1,
+                Some("templates") => self.counts.templates += 1,
+                Some("images") => self.counts.images += 1,
+                _ => return Err("Unknown Forge directory".into()),
+            }
+        }
+        Ok(())
+    }
+
+    fn mark<W: IoWrite + Seek>(
+        &self,
+        zip: &mut zip::ZipWriter<W>,
+        kind: &str,
+    ) -> Result<(), String> {
+        let marker = serde_json::json!({
+            "version": 1, "kind": kind, "appVersion": env!("CARGO_PKG_VERSION"),
+            "created": chrono::Utc::now().to_rfc3339(), "counts": self.counts, "entries": self.entries
+        });
+        zip.set_comment(format!("{MARKER}{marker}"))
+            .map_err(|e| e.to_string())
+    }
+}
+
+fn add_file<W: IoWrite + Seek>(
+    zip: &mut zip::ZipWriter<W>,
+    inventory: &mut Inventory,
+    source: &Path,
+    name: &str,
+) -> Result<(), String> {
+    let file = fs::File::open(source).map_err(|e| e.to_string())?;
+    let size = file.metadata().map_err(|e| e.to_string())?.len();
+    inventory.record(name, size)?;
+    zip.start_file(
+        name,
+        SimpleFileOptions::default()
+            .compression_method(zip::CompressionMethod::Deflated)
+            .unix_permissions(0o600),
+    )
+    .map_err(|e| e.to_string())?;
+    let written = std::io::copy(&mut file.take(size + 1), zip).map_err(|e| e.to_string())?;
+    if written != size {
+        return Err(format!("'{name}' changed during export. Try again."));
     }
     Ok(())
+}
+
+fn tree_exists(path: &Path) -> Result<bool, String> {
+    match fs::symlink_metadata(path) {
+        Ok(meta) if meta.is_dir() => Ok(true),
+        Ok(_) => Err(format!("Unsafe Forge directory: {}", path.display())),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(false),
+        Err(e) => Err(format!("Cannot inspect Forge directory: {e}")),
+    }
+}
+
+fn walk_tree(root: &Path) -> impl Iterator<Item = Result<walkdir::DirEntry, String>> {
+    WalkDir::new(root)
+        .follow_root_links(false)
+        .min_depth(1)
+        .sort_by_file_name()
+        .into_iter()
+        .map(|entry| {
+            let entry = entry.map_err(|e| format!("Cannot read Forge folder: {e}"))?;
+            if entry.file_type().is_symlink() {
+                return Err(format!("Refusing linked path: {}", entry.path().display()));
+            }
+            Ok(entry)
+        })
+}
+
+fn write_archive<W: IoWrite + Seek>(writer: W, notes: &Path) -> Result<(), String> {
+    let mut zip = zip::ZipWriter::new(writer);
+    let mut inventory = Inventory::default();
+    for category in TREES {
+        let root = notes.join(category);
+        if !tree_exists(&root)? {
+            continue;
+        }
+        for entry in WalkDir::new(&root)
+            .follow_root_links(false)
+            .min_depth(1)
+            .into_iter()
+            .filter_entry(|e| !e.file_name().to_string_lossy().starts_with('.'))
+        {
+            let entry = entry.map_err(|e| format!("Cannot read Forge folder: {e}"))?;
+            let path = entry.path();
+            let relative = path.strip_prefix(notes).map_err(|e| e.to_string())?;
+            let name = relative
+                .to_str()
+                .ok_or("Invalid UTF-8 in Forge filename")?
+                .replace(std::path::MAIN_SEPARATOR, "/");
+            if validated_archive_destination(notes, &name).is_none() {
+                return Err(format!("Unsupported archive path '{name}'"));
+            }
+            if entry.file_type().is_dir() {
+                let name = format!("{name}/");
+                inventory.record(&name, 0)?;
+                zip.add_directory(name, SimpleFileOptions::default().unix_permissions(0o700))
+                    .map_err(|e| e.to_string())?;
+            } else if entry.file_type().is_file() {
+                if path.extension().is_some_and(|ext| ext == "md") && has_locked_twin(path)? {
+                    continue;
+                }
+                add_file(&mut zip, &mut inventory, path, &name)?;
+            } else {
+                return Err(format!("Unsupported file or link '{name}'"));
+            }
+        }
+    }
+    inventory.mark(&mut zip, "forge")?;
+    zip.finish().map_err(|e| e.to_string())?;
+    Ok(())
+}
+
+fn has_locked_twin(source: &Path) -> Result<bool, String> {
+    let locked = source.with_extension("md.locked");
+    match fs::symlink_metadata(&locked) {
+        Ok(_) => Ok(true),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+            Ok(crate::cloud_forge::is_remote_name(&locked))
+        }
+        Err(e) => Err(e.to_string()),
+    }
+}
+
+fn picker_path(input: &Path, ext: &str) -> Result<PathBuf, String> {
+    let raw = input.to_str().ok_or("Invalid file path")?;
+    let path = if raw.starts_with("file:") {
+        let url = tauri::Url::parse(raw).map_err(|e| e.to_string())?;
+        if url.host_str().is_some() || url.query().is_some() || url.fragment().is_some() {
+            return Err("Choose a local file".into());
+        }
+        tauri_plugin_dialog::FilePath::Url(url)
+            .into_path()
+            .map_err(|e| e.to_string())?
+    } else {
+        input.to_owned()
+    };
+    if !path.is_absolute()
+        || !path
+            .extension()
+            .and_then(|s| s.to_str())
+            .is_some_and(|e| e.eq_ignore_ascii_case(ext))
+    {
+        return Err(format!("Choose a .{ext} file"));
+    }
+    #[cfg(target_os = "ios")]
+    {
+        let cache = dirs::cache_dir()
+            .ok_or("No Files cache")?
+            .canonicalize()
+            .map_err(|e| e.to_string())?;
+        if path.canonicalize().map_err(|e| e.to_string())?.parent() != Some(cache.as_path()) {
+            return Err("Choose a file using Files".into());
+        }
+    }
+    if !fs::symlink_metadata(&path)
+        .map_err(|e| e.to_string())?
+        .is_file()
+    {
+        return Err("Choose a regular file".into());
+    }
+    Ok(path)
+}
+
+#[derive(serde::Serialize, serde::Deserialize, PartialEq, Debug)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct Preview {
+    counts: ImportResult,
+    new_name: String,
+    current_name: String,
+    conflicts: u32,
+    current_notes: u32,
+    current_images: u32,
+    selection: bool,
+    can_replace: bool,
+    legacy: bool,
+    fingerprint: String,
+}
+
+#[derive(serde::Deserialize)]
+#[serde(tag = "mode", rename_all = "camelCase")]
+pub(crate) enum Transfer {
+    Preview,
+    New { expected: Preview },
+    Merge { expected: Preview },
+    Replace { expected: Preview },
+}
+
+#[derive(serde::Serialize, Debug)]
+#[serde(untagged)]
+pub(crate) enum Outcome {
+    Preview(Preview),
+    Imported(ImportResult),
+}
+
+fn new_forge_name(root: &Path, path: &Path) -> Result<String, String> {
+    let stem = path
+        .file_stem()
+        .and_then(|s| s.to_str())
+        .unwrap_or("Imported");
+    let clean = crate::validation::sanitize_path_segment(stem, "Imported");
+    let base = clean.chars().take(56).collect::<String>();
+    let base = if super::forges::is_valid_forge_name(&base) {
+        &base
+    } else {
+        "Imported"
+    };
+    for n in 1..=MAX_ARCHIVE_ENTRIES {
+        let name = if n == 1 {
+            base.to_string()
+        } else {
+            format!("{base} {n}")
+        };
+        if !crate::persist::name_is_taken(root, &name) && !root.join(&name).is_symlink() {
+            return Ok(name);
+        }
+    }
+    Err("No available Forge name".into())
 }
 
 fn preflight_archive<R: IoRead + Seek>(
     archive: &mut ZipArchive<R>,
-    notes_dir: &Path,
-    label: &str,
-) -> Result<(), String> {
+    notes: &Path,
+    root: &Path,
+    path: &Path,
+) -> Result<Preview, String> {
+    use sha2::{Digest, Sha256};
     if archive.len() > MAX_ARCHIVE_ENTRIES {
         return Err(format!(
-            "{label} has too many entries ({}); maximum is {}",
-            archive.len(),
-            MAX_ARCHIVE_ENTRIES
+            "Archive has too many entries (maximum {MAX_ARCHIVE_ENTRIES})"
         ));
     }
-    let mut total_uncompressed = 0_u64;
-    for index in 0..archive.len() {
-        let file = archive
-            .by_index(index)
-            .map_err(|e| format!("Failed to inspect {label} entry: {e}"))?;
-        let name = file
-            .name()
-            .map_err(|e| format!("Failed to read {label} entry name: {e}"))?;
-        if name.ends_with('/') {
+    let mut inventory = Inventory::default();
+    let mut conflicts = 0;
+    let mut has_note = false;
+    let mut fingerprint = Sha256::new();
+    fingerprint.update(notes.as_os_str().as_encoded_bytes());
+    fingerprint.update(archive.comment());
+    for i in 0..archive.len() {
+        let entry = archive.by_index(i).map_err(|e| e.to_string())?;
+        let name = entry.name().map_err(|e| e.to_string())?;
+        let bare = name.strip_suffix('/').unwrap_or(&name);
+        if entry.is_symlink()
+            || (entry.is_dir() && entry.size() != 0)
+            || entry.is_dir() != name.ends_with('/')
+        {
+            return Err(format!("Unsafe entry '{name}'"));
+        }
+        inventory.record(&name, entry.size())?;
+        fingerprint.update(name.as_bytes());
+        fingerprint.update(entry.size().to_le_bytes());
+        fingerprint.update(entry.crc32().to_le_bytes());
+        if entry.is_dir() && TREES.contains(&bare) {
             continue;
         }
-        if validated_archive_destination(notes_dir, &name).is_none() {
-            return Err(format!("{label} contains unsafe entry path '{name}'"));
+        let (category, destination) = validated_archive_destination(notes, bare)
+            .ok_or_else(|| format!("Archive contains unsafe entry path '{name}'"))?;
+        if matches!(category.as_str(), "daily" | "weekly" | "notes")
+            && (name.ends_with(".md") || name.ends_with(".md.locked"))
+        {
+            has_note = true;
         }
-        if file.size() > MAX_ENTRY_UNCOMPRESSED_SIZE {
-            return Err(format!(
-                "{label} entry '{name}' exceeds per-file size limit"
-            ));
-        }
-        total_uncompressed = total_uncompressed.saturating_add(file.size());
-        if total_uncompressed > MAX_TOTAL_UNCOMPRESSED_SIZE {
-            return Err(format!("{label} total uncompressed size exceeds limit"));
+        if !entry.is_dir() && destination_is_taken(&destination) {
+            conflicts += 1;
         }
     }
-    Ok(())
-}
-
-fn empty_import_result() -> ImportResult {
-    ImportResult {
-        daily_notes: 0,
-        standalone_notes: 0,
-        templates: 0,
-        images: 0,
+    let marker = archive.comment().strip_prefix(MARKER.as_bytes());
+    let mut selection = false;
+    if let Some(data) = marker {
+        let info: serde_json::Value = serde_json::from_slice(data).map_err(|e| e.to_string())?;
+        if info["version"] != 1 || !matches!(info["kind"].as_str(), Some("selection" | "forge")) {
+            return Err("Unsupported Moldavite archive version or type".into());
+        }
+        selection = info["kind"] == "selection";
+        if info["entries"] != inventory.entries
+            || info["counts"] != serde_json::json!(inventory.counts)
+        {
+            return Err("Incomplete Moldavite archive".into());
+        }
     }
+    let mut current_notes = 0;
+    let mut current_images = 0;
+    for category in TREES {
+        let dir = notes.join(category);
+        if !tree_exists(&dir)? {
+            continue;
+        }
+        for item in walk_tree(&dir) {
+            let item = item?;
+            if !item.file_type().is_file() {
+                continue;
+            }
+            fingerprint.update(item.path().as_os_str().as_encoded_bytes());
+            let metadata = item.metadata().map_err(|e| e.to_string())?;
+            fingerprint.update(metadata.len().to_le_bytes());
+            if let Ok(when) = metadata.modified() {
+                if let Ok(elapsed) = when.duration_since(std::time::UNIX_EPOCH) {
+                    fingerprint.update(elapsed.as_nanos().to_le_bytes());
+                }
+            }
+            if category == "images" {
+                current_images += 1;
+            } else if category != "templates" {
+                current_notes += 1;
+            }
+        }
+    }
+    Ok(Preview {
+        counts: inventory.counts,
+        conflicts,
+        current_notes,
+        current_images,
+        selection,
+        can_replace: has_note && !selection,
+        legacy: marker.is_none(),
+        new_name: new_forge_name(root, path)?,
+        current_name: notes
+            .file_name()
+            .unwrap_or_default()
+            .to_string_lossy()
+            .into_owned(),
+        fingerprint: format!("{:x}", fingerprint.finalize()),
+    })
 }
 
 fn extract_archive<R: IoRead + Seek>(
     archive: &mut ZipArchive<R>,
-    destination_root: &Path,
-    label: &str,
-    merge: bool,
-) -> Result<ImportResult, String> {
-    let mut result = empty_import_result();
-    let mut total_uncompressed = 0_u64;
-
-    for index in 0..archive.len() {
-        let mut file = archive
-            .by_index(index)
-            .map_err(|e| format!("Failed to read {label} entry: {e}"))?;
-        let name = file
-            .name()
-            .map_err(|e| format!("Failed to read {label} entry name: {e}"))?
-            .to_string();
-        if name.ends_with('/') {
+    staging: &Path,
+) -> Result<(), String> {
+    for i in 0..archive.len() {
+        let mut file = archive.by_index(i).map_err(|e| e.to_string())?;
+        let name = file.name().map_err(|e| e.to_string())?.into_owned();
+        let destination = staging.join(&name);
+        if file.is_dir() {
+            ensure_import_parent(staging, &destination.join("child"))?;
             continue;
         }
-
-        let Some((subdir, destination)) = validated_archive_destination(destination_root, &name)
-        else {
-            return Err(format!("{label} contains unsafe entry path '{name}'"));
-        };
-        if file.size() > MAX_ENTRY_UNCOMPRESSED_SIZE {
-            return Err(format!(
-                "{label} entry '{name}' exceeds per-file size limit"
-            ));
+        ensure_import_parent(staging, &destination)?;
+        if destination_is_taken(&destination) {
+            let previous = fs::read_dir(destination.parent().unwrap())
+                .map_err(|e| e.to_string())?
+                .collect::<Result<Vec<_>, _>>()
+                .map_err(|e| e.to_string())?
+                .into_iter()
+                .find(|e| {
+                    crate::wiki::same_note_name(
+                        e.file_name().to_string_lossy().trim_end_matches(".locked"),
+                        destination
+                            .file_name()
+                            .unwrap()
+                            .to_string_lossy()
+                            .trim_end_matches(".locked"),
+                    )
+                })
+                .map(|e| e.file_name().to_string_lossy().into_owned())
+                .unwrap_or_default();
+            return Err(format!("Archive paths collide: '{previous}' and '{name}'"));
         }
-        total_uncompressed = total_uncompressed.saturating_add(file.size());
-        if total_uncompressed > MAX_TOTAL_UNCOMPRESSED_SIZE {
-            return Err(format!("{label} total uncompressed size exceeds limit"));
-        }
+        let size = file.size();
+        crate::persist::write_atomic_with(&destination, Some(0o600), |out| {
+            let copied =
+                std::io::copy(&mut (&mut file).take(size + 1), out).map_err(|e| e.to_string())?;
+            if copied != size {
+                return Err(format!("Incorrect size for '{name}'"));
+            }
+            Ok(())
+        })?;
+    }
+    Ok(())
+}
 
-        ensure_import_parent(destination_root, &destination)?;
-        if merge && destination_is_taken(&destination) {
-            continue;
+fn identical_images(left: &Path, right: &Path) -> std::io::Result<bool> {
+    let mut left = fs::File::open(left)?;
+    let mut right = fs::File::open(right)?;
+    let mut a = [0u8; 8192];
+    let mut b = [0u8; 8192];
+    loop {
+        let n = left.read(&mut a)?;
+        if n == 0 {
+            return Ok(right.read(&mut b)? == 0);
         }
-
-        let mut content = Vec::new();
-        (&mut file)
-            .take(MAX_ENTRY_UNCOMPRESSED_SIZE + 1)
-            .read_to_end(&mut content)
-            .map_err(|e| format!("Failed to read file from {label}: {e}"))?;
-        if content.len() as u64 > MAX_ENTRY_UNCOMPRESSED_SIZE {
-            return Err(format!(
-                "{label} entry '{name}' exceeds per-file size limit"
-            ));
-        }
-        crate::persist::write_atomic(&destination, &content, Some(0o600))
-            .map_err(|e| format!("Failed to write imported file: {e}"))?;
-
-        match subdir.as_str() {
-            "daily" | "weekly" => result.daily_notes += 1,
-            "notes" => result.standalone_notes += 1,
-            "templates" => result.templates += 1,
-            "images" => result.images += 1,
-            _ => {}
+        right.read_exact(&mut b[..n])?;
+        if a[..n] != b[..n] {
+            return Ok(false);
         }
     }
+}
 
-    Ok(result)
+fn merge_staged(staging: &Path, notes: &Path) -> Result<ImportResult, String> {
+    let mut inventory = Inventory::default();
+    let mut publish = Vec::new();
+    for item in walk_tree(staging) {
+        let item = item?;
+        let relative = item
+            .path()
+            .strip_prefix(staging)
+            .map_err(|e| e.to_string())?;
+        let dest = notes.join(relative);
+        if item.file_type().is_file() && destination_is_taken(&dest) {
+            if relative.starts_with("images") {
+                validate_path_within_base(&dest, notes)?;
+                if fs::metadata(&dest).map_err(|e| e.to_string())?.len()
+                    != item.metadata().map_err(|e| e.to_string())?.len()
+                    || !identical_images(item.path(), &dest).map_err(|e| e.to_string())?
+                {
+                    return Err(format!(
+                        "Different image at '{}'. Import into a new Forge.",
+                        relative.display()
+                    ));
+                }
+            }
+            inventory.counts.skipped += 1;
+        } else {
+            publish.push((item, dest));
+        }
+    }
+    let images = notes.join("images");
+    publish.sort_by_key(|(_, dest)| !dest.starts_with(&images));
+    let mut written = 0;
+    let result = (|| -> Result<(), String> {
+        for (item, dest) in publish {
+            if item.file_type().is_dir() {
+                ensure_import_parent(notes, &dest.join("child"))?;
+                continue;
+            }
+            ensure_import_parent(notes, &dest)?;
+            if destination_is_taken(&dest) {
+                return Err("Destination changed during import".into());
+            }
+            fs::hard_link(item.path(), &dest).map_err(|e| e.to_string())?;
+            written += 1;
+            let name = dest
+                .strip_prefix(notes)
+                .map_err(|e| e.to_string())?
+                .to_string_lossy()
+                .replace(std::path::MAIN_SEPARATOR, "/");
+            inventory.record(&name, item.metadata().map_err(|e| e.to_string())?.len())?;
+        }
+        Ok(())
+    })();
+    result.map_err(|e| format!("Merge stopped after adding {written} files: {e}"))?;
+    Ok(inventory.counts)
+}
+
+fn preserve_templates(staging: &Path, notes: &Path) -> Result<(), String> {
+    let root = notes.join("templates");
+    if !tree_exists(&root)? {
+        return Ok(());
+    }
+    for item in walk_tree(&root) {
+        let item = item?;
+        let dest = staging.join(item.path().strip_prefix(notes).map_err(|e| e.to_string())?);
+        if item.file_type().is_dir() {
+            ensure_import_parent(staging, &dest.join("child"))?;
+        } else if !dest.is_file() {
+            ensure_import_parent(staging, &dest)?;
+            crate::persist::write_atomic_with(&dest, Some(0o600), |out| {
+                let mut file = fs::File::open(item.path()).map_err(|e| e.to_string())?;
+                std::io::copy(&mut file, out).map_err(|e| e.to_string())?;
+                Ok(())
+            })?;
+        }
+    }
+    Ok(())
 }
 
 fn destination_is_taken(destination: &Path) -> bool {
@@ -439,7 +796,7 @@ fn destination_is_taken(destination: &Path) -> bool {
         (Some(parent), Some(name)) => {
             crate::persist::name_is_taken(parent, &name.to_string_lossy())
         }
-        _ => destination.exists(),
+        _ => true,
     }
 }
 
@@ -479,54 +836,24 @@ fn create_import_staging_dir(notes_dir: &Path) -> Result<PathBuf, String> {
     Err("Failed to reserve an import staging directory".to_string())
 }
 
-fn apply_staged_templates(staging_root: &Path, notes_dir: &Path) -> Result<(), String> {
-    let source = staging_root.join("templates");
-    if !source.is_dir() {
-        return Ok(());
-    }
-
-    for entry in WalkDir::new(&source).follow_links(false).into_iter() {
-        let entry = entry.map_err(|e| format!("Failed to inspect staged template: {e}"))?;
-        if entry.file_type().is_symlink() {
-            return Err("Staged template contains a symlink".to_string());
-        }
-        if !entry.file_type().is_file() {
-            continue;
-        }
-        let relative = entry
-            .path()
-            .strip_prefix(&source)
-            .map_err(|_| "Failed to resolve staged template path".to_string())?;
-        let destination = notes_dir.join("templates").join(relative);
-        ensure_import_parent(notes_dir, &destination)?;
-        let content =
-            fs::read(entry.path()).map_err(|e| format!("Failed to read staged template: {e}"))?;
-        crate::persist::write_atomic(&destination, &content, Some(0o600))
-            .map_err(|e| format!("Failed to install staged template: {e}"))?;
-    }
-    Ok(())
-}
-
 fn rollback_swapped_subdirs(notes_dir: &Path, staging_root: &Path, swapped: &[&str]) {
     let rollback_root = staging_root.join(".rollback");
     for subdir in swapped.iter().rev() {
         let live = notes_dir.join(subdir);
         let staged = staging_root.join(subdir);
         let backup = rollback_root.join(subdir);
-        if fs::rename(&live, &staged).is_err() {
-            let _ = fs::remove_dir_all(&live);
+        if fs::rename(&live, &staged).is_ok() {
+            let _ = fs::rename(&backup, &live);
         }
-        let _ = fs::rename(&backup, &live);
     }
 }
 
 fn swap_import_subdirs(notes_dir: &Path, staging_root: &Path) -> Result<(), String> {
-    const REPLACED_SUBDIRS: [&str; 4] = ["daily", "weekly", "notes", "images"];
     let rollback_root = staging_root.join(".rollback");
     fs::create_dir(&rollback_root)
         .map_err(|e| format!("Failed to prepare import rollback directory: {e}"))?;
 
-    for subdir in REPLACED_SUBDIRS {
+    for subdir in TREES {
         let live = notes_dir.join(subdir);
         let staged = staging_root.join(subdir);
         fs::create_dir_all(&staged)
@@ -545,7 +872,7 @@ fn swap_import_subdirs(notes_dir: &Path, staging_root: &Path) -> Result<(), Stri
     }
 
     let mut swapped = Vec::new();
-    for subdir in REPLACED_SUBDIRS {
+    for subdir in TREES {
         let live = notes_dir.join(subdir);
         let staged = staging_root.join(subdir);
         let backup = rollback_root.join(subdir);
@@ -565,37 +892,218 @@ fn swap_import_subdirs(notes_dir: &Path, staging_root: &Path) -> Result<(), Stri
     Ok(())
 }
 
-fn replace_from_archive<R: IoRead + Seek>(
-    archive: &mut ZipArchive<R>,
-    notes_dir: &Path,
-    label: &str,
-) -> Result<ImportResult, String> {
-    let staging_root = create_import_staging_dir(notes_dir)?;
-    let imported = match (|| {
-        let imported = extract_archive(archive, &staging_root, label, false)?;
-        apply_staged_templates(&staging_root, notes_dir)?;
-        Ok(imported)
-    })() {
-        Ok(imported) => imported,
-        Err(error) => {
-            let _ = fs::remove_dir_all(&staging_root);
-            return Err(error);
+fn process_archive<R: IoRead + Seek>(
+    mut archive: ZipArchive<R>,
+    notes: &Path,
+    root: &Path,
+    path: &Path,
+    transfer: Option<Transfer>,
+    merge: bool,
+) -> Result<Outcome, String> {
+    let preview = preflight_archive(&mut archive, notes, root, path)?;
+    let new = matches!(transfer, Some(Transfer::New { .. }));
+    let merge = match transfer {
+        Some(Transfer::Preview) => return Ok(Outcome::Preview(preview)),
+        Some(
+            Transfer::New { ref expected }
+            | Transfer::Merge { ref expected }
+            | Transfer::Replace { ref expected },
+        ) => {
+            if *expected != preview {
+                return Err("The archive or destination changed. Preview it again.".into());
+            }
+            matches!(transfer, Some(Transfer::Merge { .. }))
         }
+        None => merge,
     };
-
-    if let Err(error) = swap_import_subdirs(notes_dir, &staging_root) {
-        return Err(format!(
-            "{error}; staged recovery data was retained for safety"
-        ));
+    if new {
+        fs::create_dir_all(root).map_err(|e| e.to_string())?;
     }
-    fs::remove_dir_all(&staging_root)
-        .map_err(|e| format!("Import completed but failed to remove staged old data: {e}"))?;
-    Ok(imported)
+    if !merge && !new && !preview.can_replace {
+        return Err("Only a Forge archive with notes can replace this Forge".into());
+    }
+    let destination = if new {
+        root.join(&preview.new_name)
+    } else {
+        notes.to_owned()
+    };
+    let staging = create_import_staging_dir(&destination)?;
+    let result = (|| {
+        extract_archive(&mut archive, &staging)?;
+        if new {
+            super::forges::scaffold_forge(&staging)?;
+            if destination.try_exists().map_err(|e| e.to_string())? || destination.is_symlink() {
+                return Err("Forge already exists. Preview again.".into());
+            }
+            fs::rename(&staging, &destination).map_err(|e| format!("Cannot publish Forge: {e}"))?;
+        } else if merge {
+            return merge_staged(&staging, notes).map(Outcome::Imported);
+        } else {
+            preserve_templates(&staging, notes)?;
+            swap_import_subdirs(notes, &staging)?;
+        }
+        Ok(Outcome::Imported(preview.counts))
+    })();
+    if result.is_err() && staging.join(".rollback").is_dir() {
+        return result.map_err(|e| format!("{e}. Staged recovery data was retained for safety."));
+    }
+    if !new || result.is_err() {
+        fs::remove_dir_all(&staging)
+            .map_err(|e| format!("Failed to clean up import staging: {e}"))?;
+    }
+    result
+}
+
+fn transfer_file(
+    notes: &Path,
+    root: &Path,
+    input: &Path,
+    password: Option<&str>,
+    transfer: Option<Transfer>,
+    merge: bool,
+) -> Result<Outcome, String> {
+    if let Some(password) = password {
+        let path = picker_path(input, "moldavite-backup")?;
+        let data = read_backup(&path, password)?;
+        let archive = ZipArchive::new(std::io::Cursor::new(data.as_slice()))
+            .map_err(|e| format!("Invalid backup: {e}"))?;
+        process_archive(archive, notes, root, &path, transfer, merge)
+    } else {
+        let path = picker_path(input, "zip")?;
+        let file = fs::File::open(&path).map_err(|e| e.to_string())?;
+        let archive = ZipArchive::new(file).map_err(|e| format!("Invalid ZIP archive: {e}"))?;
+        process_archive(archive, notes, root, &path, transfer, merge)
+    }
+}
+
+#[cfg(test)]
+fn import_notes_into(notes: &Path, path: &Path, merge: bool) -> Result<ImportResult, String> {
+    let Outcome::Imported(counts) =
+        transfer_file(notes, notes.parent().unwrap(), path, None, None, merge)?
+    else {
+        unreachable!()
+    };
+    Ok(counts)
+}
+
+#[cfg(test)]
+fn import_encrypted_backup_into(
+    notes: &Path,
+    path: &Path,
+    password: &str,
+    merge: bool,
+) -> Result<ImportResult, String> {
+    let Outcome::Imported(counts) = transfer_file(
+        notes,
+        notes.parent().unwrap(),
+        path,
+        Some(password),
+        None,
+        merge,
+    )?
+    else {
+        unreachable!()
+    };
+    Ok(counts)
+}
+
+#[tauri::command]
+pub(crate) fn check_bulk_export(path: String, destination: String) -> Result<(), String> {
+    let target = Path::new(&destination);
+    let ext = target
+        .extension()
+        .and_then(|s| s.to_str())
+        .filter(|s| matches!(*s, "pdf" | "txt" | "md"))
+        .ok_or("Invalid export extension")?;
+    validate_user_export_path(target, ext)?;
+    if destination_is_taken(target) {
+        return Err("A file with this name already exists".into());
+    }
+    export_note_source(&get_notes_dir()?, &path)?;
+    Ok(())
+}
+
+#[derive(serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct FolderPreview {
+    path: String,
+    selected_forge: Option<String>,
+    names: Vec<String>,
+    active: String,
+}
+
+#[tauri::command]
+pub(crate) fn preview_forges_folder(path: String) -> Result<FolderPreview, String> {
+    use super::forges::{validate_storage_location, StorageLocationKind};
+    let selected = Path::new(&path);
+    if cfg!(target_os = "ios") || !selected.is_absolute() || !tree_exists(selected)? {
+        return Err("Choose a local Forges folder".into());
+    }
+    let selected = validate_storage_location(
+        &selected.canonicalize().map_err(|e| e.to_string())?,
+        StorageLocationKind::ForgesRoot,
+    )?;
+    let root = if super::forges::looks_like_forge(&selected) {
+        selected.parent().ok_or("No parent folder")?
+    } else {
+        &selected
+    };
+    let root = validate_storage_location(root, StorageLocationKind::ForgesRoot)?;
+    folder_preview(&selected, &root, &crate::paths::get_active_forge_name())
+}
+
+fn folder_preview(selected: &Path, root: &Path, current: &str) -> Result<FolderPreview, String> {
+    let mut names = Vec::new();
+    for entry in fs::read_dir(root).map_err(|e| e.to_string())? {
+        let entry = entry.map_err(|e| e.to_string())?;
+        if let Some(name) = entry.file_name().to_str() {
+            if !name.starts_with('.') && super::forges::looks_like_forge(&entry.path()) {
+                names.push(name.to_string());
+            }
+        }
+    }
+    names.sort_by_key(|s| s.to_lowercase());
+    let active = if super::forges::is_valid_forge_name(current)
+        && super::forges::looks_like_forge(&root.join(current))
+    {
+        current
+    } else {
+        crate::paths::DEFAULT_FORGE_NAME
+    };
+    Ok(FolderPreview {
+        path: root.to_string_lossy().into_owned(),
+        selected_forge: (root != selected).then(|| {
+            selected
+                .file_name()
+                .unwrap_or_default()
+                .to_string_lossy()
+                .into_owned()
+        }),
+        names,
+        active: active.to_string(),
+    })
+}
+
+fn require_local_files(notes: &Path) -> Result<(), String> {
+    if crate::persist::read_config().active_synced_forge {
+        for item in crate::cloud_forge::snapshot()? {
+            if item.is_directory {
+                continue;
+            }
+            if let Some((_, file)) = validated_archive_destination(notes, &item.path) {
+                if crate::cloud_forge::is_remote_only(&file) {
+                    return Err("Download all Forge files from iCloud first.".into());
+                }
+            }
+        }
+    }
+    Ok(())
 }
 
 #[tauri::command]
 pub(crate) fn export_notes(destination: String) -> Result<String, String> {
     let notes_dir = get_notes_dir()?;
+    require_local_files(&notes_dir)?;
     let zip_path = PathBuf::from(&destination);
 
     export_notes_to(&notes_dir, &zip_path)?;
@@ -608,34 +1116,42 @@ fn export_notes_to(notes_dir: &Path, zip_path: &Path) -> Result<(), String> {
 }
 
 fn export_notes_from(notes_dir: &Path, zip_path: &Path) -> Result<(), String> {
-    crate::persist::write_atomic_with(zip_path, Some(0o600), |file| {
-        let mut zip = zip::ZipWriter::new(file);
-        let options = SimpleFileOptions::default()
-            .compression_method(zip::CompressionMethod::Deflated)
-            .unix_permissions(0o600);
-
-        for subdir in ["daily", "weekly", "notes", "templates", "images"] {
-            add_archive_tree(&mut zip, notes_dir, subdir, options)?;
-        }
-        zip.finish()
-            .map_err(|e| format!("Failed to finalize ZIP: {e}"))?;
-        Ok(())
-    })
-    .map_err(|e| format!("Failed to create ZIP file: {e}"))
+    crate::persist::write_atomic_with(zip_path, Some(0o600), |file| write_archive(file, notes_dir))
+        .map_err(|e| format!("Failed to create ZIP file: {e}"))
 }
 
 #[tauri::command]
 pub(crate) fn import_notes(
     zip_path: String,
     merge: bool,
+    transfer: Option<Transfer>,
     app: tauri::AppHandle,
     recent: tauri::State<'_, Arc<RecentWrites>>,
     index: tauri::State<'_, Arc<BacklinksIndex>>,
-) -> Result<ImportResult, String> {
-    let notes_dir = get_notes_dir()?;
-    let imported = import_notes_into(&notes_dir, Path::new(&zip_path), merge)?;
-    refresh_after_import(&app, &recent, &index, notes_dir);
-    Ok(imported)
+) -> Result<Outcome, String> {
+    if transfer.is_none() && !merge {
+        return Err("Preview the archive before replacing this Forge".into());
+    }
+    let notes = get_notes_dir()?;
+    if matches!(transfer, Some(Transfer::Replace { .. })) {
+        require_local_files(&notes)?;
+    }
+    let refresh = matches!(
+        transfer,
+        None | Some(Transfer::Merge { .. } | Transfer::Replace { .. })
+    );
+    let result = transfer_file(
+        &notes,
+        &crate::paths::get_forges_root(),
+        Path::new(&zip_path),
+        None,
+        transfer,
+        merge,
+    );
+    if refresh {
+        refresh_after_import(&app, &recent, &index, notes);
+    }
+    result
 }
 
 /// A replace import swaps note trees in by directory rename, which the watcher
@@ -649,24 +1165,6 @@ fn refresh_after_import(
     crate::commands::forges::refresh_active_forge(app, recent.clone(), index.clone(), notes_dir);
 }
 
-fn import_notes_into(
-    notes_dir: &Path,
-    zip_path: &Path,
-    merge: bool,
-) -> Result<ImportResult, String> {
-    let zip_file =
-        fs::File::open(zip_path).map_err(|e| format!("Failed to open ZIP file: {}", e))?;
-    let mut archive =
-        ZipArchive::new(zip_file).map_err(|e| format!("Failed to read ZIP archive: {}", e))?;
-
-    preflight_archive(&mut archive, notes_dir, "Archive")?;
-    if merge {
-        extract_archive(&mut archive, notes_dir, "Archive", true)
-    } else {
-        replace_from_archive(&mut archive, notes_dir, "Archive")
-    }
-}
-
 #[tauri::command]
 pub(crate) fn export_encrypted_backup(
     destination: String,
@@ -674,6 +1172,7 @@ pub(crate) fn export_encrypted_backup(
 ) -> Result<String, String> {
     let password = Zeroizing::new(password);
     let notes_dir = get_notes_dir()?;
+    require_local_files(&notes_dir)?;
     let backup_path = PathBuf::from(&destination);
     export_encrypted_backup_to(&notes_dir, &backup_path, &password)?;
     Ok(backup_path.to_string_lossy().to_string())
@@ -688,6 +1187,29 @@ fn export_encrypted_backup_to(
     export_encrypted_backup_from(notes_dir, backup_path, password)
 }
 
+struct BackupWriter<'a>(std::io::Cursor<&'a mut Vec<u8>>);
+
+impl IoWrite for BackupWriter<'_> {
+    fn write(&mut self, data: &[u8]) -> std::io::Result<usize> {
+        if self.0.position().saturating_add(data.len() as u64) > MAX_BACKUP_BYTES / 2 {
+            return Err(std::io::Error::other(
+                "Encrypted backup too large. Export a ZIP instead.",
+            ));
+        }
+        self.0.write(data)
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        self.0.flush()
+    }
+}
+
+impl Seek for BackupWriter<'_> {
+    fn seek(&mut self, position: std::io::SeekFrom) -> std::io::Result<u64> {
+        self.0.seek(position)
+    }
+}
+
 fn export_encrypted_backup_from(
     notes_dir: &Path,
     backup_path: &Path,
@@ -695,34 +1217,21 @@ fn export_encrypted_backup_from(
 ) -> Result<(), String> {
     use std::io::Cursor;
 
-    let mut zip_buffer = Cursor::new(Vec::new());
-    {
-        let mut zip = zip::ZipWriter::new(&mut zip_buffer);
-        let options = SimpleFileOptions::default()
-            .compression_method(zip::CompressionMethod::Deflated)
-            .unix_permissions(0o600);
-
-        for subdir in ["daily", "notes", "templates", "weekly", "images"] {
-            add_archive_tree(&mut zip, notes_dir, subdir, options)?;
-        }
-
-        zip.finish()
-            .map_err(|e| format!("Failed to finalize ZIP: {}", e))?;
-    }
-
-    // Both buffers hold every note in the Forge in the clear, including the
-    // locked ones. Nothing writes them to disk, but they are the longest-lived
-    // plaintext in the process, so wipe them rather than leave them for the
-    // allocator to hand out again.
-    let zip_data = Zeroizing::new(zip_buffer.into_inner());
+    let mut zip_data = Zeroizing::new(Vec::new());
+    write_archive(BackupWriter(Cursor::new(&mut zip_data)), notes_dir)?;
 
     let zip_b64 = Zeroizing::new(base64::Engine::encode(
         &base64::engine::general_purpose::STANDARD,
         zip_data.as_slice(),
     ));
+    drop(zip_data);
     let encrypted = encryption::encrypt_content(&zip_b64, password)?;
+    drop(zip_b64);
 
     let backup_content = format!("MOLDAVITE_ENCRYPTED_BACKUP_V1\n{}", encrypted);
+    if backup_content.len() as u64 > MAX_BACKUP_BYTES {
+        return Err("Encrypted backup too large. Export a ZIP instead.".into());
+    }
 
     crate::persist::write_atomic(backup_path, backup_content.as_bytes(), Some(0o600))
         .map_err(|e| format!("Failed to write backup file: {}", e))?;
@@ -734,29 +1243,49 @@ pub(crate) fn import_encrypted_backup(
     backup_path: String,
     password: String,
     merge: bool,
+    transfer: Option<Transfer>,
     app: tauri::AppHandle,
     recent: tauri::State<'_, Arc<RecentWrites>>,
     index: tauri::State<'_, Arc<BacklinksIndex>>,
-) -> Result<ImportResult, String> {
+) -> Result<Outcome, String> {
     let password = Zeroizing::new(password);
-    let notes_dir = get_notes_dir()?;
-    let imported =
-        import_encrypted_backup_into(&notes_dir, Path::new(&backup_path), &password, merge)?;
-    refresh_after_import(&app, &recent, &index, notes_dir);
-    Ok(imported)
+    if transfer.is_none() && !merge {
+        return Err("Preview the archive before replacing this Forge".into());
+    }
+    let notes = get_notes_dir()?;
+    if matches!(transfer, Some(Transfer::Replace { .. })) {
+        require_local_files(&notes)?;
+    }
+    let refresh = matches!(
+        transfer,
+        None | Some(Transfer::Merge { .. } | Transfer::Replace { .. })
+    );
+    let result = transfer_file(
+        &notes,
+        &crate::paths::get_forges_root(),
+        Path::new(&backup_path),
+        Some(&password),
+        transfer,
+        merge,
+    );
+    if refresh {
+        refresh_after_import(&app, &recent, &index, notes);
+    }
+    result
 }
 
-fn import_encrypted_backup_into(
-    notes_dir: &Path,
-    backup_path: &Path,
-    password: &str,
-    merge: bool,
-) -> Result<ImportResult, String> {
-    use std::io::Cursor;
-
-    let backup_content = fs::read_to_string(backup_path)
-        .map_err(|e| format!("Failed to read backup file: {}", e))?;
-
+fn read_backup(backup_path: &Path, password: &str) -> Result<Zeroizing<Vec<u8>>, String> {
+    let file = fs::File::open(backup_path).map_err(|e| e.to_string())?;
+    if file.metadata().map_err(|e| e.to_string())?.len() > MAX_BACKUP_BYTES {
+        return Err("Encrypted backup too large".into());
+    }
+    let mut backup_content = String::new();
+    file.take(MAX_BACKUP_BYTES + 1)
+        .read_to_string(&mut backup_content)
+        .map_err(|e| e.to_string())?;
+    if backup_content.len() as u64 > MAX_BACKUP_BYTES {
+        return Err("Encrypted backup too large".into());
+    }
     let lines: Vec<&str> = backup_content.splitn(2, '\n').collect();
     if lines.len() != 2 || lines[0] != "MOLDAVITE_ENCRYPTED_BACKUP_V1" {
         return Err("Invalid backup file format".to_string());
@@ -767,6 +1296,7 @@ fn import_encrypted_backup_into(
     // reasoning as the export side: wipe both buffers on the way out.
     let zip_b64 = Zeroizing::new(encryption::decrypt_content(encrypted, password)?);
 
+    drop(backup_content);
     let zip_data = Zeroizing::new(
         base64::Engine::decode(
             &base64::engine::general_purpose::STANDARD,
@@ -775,16 +1305,7 @@ fn import_encrypted_backup_into(
         .map_err(|e| format!("Failed to decode backup data: {}", e))?,
     );
 
-    let cursor = Cursor::new(zip_data.as_slice());
-    let mut archive =
-        ZipArchive::new(cursor).map_err(|e| format!("Failed to read backup archive: {}", e))?;
-
-    preflight_archive(&mut archive, notes_dir, "Backup")?;
-    if merge {
-        extract_archive(&mut archive, notes_dir, "Backup", true)
-    } else {
-        replace_from_archive(&mut archive, notes_dir, "Backup")
-    }
+    Ok(zip_data)
 }
 
 /// Write a settings JSON file to a user-chosen path.
@@ -807,26 +1328,16 @@ fn write_settings_json(file_path: &Path, json: &str) -> Result<(), String> {
 /// Read a settings JSON file from a user-chosen path.
 #[tauri::command]
 pub(crate) fn import_settings_json(path: String) -> Result<String, String> {
-    let file_path = Path::new(&path);
-    if !file_path.is_absolute() {
-        return Err("Path must be absolute".to_string());
-    }
-    let ext_ok = file_path
-        .extension()
-        .and_then(|s| s.to_str())
-        .is_some_and(|e| e.eq_ignore_ascii_case("json"));
-    if !ext_ok {
-        return Err("Only .json files may be read via this command".to_string());
-    }
-    // Reject symlinks.
-    let meta = fs::symlink_metadata(file_path).map_err(|e| e.to_string())?;
-    if meta.file_type().is_symlink() {
-        return Err("Refusing to read a symlinked file".to_string());
-    }
-    if meta.len() > 2 * 1024 * 1024 {
+    let file_path = picker_path(Path::new(&path), "json")?;
+    let file = fs::File::open(file_path).map_err(|e| e.to_string())?;
+    let mut json = String::new();
+    file.take(2 * 1024 * 1024 + 1)
+        .read_to_string(&mut json)
+        .map_err(|e| e.to_string())?;
+    if json.len() > 2 * 1024 * 1024 {
         return Err("Settings JSON too large".to_string());
     }
-    fs::read_to_string(file_path).map_err(|e| e.to_string())
+    Ok(json)
 }
 
 #[cfg(test)]
@@ -862,17 +1373,21 @@ mod tests {
 
     impl ExportTempDir {
         fn new(tag: &str) -> Self {
-            let path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-                .join("target")
-                .join(format!(
-                    "moldavite-export-{tag}-{}-{}",
-                    std::process::id(),
-                    std::time::SystemTime::now()
-                        .duration_since(std::time::UNIX_EPOCH)
-                        .unwrap()
-                        .as_nanos()
-                ));
-            fs::create_dir_all(&path).unwrap();
+            #[cfg(target_os = "macos")]
+            let parent = PathBuf::from("/private/tmp");
+            #[cfg(not(target_os = "macos"))]
+            let parent = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("target");
+            let path = parent.join(format!(
+                "moldavite-export-{tag}-{}-{}",
+                std::process::id(),
+                std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .unwrap()
+                    .as_nanos()
+            ));
+            #[cfg(not(target_os = "macos"))]
+            fs::create_dir_all(parent).unwrap();
+            fs::create_dir(&path).unwrap();
             Self(path)
         }
     }
@@ -1073,7 +1588,7 @@ mod tests {
             "/etc/passwd",
             "notes/missing.md",
         ] {
-            assert!(mobile_note_source(&tmp.0, path).is_err(), "{path}");
+            assert!(export_note_source(&tmp.0, path).is_err(), "{path}");
         }
         for filename in ["../outside.txt", "/tmp/outside.txt", "note.md"] {
             assert!(prepare_mobile_export(
@@ -1179,7 +1694,8 @@ mod tests {
         let result = import_notes_into(&restored, &archive, false).unwrap();
         let elapsed = started.elapsed();
         assert_eq!(result.standalone_notes, 500);
-        assert_eq!(result.daily_notes, 1);
+        assert_eq!(result.daily_notes, 0);
+        assert_eq!(result.weekly_notes, 1);
         assert_eq!(result.templates, 1);
         assert_eq!(result.images, 1);
         for i in 0..500 {
@@ -1334,6 +1850,7 @@ mod tests {
         fs::write(&archive_path, bytes).unwrap();
 
         assert!(import_notes_into(&destination, &archive_path, false).is_err());
+        assert!(import_notes_into(&destination, &archive_path, true).is_err());
         assert_eq!(
             fs::read_to_string(destination.join("notes/keep.md")).unwrap(),
             "must survive"
@@ -1398,5 +1915,9 @@ mod tests {
         assert!(error.contains("too many entries"));
         assert!(error.contains(&MAX_ARCHIVE_ENTRIES.to_string()));
         assert_eq!(fs::read_dir(destination.join("notes")).unwrap().count(), 0);
+    }
+
+    mod transfer {
+        include!("transfer_tests.rs");
     }
 }
