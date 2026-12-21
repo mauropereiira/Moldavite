@@ -1,0 +1,8 @@
+{
+  "$schema": "../gen/schemas/desktop-schema.json",
+  "identifier": "desktop-zoom",
+  "description": "Zoom hotkeys on macOS and Linux go through the webview zoom command; Windows zooms natively.",
+  "platforms": ["macOS", "linux"],
+  "windows": ["main"],
+  "permissions": ["core:webview:allow-set-webview-zoom"]
+}

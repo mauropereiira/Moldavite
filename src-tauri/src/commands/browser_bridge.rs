@@ -77,28 +77,42 @@ fn write_manifest(dir: &Path, flavor: Flavor, binary: &Path) -> Result<(), Strin
     write_atomic(&manifest_path(dir), &body, Some(0o600))
 }
 
-/// Rewrite a manifest whose `path` no longer matches the running binary — a
-/// Homebrew upgrade or a drag out of /Applications would otherwise break
-/// clipping silently. Absent manifests stay absent: pairing is the user's call.
-fn refresh_manifest_at(dir: &Path, flavor: Flavor, binary: &Path) -> Result<(), String> {
-    let manifest = manifest_path(dir);
-    if !manifest.exists() {
-        return Ok(());
-    }
-    let stale = std::fs::read_to_string(&manifest)
+fn manifest_matches(dir: &Path, flavor: Flavor, binary: &Path) -> bool {
+    std::fs::read(manifest_path(dir))
         .ok()
-        .and_then(|current| serde_json::from_str::<Value>(&current).ok())
-        .and_then(|value| {
-            value["path"]
-                .as_str()
-                .map(|path| path != binary.to_string_lossy())
-        })
-        // Unreadable or malformed means we cannot tell, so rewrite it.
-        .unwrap_or(true);
-    if stale {
+        .and_then(|bytes| serde_json::from_slice::<Value>(&bytes).ok())
+        .is_some_and(|body| body == manifest_body(flavor, binary))
+}
+
+fn refresh_manifest_at(dir: &Path, flavor: Flavor, binary: &Path) -> Result<(), String> {
+    if manifest_path(dir).exists() && !manifest_matches(dir, flavor, binary) {
         write_manifest(dir, flavor, binary)?;
     }
     Ok(())
+}
+
+#[cfg(any(windows, test))]
+fn refresh_windows_manifest(
+    dir: &Path,
+    flavor: Flavor,
+    binary: &Path,
+    registered: Option<&Path>,
+) -> Result<bool, String> {
+    let Some(registered) = registered else {
+        return Ok(false);
+    };
+    if registered == manifest_path(dir) {
+        refresh_manifest_at(dir, flavor, binary)?;
+    } else if flavor == Flavor::Firefox
+        && dir
+            .parent()
+            .is_some_and(|parent| registered == manifest_path(parent))
+        && registered.is_file()
+    {
+        write_manifest(dir, flavor, binary)?;
+        return Ok(true);
+    }
+    Ok(false)
 }
 
 /// Per-user manifest directories, paired with the label the UI shows.
@@ -151,15 +165,16 @@ fn targets(home: &Path) -> Vec<(&'static str, PathBuf, Flavor)> {
 }
 
 #[cfg(target_os = "windows")]
-fn targets(home: &Path) -> Vec<(&'static str, PathBuf, Flavor)> {
-    // Windows keeps the manifest wherever we like and points at it from the
-    // registry, so all four browsers share one directory of our own.
+use windows_targets as targets;
+
+#[cfg(any(target_os = "windows", test))]
+fn windows_targets(home: &Path) -> Vec<(&'static str, PathBuf, Flavor)> {
     let dir = home.join("AppData/Roaming/Moldavite/NativeMessagingHosts");
     vec![
         ("Chrome", dir.clone(), Flavor::Chromium),
         ("Edge", dir.clone(), Flavor::Chromium),
         ("Brave", dir.clone(), Flavor::Chromium),
-        ("Firefox", dir, Flavor::Firefox),
+        ("Firefox", dir.join("Firefox"), Flavor::Firefox),
     ]
 }
 
@@ -187,6 +202,25 @@ fn registry_key(label: &str) -> String {
     format!(r"{root}\{HOST_NAME}")
 }
 
+#[cfg(windows)]
+fn registered_manifest(label: &str) -> Option<PathBuf> {
+    winreg::RegKey::predef(winreg::enums::HKEY_CURRENT_USER)
+        .open_subkey(registry_key(label))
+        .ok()?
+        .get_value::<String, _>("")
+        .ok()
+        .map(PathBuf::from)
+}
+
+#[cfg(windows)]
+fn register_manifest(label: &str, dir: &Path) -> Result<(), String> {
+    let (key, _) = winreg::RegKey::predef(winreg::enums::HKEY_CURRENT_USER)
+        .create_subkey(registry_key(label))
+        .map_err(|error| format!("Cannot write the {label} registry key: {error}"))?;
+    key.set_value("", &manifest_path(dir).to_string_lossy().to_string())
+        .map_err(|error| format!("Cannot write the {label} registry value: {error}"))
+}
+
 fn home_dir() -> Result<PathBuf, String> {
     dirs::home_dir().ok_or_else(|| "Cannot locate the home directory".to_string())
 }
@@ -198,11 +232,17 @@ fn binary_path() -> Result<PathBuf, String> {
 #[tauri::command]
 pub(crate) fn browser_bridge_status() -> Result<Vec<BridgeTarget>, String> {
     let home = home_dir()?;
+    let binary = binary_path()?;
     Ok(targets(&home)
         .into_iter()
-        .map(|(label, dir, _)| BridgeTarget {
-            label: label.to_string(),
-            connected: manifest_path(&dir).exists(),
+        .map(|(label, dir, flavor)| {
+            let connected = manifest_matches(&dir, flavor, &binary);
+            #[cfg(windows)]
+            let connected = connected && registered_manifest(label) == Some(manifest_path(&dir));
+            BridgeTarget {
+                label: label.to_string(),
+                connected,
+            }
         })
         .collect())
 }
@@ -219,17 +259,8 @@ pub(crate) fn connect_browser_bridge() -> Result<Vec<String>, String> {
         }
         write_manifest(&dir, flavor, &binary)?;
 
-        #[cfg(target_os = "windows")]
-        {
-            use winreg::enums::HKEY_CURRENT_USER;
-            use winreg::RegKey;
-
-            let (key, _) = RegKey::predef(HKEY_CURRENT_USER)
-                .create_subkey(registry_key(label))
-                .map_err(|error| format!("Cannot write the {label} registry key: {error}"))?;
-            key.set_value("", &manifest_path(&dir).to_string_lossy().to_string())
-                .map_err(|error| format!("Cannot write the {label} registry value: {error}"))?;
-        }
+        #[cfg(windows)]
+        register_manifest(label, &dir)?;
 
         connected.push(label.to_string());
     }
@@ -268,7 +299,23 @@ pub(crate) fn refresh_paired_manifests() {
         return;
     };
     for (_label, dir, flavor) in targets(&home) {
-        if let Err(error) = refresh_manifest_at(&dir, flavor, &binary) {
+        #[cfg(windows)]
+        let result = refresh_windows_manifest(
+            &dir,
+            flavor,
+            &binary,
+            registered_manifest(_label).as_deref(),
+        )
+        .and_then(|migrate| {
+            if migrate {
+                register_manifest(_label, &dir)
+            } else {
+                Ok(())
+            }
+        });
+        #[cfg(not(windows))]
+        let result = refresh_manifest_at(&dir, flavor, &binary);
+        if let Err(error) = result {
             log::warn!("[clipper] could not refresh a host manifest: {error}");
         }
     }
@@ -290,6 +337,59 @@ mod tests {
 
     fn written(dir: &Path) -> Value {
         serde_json::from_str(&std::fs::read_to_string(manifest_path(dir)).unwrap()).unwrap()
+    }
+
+    #[test]
+    fn status_rejects_a_manifest_for_another_browser() {
+        let home = temp_home("status-type");
+        let binary = home.join("moldavite.exe");
+        write_manifest(&home, Flavor::Firefox, &binary).unwrap();
+        assert!(!manifest_matches(&home, Flavor::Chromium, &binary));
+        assert!(manifest_matches(&home, Flavor::Firefox, &binary));
+        std::fs::remove_dir_all(home).unwrap();
+    }
+
+    #[test]
+    fn only_a_paired_firefox_moves_off_the_shared_windows_manifest() {
+        let home = temp_home("legacy");
+        let binary = home.join("moldavite.exe");
+        let targets = windows_targets(&home);
+        let shared = &targets[0].1;
+        let firefox = &targets[3].1;
+        write_manifest(shared, Flavor::Firefox, &binary).unwrap();
+        let refresh = |registered| {
+            refresh_windows_manifest(firefox, Flavor::Firefox, &binary, registered).unwrap()
+        };
+        let legacy = manifest_path(shared);
+        assert!(!refresh(None));
+        assert!(!refresh(Some(&binary)));
+        assert!(refresh(Some(&legacy)));
+        assert!(manifest_matches(firefox, Flavor::Firefox, &binary));
+        assert!(!refresh(Some(&manifest_path(firefox))));
+        std::fs::remove_dir_all(home).unwrap();
+    }
+
+    #[test]
+    fn windows_pairing_keeps_both_manifest_types() {
+        let home = temp_home("windows");
+        let binary = home.join("moldavite.exe");
+        for (_, dir, flavor) in windows_targets(&home) {
+            write_manifest(&dir, flavor, &binary).unwrap();
+        }
+        for (label, dir, flavor) in windows_targets(&home) {
+            assert_eq!(written(&dir), manifest_body(flavor, &binary), "{label}");
+        }
+        std::fs::remove_dir_all(home).unwrap();
+    }
+
+    #[test]
+    fn refresh_repairs_the_wrong_type_even_when_the_binary_matches() {
+        let home = temp_home("wrong-type");
+        let binary = home.join("moldavite.exe");
+        write_manifest(&home, Flavor::Firefox, &binary).unwrap();
+        refresh_manifest_at(&home, Flavor::Chromium, &binary).unwrap();
+        assert_eq!(written(&home), manifest_body(Flavor::Chromium, &binary));
+        std::fs::remove_dir_all(home).unwrap();
     }
 
     #[test]
