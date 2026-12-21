@@ -1,4 +1,14 @@
 {
+  "app": {
+    "security": {
+      "csp": "default-src 'self'; script-src 'self' blob:; worker-src 'self' blob:; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob: forge-image:; font-src 'self' data:; connect-src 'self' ipc: http://ipc.localhost https://github.com https://objects.githubusercontent.com https://raw.githubusercontent.com; frame-src 'none'; object-src 'none'; base-uri 'self'; form-action 'none'",
+      "assetProtocol": {
+        "scope": {
+          "allow": []
+        }
+      }
+    }
+  },
   "bundle": {
     "fileAssociations": null
   }

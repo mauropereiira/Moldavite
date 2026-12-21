@@ -160,6 +160,70 @@ absolute path persisted last week names a directory that no longer exists.
 the Forge path hash, so a reinstall starts a fresh index; it rebuilds by
 itself.
 
+## Forges in Files folders
+
+A Forge can also live in any folder Files offers: On My iPhone, iCloud Drive
+outside the app's container, a File Provider app (Dropbox, OneDrive, Google
+Drive), a USB drive or SD card, or an SMB share. **Open folder…** and **Create
+Forge in folder…** are in the Forge switcher and in Settings → Data → Folders,
+which also lists each picked folder with Choose again and Remove. Manage Forges
+shows the same control; it never renames or deletes a Forge it doesn't own.
+
+The layout is the desktop one, so the same Dropbox folder opens on a Mac and an
+iPhone. A picked folder (a *location*) is either one Forge (it looks like a
+Forge: `daily/`, `notes/`, `weekly/` or `templates/`) or a Forges folder, like
+the desktop Forges folder, whose Forge subfolders are listed. Open folder on a
+folder that is neither says so and points to Create Forge in folder, which
+scaffolds `<picked>/<name>` and records the picked folder as a Forges folder.
+Picking the same folder again keeps one location.
+
+`folder_forges.rs` keeps the locations in `folder-forges.json` in the app's
+data folder (0600, bookmarks base64, never in `config.json`, which Settings
+can export). Forge ids are `folder:<location>` or `folder:<location>/<Forge>`,
+where the location id is 16 random hex digits and the Forge name passes the
+usual name check, so nothing the webview sends can name another directory.
+`config.active_folder_forge` holds the open one on iOS only; on other
+platforms it's ignored. `get_notes_dir` returns its root or an error, never the
+container: a missing folder or Forge is "isn't available", with Choose the
+folder again and Use a Forge on this device on the launch screen.
+
+The Swift side (`FolderAccess.swift` in the MoldaviteCloud core) makes
+`.minimalBookmark` bookmarks, resolves them with `.withoutUI`, refreshes a
+stale one (Rust saves the new data), and keeps `startAccessingSecurityScopedResource`
+on the active location until another Forge is chosen. Other locations are
+opened just to list them. While a location is open, every note read, save and
+transaction under it goes through `NSFileCoordinator`, in the same order as
+iCloud (coordination, then the Forge lock, then the save mutex). A file its
+provider hasn't delivered fails with "This note hasn't downloaded to this
+device yet." instead of reading as empty or missing; the note list marks it,
+it opens as the placeholder, and Download runs a blocking coordinated read
+(`moldavite_folder_materialize`) that asks the provider for the bytes. Legacy
+`.name.icloud` placeholders aren't listed in a folder Forge.
+
+An `NSFilePresenter` on the active location reports coordinated changes from
+other apps; `folder_forges.rs` batches them for about 200 ms, maps them to the
+open Forge (in on-disk Unicode spelling), drops the app's own writes, updates
+keyword search and backlinks and emits `forge:changed`, so an unedited open
+note reloads in place. A presenter that loses the folder emits
+`folder:unavailable`: an error with Choose again, leaving open notes alone.
+Writers that don't coordinate (the simulator host, many network shares) are
+caught by a re-read of the open note every 3 seconds while a folder Forge is
+visible, on top of the return-to-app re-check. That re-read also notices a
+folder deleted behind the app's back and shows the same error once; an edited
+note then keeps its changes with the save-failed banner, never a "changed on
+disk" choice.
+
+Checked in the iPhone 17 simulator (iOS 26.1) with a folder in On My iPhone:
+open through the picker, edit, create, rename and lock notes (the files land in
+the folder, `.locked` included), a host write showing in the open note within
+the 3-second re-check, relaunch, a host rename the bookmark follows, a deleted
+folder giving the unavailable screen with nothing written to the container,
+and Choose the folder again restoring it under the same location.
+
+The keyword index, backlinks database, Forge lock and settings stay in the app
+container; nothing is written into the picked folder beyond what desktop
+writes into a Forge.
+
 ## Onboarding
 
 iOS uses a three-step Welcome, local Forge and touch-navigation tour, plus a
@@ -568,6 +632,9 @@ container keys follow [Apple's Info.plist reference](https://developer.apple.com
 - Finish synced-Forge mutation coordination, cross-Forge moves and account-backed
   verification. Selection and metadata listing are connected; a local, unsynced
   Forge on the phone stays the default.
+- Forges in Files folders on a real device: Dropbox, OneDrive and Google Drive
+  download on demand, a USB drive unplugged while open, an SMB share, and a
+  revoked bookmark after an app update.
 - Note content in the widget (needs an App Group), a Lock Screen widget.
 - A run on a real iPhone: selection handles and autocorrect in the editor, and
   the on-demand iCloud checks in [MOBILE_QA.md](MOBILE_QA.md#on-demand-icloud-notes-to-verify-on-a-device).

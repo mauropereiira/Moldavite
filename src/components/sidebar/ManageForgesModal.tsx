@@ -6,6 +6,7 @@ import { DialogSurface } from '@/components/ui/DialogSurface';
 import { ConfirmDialog } from '@/components/ui/ConfirmDialog';
 import { isMobilePlatform } from '@/lib/platform';
 import SyncedForgeControl from '@/components/settings/SyncedForgeControl';
+import FolderForgeControl from '@/components/settings/FolderForgeControl';
 import { CloseButton } from '@/components/ui/CloseButton';
 
 interface ManageForgesModalProps {
@@ -98,76 +99,80 @@ export function ManageForgesModal({ isOpen, onClose }: ManageForgesModalProps) {
               </div>
             ) : (
               forges
-                .filter((forge) => !forge.isSynced)
-                .map((f) => (
-                  <div
-                    key={f.id ?? f.name}
-                    className="flex items-center gap-2 px-2 py-1.5 rounded"
-                    style={{ background: 'var(--bg-default)' }}
-                  >
-                    {renamingName === f.name ? (
-                      <input
-                        type="text"
-                        value={renameValue}
-                        autoFocus
-                        onChange={(e) => setRenameValue(e.target.value)}
-                        onKeyDown={(e) => {
-                          if (e.key === 'Enter') void handleRename(f.name);
-                          if (e.key === 'Escape') {
-                            e.stopPropagation();
-                            setRenamingName(null);
-                            setRenameValue('');
-                          }
-                        }}
-                        onBlur={() => void handleRename(f.name)}
-                        className="flex-1 min-w-0 px-2 py-1 text-sm rounded border bg-transparent"
-                        style={{
-                          borderColor: 'var(--border-default)',
-                          color: 'var(--text-primary)',
-                        }}
-                      />
-                    ) : (
-                      <span className="flex-1 text-sm truncate">
-                        {f.name}
-                        {f.isActive && (
-                          <span
-                            className="ml-2"
-                            style={{ color: 'var(--text-muted)', fontSize: '11px' }}
-                          >
-                            active
-                          </span>
-                        )}
-                      </span>
-                    )}
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setRenamingName(f.name);
-                        setRenameValue(f.name);
-                      }}
-                      className="text-xs px-2 py-0.5 rounded hover:bg-[var(--bg-hover)]"
+                .filter((forge) => !forge.isSynced && !forge.locationId)
+                .map((f) => {
+                  const open = f.isActive || f.openThroughFiles === true;
+                  return (
+                    <div
+                      key={f.id ?? f.name}
+                      className="flex items-center gap-2 px-2 py-1.5 rounded"
+                      style={{ background: 'var(--bg-default)' }}
                     >
-                      Rename
-                    </button>
-                    <button
-                      type="button"
-                      aria-disabled={f.isActive || undefined}
-                      onClick={() =>
-                        f.isActive
-                          ? toast.error('Switch to another Forge before deleting this one')
-                          : setConfirmingDelete(f.name)
-                      }
-                      className="text-xs px-2 py-0.5 rounded hover:bg-[var(--bg-hover)]"
-                      style={f.isActive ? { opacity: 0.4 } : undefined}
-                    >
-                      Delete
-                    </button>
-                  </div>
-                ))
+                      {renamingName === f.name ? (
+                        <input
+                          type="text"
+                          value={renameValue}
+                          autoFocus
+                          onChange={(e) => setRenameValue(e.target.value)}
+                          onKeyDown={(e) => {
+                            if (e.key === 'Enter') void handleRename(f.name);
+                            if (e.key === 'Escape') {
+                              e.stopPropagation();
+                              setRenamingName(null);
+                              setRenameValue('');
+                            }
+                          }}
+                          onBlur={() => void handleRename(f.name)}
+                          className="flex-1 min-w-0 px-2 py-1 text-sm rounded border bg-transparent"
+                          style={{
+                            borderColor: 'var(--border-default)',
+                            color: 'var(--text-primary)',
+                          }}
+                        />
+                      ) : (
+                        <span className="flex-1 text-sm truncate">
+                          {f.name}
+                          {open && (
+                            <span
+                              className="ml-2"
+                              style={{ color: 'var(--text-muted)', fontSize: '11px' }}
+                            >
+                              {f.isActive ? 'active' : 'open in Files'}
+                            </span>
+                          )}
+                        </span>
+                      )}
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setRenamingName(f.name);
+                          setRenameValue(f.name);
+                        }}
+                        className="text-xs px-2 py-0.5 rounded hover:bg-[var(--bg-hover)]"
+                      >
+                        Rename
+                      </button>
+                      <button
+                        type="button"
+                        aria-disabled={open || undefined}
+                        onClick={() =>
+                          open
+                            ? toast.error('Switch to another Forge before deleting this one')
+                            : setConfirmingDelete(f.name)
+                        }
+                        className="text-xs px-2 py-0.5 rounded hover:bg-[var(--bg-hover)]"
+                        style={open ? { opacity: 0.4 } : undefined}
+                      >
+                        Delete
+                      </button>
+                    </div>
+                  );
+                })
             )}
           </div>
 
           <SyncedForgeControl />
+          {mobile && <FolderForgeControl />}
 
           <div className="mt-4 flex items-center justify-between">
             {!mobile && <ForgeFolderPicker label="Change Forges folder…" />}

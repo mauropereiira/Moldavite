@@ -44,7 +44,7 @@ export function SaveFailedBanner() {
   return (
     <div style={bannerStyle}>
       <span role="status" style={{ flex: '1 1 auto', color: 'var(--text-primary)' }}>
-        {`Couldn't save this note: ${reason}. Your changes are kept here until it saves.`}
+        {`Couldn't save this note: ${reason.replace(/\.$/, '')}. Your changes are kept here until it saves.`}
       </span>
       <BannerAction disabled={busy} onClick={() => void run(() => retryFailedSave(noteId))}>
         Try again

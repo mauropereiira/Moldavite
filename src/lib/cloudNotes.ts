@@ -23,16 +23,41 @@ import { resetAutosaveBaseline } from './autosaveFlush';
 // Concrete store module, not the '@/stores' index, to avoid a module cycle.
 import { useNoteStore } from '@/stores/noteStore';
 import type { Note, NoteFile } from '@/types';
+import { isFolderForgeId } from './forgeReadiness';
+import { getActiveForgeName } from './forgeStorage';
 
 /** Must match `NOT_DOWNLOADED` in `src-tauri/src/cloud_forge.rs` and the Swift `pendingDownload` text. */
 export const NOT_DOWNLOADED_MESSAGE =
   "This note is in iCloud and hasn't downloaded to this device yet.";
 
+/** Must match `FolderError.pendingDownload` in the Swift core: a picked folder's provider. */
+export const FOLDER_NOT_DOWNLOADED_MESSAGE = "This note hasn't downloaded to this device yet.";
+
 const OFFLINE_MESSAGE = "You're offline. Connect to the internet to download this note.";
+
+/** Where a not-downloaded note is, in words: iCloud, or a picked folder's provider. */
+export function inFolderForge(): boolean {
+  return isFolderForgeId(getActiveForgeName());
+}
+
+export function notDownloadedLabel(): string {
+  return inFolderForge() ? 'Not downloaded to this device' : 'In iCloud, not downloaded';
+}
+
+/** In `unavailable()` in `src-tauri/src/folder_forges.rs` and `FolderError.unavailable` in Swift. */
+const FOLDER_UNAVAILABLE_MARK = 'It may have been moved, renamed or deleted';
+
+/** A folder Forge's folder is gone or its access was lost: nothing about the note changed. */
+export function isFolderUnavailableError(error: unknown): boolean {
+  const message = error instanceof Error ? error.message : String(error);
+  return message.includes(FOLDER_UNAVAILABLE_MARK);
+}
 
 export function isNotDownloadedError(error: unknown): boolean {
   const message = error instanceof Error ? error.message : String(error);
-  return message.includes(NOT_DOWNLOADED_MESSAGE);
+  return (
+    message.includes(NOT_DOWNLOADED_MESSAGE) || message.includes(FOLDER_NOT_DOWNLOADED_MESSAGE)
+  );
 }
 
 type DownloadStatus = { state: 'downloading' } | { state: 'error'; message: string };
@@ -135,16 +160,16 @@ export async function loadDownloadedNote(noteId: string): Promise<boolean> {
   }
   if (!placeholderTab(noteId)) return false;
   if (result.content === '') {
-    // `read_note` answers a missing file with an empty body; only the list can tell
-    // an empty note from one that was deleted in iCloud.
+    // Closed only when the backend found no file and the list agrees; an empty
+    // read alone is an empty note, and a list can be incomplete.
     const listed = (await listNotes()).find((note) => note.path === noteId);
     if (!placeholderTab(noteId)) return false;
-    if (!listed) {
+    if (result.missing && !listed) {
       useCloudDownloadStore.getState().set(noteId, null);
       useNoteStore.getState().removeTabByPath(noteId);
       return false;
     }
-    if (listed.notDownloaded) return false;
+    if (result.missing || listed?.notDownloaded) return false;
   }
   adoptNoteSnapshot(address.filename, address.isDaily, address.isWeekly, result);
   const html = noteContentToEditorHtml(result.content);

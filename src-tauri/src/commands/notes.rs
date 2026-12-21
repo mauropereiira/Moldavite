@@ -166,32 +166,17 @@ fn unique_unlocked_filename(dir: &Path, base_name: &str) -> String {
 
 /// MCP can claim the chosen name before this publishes; step to the next one
 /// instead of replacing its note.
+/// A new note named after `base_name`, stepping past taken names, published
+/// by [`create_note_exclusively`].
 fn publish_new_note(
     base: &Path,
     dir: &Path,
     base_name: &str,
     contents: &[u8],
 ) -> Result<String, String> {
-    publish_new_note_with(base, dir, base_name, |path| {
-        crate::persist::write_new(path, contents, Some(0o600))
-    })
-}
-
-fn publish_new_note_with(
-    base: &Path,
-    dir: &Path,
-    base_name: &str,
-    mut publish: impl FnMut(&Path) -> Result<bool, String>,
-) -> Result<String, String> {
-    for _ in 0..32 {
-        let filename = unique_unlocked_filename(dir, base_name);
-        let path = dir.join(&filename);
-        validate_path_within_base(&path, base).map_err(|_| "Invalid note path".to_string())?;
-        if publish(&path)? {
-            return Ok(filename);
-        }
-    }
-    Err("Cannot find a free name for the note".to_string())
+    let leaf = unique_unlocked_filename(dir, base_name);
+    create_note_exclusively(base, dir, &leaf, contents, true)?
+        .ok_or_else(|| "Cannot find a free name for the note".to_string())
 }
 
 #[cfg(test)]
@@ -606,8 +591,12 @@ fn read_unlocked_plaintext(path: &Path) -> Result<Option<String>, String> {
     let _guard = conflict_copy_lock()
         .lock()
         .map_err(|_| "Conflict-copy lock poisoned".to_string())?;
-    if !path.exists() {
-        return Ok(None);
+    // Only a lookup that answers "not found" proves the note is absent; any
+    // other failure is unknown, never an empty note.
+    match fs::metadata(path) {
+        Ok(_) => {}
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(error) => return Err(format!("Cannot read the note: {error}")),
     }
     if has_locked_sibling(path) {
         return Err(NOTE_LOCKED_PAIR.to_string());
@@ -620,12 +609,28 @@ fn read_unlocked_plaintext(path: &Path) -> Result<Option<String>, String> {
 }
 
 fn read_note_at(path: &Path) -> Result<NoteRead, String> {
-    let raw = read_unlocked_plaintext(path)?.unwrap_or_default();
+    if crate::cloud_forge::is_dataless_file(path) {
+        return Err(if crate::folder_forges::is_active() {
+            crate::folder_forges::NOT_DOWNLOADED
+        } else {
+            crate::cloud_forge::NOT_DOWNLOADED
+        }
+        .to_string());
+    }
+    let Some(raw) = read_unlocked_plaintext(path)? else {
+        return Ok(NoteRead {
+            content: String::new(),
+            color: None,
+            content_hash: sha256_hex(""),
+            missing: true,
+        });
+    };
     let parsed = frontmatter::parse_note(&raw);
     Ok(NoteRead {
         content_hash: sha256_hex(&parsed.body),
         content: parsed.body,
         color: parsed.color,
+        missing: false,
     })
 }
 
@@ -656,12 +661,26 @@ pub(crate) struct SavedNote {
 ///
 /// `body` is the note body only, as the editor holds it: a leading `---` block
 /// in it is a horizontal rule and text, never frontmatter.
+#[cfg(test)]
 fn save_note_with_conflict_in(
     base: &Path,
     path: &Path,
     base_hash: Option<&str>,
     body: &str,
     color: Option<&str>,
+) -> Result<SavedNote, String> {
+    save_note_in(base, path, base_hash, body, color, false)
+}
+
+/// [`save_note_with_conflict_in`]; with `hold_if_absent`, a note found gone
+/// inside the save's coordination is refused rather than written back.
+fn save_note_in(
+    base: &Path,
+    path: &Path,
+    base_hash: Option<&str>,
+    body: &str,
+    color: Option<&str>,
+    hold_if_absent: bool,
 ) -> Result<SavedNote, String> {
     validate_path_within_base(path, base).map_err(|_| "Invalid note path".to_string())?;
     let forge_root = base.parent().ok_or("Invalid note directory")?;
@@ -675,6 +694,7 @@ fn save_note_with_conflict_in(
         base_hash,
         incoming,
         color,
+        hold_if_absent,
         |path, serialized, publish| publish.write(path, serialized),
     )
 }
@@ -796,7 +816,7 @@ where
     F: FnMut(&Path, &str, &NotePublish) -> Result<(), String> + Send,
 {
     let incoming = frontmatter::parse_note(markdown);
-    save_parsed_with_conflict(forge_root, path, base_hash, incoming, None, write)
+    save_parsed_with_conflict(forge_root, path, base_hash, incoming, None, false, write)
 }
 
 fn save_parsed_with_conflict<F>(
@@ -805,6 +825,7 @@ fn save_parsed_with_conflict<F>(
     base_hash: Option<&str>,
     incoming: frontmatter::ParsedNote,
     color: Option<&str>,
+    hold_if_absent: bool,
     mut write: F,
 ) -> Result<SavedNote, String>
 where
@@ -818,6 +839,9 @@ where
             // One read serves the conflict check, the merge and the recheck,
             // so nothing written between them goes unseen.
             let existing = read_existing_note(path)?;
+            if existing.is_none() && hold_if_absent {
+                return Err(NOTE_REMOVED_OUTSIDE.to_string());
+            }
             conflicts.extend(preserve_conflict_of(
                 path,
                 existing.as_deref(),
@@ -867,6 +891,23 @@ where
 }
 
 const NOTE_VANISHED_DURING_SAVE: &str = "The note was removed or renamed on disk while saving";
+
+/// Mirrored in `fileSystem.ts`, where Try again drops the stale base.
+const NOTE_REMOVED_OUTSIDE: &str = "The note was deleted or moved outside Moldavite";
+
+/// Whether a save holds the edit when its note is gone: in a folder Forge,
+/// for a note the editor knew on disk (`existed`, or for a caller that doesn't
+/// say, a base read from a real note), unless the person chose Try again.
+fn holds_if_removed(
+    folder: bool,
+    existed: Option<bool>,
+    recreate: bool,
+    base_hash: Option<&str>,
+) -> bool {
+    folder
+        && !recreate
+        && existed.unwrap_or_else(|| base_hash.is_some_and(|base| base != sha256_hex("")))
+}
 
 /// Read, transform and replace a note inside the same file coordination and
 /// conflict lock every save takes, so the transform always sees the current
@@ -1010,9 +1051,55 @@ pub(crate) fn scan_notes_recursive(dir: &Path, relative_path: &str, notes: &mut 
 
 #[tauri::command]
 pub(crate) fn list_notes() -> Result<Vec<NoteFile>, String> {
-    let mut notes = list_notes_in(&get_notes_dir()?);
+    let root = get_notes_dir()?;
+    let folder = crate::folder_forges::is_active();
+    if folder {
+        check_listing_complete(&root)?;
+    }
+    let mut notes = list_notes_in(&root);
     crate::cloud_forge::merge_notes(&mut notes)?;
+    if folder {
+        mark_evicted(&root, &mut notes);
+    }
     Ok(notes)
+}
+
+/// A picked folder's provider can list a note whose contents it hasn't
+/// delivered; it opens as a placeholder instead of being read.
+fn mark_evicted(root: &Path, notes: &mut [NoteFile]) {
+    for note in notes.iter_mut() {
+        let file = if note.is_locked {
+            root.join(format!("{}.locked", note.path))
+        } else {
+            root.join(&note.path)
+        };
+        note.not_downloaded |= crate::cloud_forge::is_evicted(&file);
+    }
+}
+
+/// Whether every folder of the Forge could be read. A picked folder's
+/// provider or a drive can fail one, and a list that silently left it out
+/// would read as its notes having been deleted.
+fn check_listing_complete(forge_root: &Path) -> Result<(), String> {
+    fn walk(dir: &Path, recurse: bool) -> Result<(), String> {
+        let entries = match fs::read_dir(dir) {
+            Ok(entries) => entries,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+            Err(error) => return Err(format!("Moldavite couldn't list a folder: {error}")),
+        };
+        for entry in entries {
+            let entry =
+                entry.map_err(|error| format!("Moldavite couldn't list a folder: {error}"))?;
+            let hidden = entry.file_name().to_string_lossy().starts_with('.');
+            if recurse && !hidden && entry.file_type().is_ok_and(|kind| kind.is_dir()) {
+                walk(&entry.path(), true)?;
+            }
+        }
+        Ok(())
+    }
+    walk(&forge_root.join("daily"), false)?;
+    walk(&forge_root.join("weekly"), false)?;
+    walk(&forge_root.join("notes"), true)
 }
 
 pub(crate) fn list_notes_in(forge_root: &Path) -> Vec<NoteFile> {
@@ -1183,6 +1270,9 @@ pub(crate) fn icloud_download_note(
     } else {
         get_standalone_dir()?
     };
+    if crate::commands::forges::active_folder_forge()?.is_some() {
+        return crate::folder_forges::download(&dir.join(&filename));
+    }
     crate::cloud_forge::download(&dir.join(&filename))
 }
 
@@ -1306,6 +1396,8 @@ pub(crate) fn write_note(
     is_weekly: bool,
     color: Option<String>,
     base_hash: Option<String>,
+    existed: Option<bool>,
+    recreate: Option<bool>,
     index: State<'_, Arc<BacklinksIndex>>,
     recent: State<'_, Arc<RecentWrites>>,
 ) -> Result<NoteWriteResult, String> {
@@ -1323,10 +1415,10 @@ pub(crate) fn write_note(
     };
 
     let path = note_write_target(&dir, &filename, is_daily, is_weekly)?;
-    let existed = note_name_is_taken(&path);
+    let on_disk = note_name_is_taken(&path);
     // A note renamed elsewhere while an edit to it was still owed: saving
     // here would bring the old name back beside the renamed one.
-    if !existed && !is_daily && !is_weekly && !has_locked_sibling(&path) {
+    if !on_disk && !is_daily && !is_weekly && !has_locked_sibling(&path) {
         if let Some(moved) = base_hash
             .as_deref()
             .and_then(|base| find_moved_note(&dir, &path, base))
@@ -1334,16 +1426,23 @@ pub(crate) fn write_note(
             return Err(moved_note_error(&moved));
         }
     }
+    let hold_if_absent = holds_if_removed(
+        crate::folder_forges::is_active(),
+        existed,
+        recreate.unwrap_or(false),
+        base_hash.as_deref(),
+    );
     // External-edit conflict safety: if the disk copy changed since the
     // frontend last read it (and differs from what we're about to write),
     // preserve the disk version as a sibling conflict copy first so the
     // save below can never silently destroy it.
-    let saved = save_note_with_conflict_in(
+    let saved = save_note_in(
         &dir,
         &path,
         base_hash.as_deref(),
         &content,
         color.as_deref(),
+        hold_if_absent,
     )?;
     let mut copies = Vec::new();
     for (conflict_name, disk_body) in saved.conflicts {
@@ -1380,7 +1479,7 @@ pub(crate) fn write_note(
         &filename, is_daily, is_weekly,
     ));
     crate::activity_log::record(
-        if existed {
+        if on_disk {
             crate::activity_log::Action::Edited
         } else {
             crate::activity_log::Action::Created
@@ -1473,7 +1572,8 @@ pub(crate) fn preserve_buffer_copy(
         let _guard = conflict_copy_lock()
             .lock()
             .map_err(|_| "Conflict-copy lock poisoned".to_string())?;
-        preserve_buffer_copy_unlocked(&path, &content, &stamp)?
+        // Save as a copy is the person's choice, even into another folder.
+        crate::folder_forges::explicitly(|| preserve_buffer_copy_unlocked(&path, &content, &stamp))?
     };
     let conflict_path = path
         .parent()
@@ -1624,7 +1724,13 @@ fn duplicate_note_in(dir: &Path, filename: &str) -> Result<(String, String), Str
     let source_path = dir.join(filename);
     validate_path_within_base(&source_path, dir).map_err(|_| "Invalid note path".to_string())?;
 
-    let content = read_unlocked_plaintext(&source_path)?.ok_or("Note not found")?;
+    let content = note_file_access::read(&source_path, |coordinated| {
+        if crate::cloud_forge::is_dataless_file(coordinated) {
+            return Err(crate::folder_forges::NOT_DOWNLOADED.to_string());
+        }
+        read_unlocked_plaintext(coordinated)
+    })?
+    .ok_or("Note not found")?;
 
     let source_parent = source_path
         .parent()
@@ -1907,14 +2013,30 @@ fn old_name_owners_in_roots(roots: &[PathBuf], old_stem: &str) -> (bool, usize) 
 #[tauri::command]
 pub(crate) fn clear_all_notes(index: State<'_, Arc<BacklinksIndex>>) -> Result<(), String> {
     let forge = get_notes_dir()?;
-    visit_note_files(&forge, |path| {
-        fs::remove_file(path).map_err(|e| e.to_string())
-    })?;
+    clear_all_notes_in(&forge)?;
 
     index.remove_all();
     crate::semantic::all_notes_removed();
     crate::search_index::all_notes_removed_in(forge);
 
+    Ok(())
+}
+
+/// Delete every note, once none is waiting on a provider or iCloud: deleting a
+/// file whose bytes aren't here removes it everywhere, unseen.
+fn clear_all_notes_in(forge: &Path) -> Result<(), String> {
+    for tree in ["daily", "weekly", "notes"] {
+        if crate::cloud_forge::undelivered_within(&forge.join(tree))? {
+            return Err(
+                "Some notes aren't on this device yet. Download them, then try again.".into(),
+            );
+        }
+    }
+    visit_note_files(forge, |path| {
+        note_file_access::transaction(&[Access::deleting(path)], || {
+            fs::remove_file(path).map_err(|e| e.to_string())
+        })
+    })?;
     Ok(())
 }
 
@@ -2187,13 +2309,21 @@ fn is_app_managed_forge_in(forge: &Path, forges_root: &Path, synced: bool) -> bo
     }
 }
 
+/// Never a folder picked in Files, even one picked inside the Forges root:
+/// it belongs to the person and their provider.
+fn may_repair_permissions(forge: &Path, forges_root: &Path, synced: bool, folder: bool) -> bool {
+    !folder && is_app_managed_forge_in(forge, forges_root, synced)
+}
+
 /// Startup hardening of an app-managed Forge's notes and note folders; see
 /// [`repair_permissions`]. Runs on the blocking pool (`waits_on_forge_scan`).
 #[tauri::command]
 pub(crate) fn fix_note_permissions() -> Result<u32, String> {
-    let synced = crate::persist::try_read_config()?.active_synced_forge;
+    let config = crate::persist::try_read_config()?;
+    let synced = config.active_synced_forge;
+    let folder = crate::commands::forges::folder_forge_in(&config).is_some();
     let forge = get_notes_dir()?;
-    if !is_app_managed_forge_in(&forge, &crate::paths::get_forges_root()?, synced) {
+    if !may_repair_permissions(&forge, &crate::paths::get_forges_root()?, synced, folder) {
         return Ok(0);
     }
     #[cfg(unix)]
@@ -2966,6 +3096,50 @@ mod tests {
     }
 
     #[test]
+    fn a_note_that_is_not_there_reads_as_missing_and_an_empty_one_does_not() {
+        let tmp = TempDir::new("missing-vs-empty");
+        let missing = read_note_at(&tmp.path().join("gone.md")).unwrap();
+        assert!(missing.missing);
+        assert_eq!(missing.content, "");
+
+        fs::write(tmp.path().join("empty.md"), "").unwrap();
+        let empty = read_note_at(&tmp.path().join("empty.md")).unwrap();
+        assert!(!empty.missing);
+        assert_eq!(empty.content, "");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_note_that_cannot_be_checked_is_an_error_not_an_empty_note() {
+        use std::os::unix::fs::PermissionsExt;
+        let tmp = TempDir::new("unreadable-parent");
+        let sub = tmp.path().join("sub");
+        fs::create_dir_all(&sub).unwrap();
+        fs::write(sub.join("plan.md"), "body").unwrap();
+        fs::set_permissions(&sub, fs::Permissions::from_mode(0o000)).unwrap();
+        let read = read_note_at(&sub.join("plan.md"));
+        fs::set_permissions(&sub, fs::Permissions::from_mode(0o700)).unwrap();
+        assert!(read.is_err(), "{read:?}");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_folder_forge_list_that_could_not_read_a_folder_fails_instead_of_dropping_it() {
+        use std::os::unix::fs::PermissionsExt;
+        let tmp = TempDir::new("incomplete-list");
+        let sub = tmp.path().join("notes/Projects");
+        fs::create_dir_all(&sub).unwrap();
+        fs::write(sub.join("plan.md"), "body").unwrap();
+        fs::create_dir_all(tmp.path().join("daily")).unwrap();
+        assert!(check_listing_complete(tmp.path()).is_ok());
+
+        fs::set_permissions(&sub, fs::Permissions::from_mode(0o000)).unwrap();
+        let checked = check_listing_complete(tmp.path());
+        fs::set_permissions(&sub, fs::Permissions::from_mode(0o700)).unwrap();
+        assert!(checked.is_err());
+    }
+
+    #[test]
     fn regression_a_body_opening_with_a_rule_block_is_saved_as_body() {
         let tmp = TempDir::new("rule-block");
         let path = tmp.path().join("note.md");
@@ -3596,15 +3770,10 @@ mod tests {
         let tmp = TempDir::new("create-claimed");
         let notes = tmp.path().join("notes");
         fs::create_dir_all(&notes).unwrap();
-        let mut first = true;
+        BEFORE_NEW_NOTE.set(Some(|path| fs::write(path, "agent").unwrap()));
 
-        let filename = publish_new_note_with(&notes, &notes, "Plan", |path| {
-            if std::mem::take(&mut first) {
-                fs::write(path, "agent").unwrap();
-            }
-            crate::persist::write_new(path, b"", Some(0o600))
-        })
-        .unwrap();
+        let filename = publish_new_note(&notes, &notes, "Plan", b"").unwrap();
+        BEFORE_NEW_NOTE.set(None);
 
         assert_eq!(filename, "Plan (2).md");
         assert_eq!(fs::read_to_string(notes.join("Plan.md")).unwrap(), "agent");
@@ -4181,6 +4350,22 @@ mod tests {
     }
 
     #[test]
+    fn clearing_all_notes_waits_until_every_note_is_on_this_device() {
+        let tmp = TempDir::new("clear-undelivered");
+        let notes = tmp.path().join("notes/Projects");
+        fs::create_dir_all(&notes).unwrap();
+        fs::write(notes.join("here.md"), "here").unwrap();
+        fs::write(notes.join(".later.md.icloud"), "meta").unwrap();
+
+        assert!(clear_all_notes_in(tmp.path()).is_err());
+        assert!(notes.join("here.md").exists());
+
+        fs::remove_file(notes.join(".later.md.icloud")).unwrap();
+        clear_all_notes_in(tmp.path()).unwrap();
+        assert!(!notes.join("here.md").exists());
+    }
+
+    #[test]
     fn clear_all_notes_recursively_removes_weekly_nested_and_locked_files() {
         let tmp = TempDir::new("clear-recursive");
         let daily = tmp.path().join("daily");
@@ -4356,6 +4541,50 @@ mod tests {
             std::os::unix::fs::symlink(&elsewhere, &linked).unwrap();
             assert!(!is_app_managed_forge_in(&linked, &root, false));
         }
+    }
+
+    #[test]
+    fn high_3_a_removed_note_is_held_inside_the_save_and_a_returning_one_is_a_conflict() {
+        let tmp = TempDir::new("held-if-absent");
+        let path = tmp.path().join("Plan.md");
+        let base = sha256_hex("before");
+        assert_eq!(
+            save_note_in(tmp.path(), &path, Some(&base), "mine", None, true).unwrap_err(),
+            NOTE_REMOVED_OUTSIDE
+        );
+        assert!(!path.exists());
+
+        // The provider brought a version back before Try again.
+        fs::write(&path, "external").unwrap();
+        let saved = save_note_in(tmp.path(), &path, Some(&base), "mine", None, false).unwrap();
+        assert_eq!(saved.conflicts.len(), 1);
+        assert_eq!(saved.conflicts[0].1, "external");
+        assert_eq!(read_note_at(&path).unwrap().content, "mine");
+    }
+
+    #[test]
+    fn high_3_whether_the_note_existed_decides_not_an_empty_body() {
+        let empty = sha256_hex("");
+        let read = sha256_hex("body");
+        assert!(holds_if_removed(true, Some(true), false, Some(&empty)));
+        assert!(!holds_if_removed(true, Some(false), false, Some(&read)));
+        assert!(!holds_if_removed(true, Some(true), true, Some(&read)));
+        assert!(!holds_if_removed(false, Some(true), false, Some(&read)));
+        // A caller that doesn't say falls back to the base it read.
+        assert!(holds_if_removed(true, None, false, Some(&read)));
+        assert!(!holds_if_removed(true, None, false, Some(&empty)));
+        assert!(!holds_if_removed(true, None, false, None));
+    }
+
+    #[test]
+    fn permission_repair_skips_a_folder_forge_even_directly_under_the_forges_root() {
+        let tmp = TempDir::new("permissions-folder-forge");
+        let root = tmp.path().join("Forges");
+        let picked = root.join("Picked");
+        fs::create_dir_all(&picked).unwrap();
+
+        assert!(may_repair_permissions(&picked, &root, false, false));
+        assert!(!may_repair_permissions(&picked, &root, false, true));
     }
 
     #[test]

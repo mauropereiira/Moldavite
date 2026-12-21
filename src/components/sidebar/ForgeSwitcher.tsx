@@ -2,6 +2,15 @@ import { useEffect, useRef, useState } from 'react';
 import { useForgeStore } from '@/stores';
 import { useToast } from '@/hooks/useToast';
 import { applyImpactOrigin, captureImpactOrigin, clearImpactOrigin } from '@/lib/impactOrigin';
+import { isMobilePlatform } from '@/lib/platform';
+import type { Forge } from '@/stores/forgeStore';
+
+function forgeSuffix(forge: Forge): string {
+  if (forge.isSynced) return ' · iCloud';
+  if (forge.unavailable) return ' · not available';
+  if (forge.location && forge.location !== forge.name) return ` · ${forge.location}`;
+  return '';
+}
 
 interface ForgeSwitcherProps {
   onManage: () => void;
@@ -18,9 +27,11 @@ interface ForgeSwitcherProps {
  * explicitly through `WatcherSlot`.
  */
 export function ForgeSwitcher({ onManage }: ForgeSwitcherProps) {
-  const { forges, active, loadForges, switchTo, createForge, switcherRequested } = useForgeStore();
+  const { forges, active, loadForges, switchTo, createForge, pickFolderForge, switcherRequested } =
+    useForgeStore();
   const [open, setOpen] = useState(false);
-  const [creating, setCreating] = useState(false);
+  const [creating, setCreating] = useState<false | 'here' | 'folder'>(false);
+  const mobile = isMobilePlatform();
   const [newName, setNewName] = useState('');
   const wrapRef = useRef<HTMLDivElement>(null);
   const toast = useToast();
@@ -74,9 +85,27 @@ export function ForgeSwitcher({ onManage }: ForgeSwitcherProps) {
     }
   };
 
+  const pickFolder = async (name?: string) => {
+    setOpen(false);
+    setCreating(false);
+    setNewName('');
+    try {
+      const found = await pickFolderForge(name ? { action: 'create', name } : { action: 'open' });
+      if (found.length > 1) {
+        toast.success(`Added ${found.length} Forges from “${found[0].location}”`);
+      }
+    } catch (e) {
+      toast.error((e as Error).message ?? String(e));
+    }
+  };
+
   const handleCreate = async () => {
     const trimmed = newName.trim();
     if (!trimmed) return;
+    if (creating === 'folder') {
+      await pickFolder(trimmed);
+      return;
+    }
     try {
       await createForge(trimmed);
       setNewName('');
@@ -151,7 +180,7 @@ export function ForgeSwitcher({ onManage }: ForgeSwitcherProps) {
               >
                 <span className="truncate">
                   {f.name}
-                  {f.isSynced ? ' · iCloud' : ''}
+                  {forgeSuffix(f)}
                 </span>
                 {f.isActive && (
                   <span style={{ color: 'var(--text-muted)', fontSize: '11px' }}>active</span>
@@ -192,17 +221,37 @@ export function ForgeSwitcher({ onManage }: ForgeSwitcherProps) {
                     color: 'var(--text-primary)',
                   }}
                 >
-                  Create
+                  {creating === 'folder' ? 'Choose folder…' : 'Create'}
                 </button>
               </div>
             ) : (
-              <button
-                type="button"
-                onClick={() => setCreating(true)}
-                className="forge-switcher-row"
-              >
-                New Forge…
-              </button>
+              <>
+                <button
+                  type="button"
+                  onClick={() => setCreating('here')}
+                  className="forge-switcher-row"
+                >
+                  New Forge…
+                </button>
+                {mobile && (
+                  <>
+                    <button
+                      type="button"
+                      onClick={() => void pickFolder()}
+                      className="forge-switcher-row"
+                    >
+                      Open folder…
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setCreating('folder')}
+                      className="forge-switcher-row"
+                    >
+                      Create Forge in folder…
+                    </button>
+                  </>
+                )}
+              </>
             )}
 
             <button

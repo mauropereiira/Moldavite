@@ -20,7 +20,7 @@ use crate::forge_watcher::{RecentWrites, WatcherSlot};
 #[cfg(desktop)]
 use crate::paths::DEFAULT_FORGE_NAME;
 use crate::paths::{get_active_forge_name, get_forges_root};
-use crate::persist::{read_config, try_read_config, write_config};
+use crate::persist::{try_read_config, write_config};
 use crate::types::ForgeInfo;
 use crate::validation::{is_safe_filename, validate_path_within_base};
 
@@ -65,12 +65,23 @@ pub(crate) fn is_valid_forge_name(name: &str) -> bool {
     true
 }
 
+/// Scaffold an empty Forge at `path` with the standard subdirs, leaving
+/// permissions as the folder it is in gives them. A Forge in a folder picked
+/// in Files uses this.
+pub(crate) fn scaffold_forge_dirs(path: &Path) -> Result<(), String> {
+    scaffold_forge_in(path, true)
+}
+
 /// Scaffold an empty Forge at `path` with the standard subdirs.
 pub(crate) fn scaffold_forge(path: &Path) -> Result<(), String> {
-    crate::paths::create_private_dir_all(path)
+    scaffold_forge_in(path, false)
+}
+
+fn scaffold_forge_in(path: &Path, external: bool) -> Result<(), String> {
+    crate::paths::create_forge_dir_all(path, external)
         .map_err(|e| format!("Failed to create Forge dir: {}", e))?;
     for sub in ["daily", "notes", "weekly", "templates", ".trash"] {
-        crate::paths::create_private_dir_all(&path.join(sub))
+        crate::paths::create_forge_dir_all(&path.join(sub), external)
             .map_err(|e| format!("Failed to create the Forge's {sub} folder: {e}"))?;
     }
     Ok(())
@@ -89,14 +100,40 @@ fn ensure_forge_at(path: &Path) -> Result<PathBuf, String> {
     Ok(path.to_path_buf())
 }
 
+/// The open folder Forge's id, on iOS only: elsewhere a folder Forge in an
+/// imported config must never decide where notes are read or written.
+pub(crate) fn folder_forge_in(config: &crate::types::AppConfig) -> Option<String> {
+    if cfg!(target_os = "ios") {
+        config.active_folder_forge.clone()
+    } else {
+        None
+    }
+}
+
+pub(crate) fn active_folder_forge() -> Result<Option<String>, String> {
+    Ok(folder_forge_in(&try_read_config()?))
+}
+
 pub(crate) fn ensure_active_forge() -> Result<PathBuf, String> {
     let forge = if try_read_config()?.active_synced_forge {
         crate::cloud_forge::root()?
+    } else if let Some(id) = active_folder_forge()? {
+        // Settings from before the selection was mirrored get it here.
+        if let Err(error) = crate::folder_forges::remember_selected(Some(&id)) {
+            log::warn!("[folder forge] {error}");
+        }
+        crate::folder_forges::root_for(&id)?
     } else {
         ensure_forge_at(&get_forges_root()?.join(get_active_forge_name()?))?
     };
     recover_asides_soon(forge.clone());
     Ok(forge)
+}
+
+/// Whether the retained local selection is the open Forge, not iCloud or a folder.
+fn local_forge_is_active() -> Result<bool, String> {
+    let config = try_read_config()?;
+    Ok(!config.active_synced_forge && folder_forge_in(&config).is_none())
 }
 
 fn recover_asides_soon(forge: PathBuf) {
@@ -108,16 +145,17 @@ fn recover_asides_soon(forge: PathBuf) {
     });
 }
 
-#[tauri::command]
-pub(crate) fn list_forges() -> Result<Vec<ForgeInfo>, String> {
-    let root = get_forges_root()?;
-    let active = get_active_forge_name()?;
-    let synced = try_read_config()?.active_synced_forge;
+/// The local Forges under `root`, sorted; one is open when it is the active
+/// local Forge or holds the open folder Forge under another path.
+pub(crate) fn list_forges_under(
+    root: &Path,
+    active: &str,
+    local_active: bool,
+) -> Result<Vec<ForgeInfo>, String> {
     let mut out: Vec<ForgeInfo> = Vec::new();
-
     if root.exists() {
         let entries =
-            fs::read_dir(&root).map_err(|e| format!("Failed to read forges root: {}", e))?;
+            fs::read_dir(root).map_err(|e| format!("Failed to read forges root: {}", e))?;
         for entry in entries.flatten() {
             let path = entry.path();
             let Some(name) = path.file_name().and_then(|n| n.to_str()) else {
@@ -137,11 +175,25 @@ pub(crate) fn list_forges() -> Result<Vec<ForgeInfo>, String> {
                 is_synced: false,
                 name: name.to_string(),
                 path: path.to_string_lossy().to_string(),
-                is_active: !synced && same_forge(&root, name, &active),
+                is_active: local_active && same_forge(root, name, active),
+                open_through_files: crate::folder_forges::holds_open_forge(&path),
+                ..Default::default()
             });
         }
     }
     out.sort_by_key(|f| f.name.to_lowercase());
+    Ok(out)
+}
+
+#[tauri::command]
+pub(crate) fn list_forges() -> Result<Vec<ForgeInfo>, String> {
+    let root = get_forges_root()?;
+    let active = get_active_forge_name()?;
+    let config = try_read_config()?;
+    let synced = config.active_synced_forge;
+    let folder = folder_forge_in(&config);
+    let local_active = !synced && folder.is_none();
+    let mut out = list_forges_under(&root, &active, local_active)?;
     #[cfg(any(target_os = "macos", target_os = "ios"))]
     out.push(ForgeInfo {
         id: crate::cloud_forge::FORGE_ID.to_string(),
@@ -151,7 +203,11 @@ pub(crate) fn list_forges() -> Result<Vec<ForgeInfo>, String> {
             .map(|path| path.to_string_lossy().into_owned())
             .unwrap_or_default(),
         is_active: synced,
+        ..Default::default()
     });
+    if cfg!(target_os = "ios") {
+        out.extend(crate::folder_forges::list(folder.as_deref()));
+    }
     Ok(out)
 }
 
@@ -173,6 +229,7 @@ pub(crate) fn create_forge(name: String) -> Result<ForgeInfo, String> {
         name: name.clone(),
         path: path.to_string_lossy().to_string(),
         is_active: false,
+        ..Default::default()
     })
 }
 
@@ -201,9 +258,39 @@ pub(crate) async fn set_active_forge(
         .map_err(|error| error.to_string())??;
         let mut cfg = try_read_config()?;
         cfg.active_synced_forge = true;
+        cfg.active_folder_forge = None;
         write_config(&cfg)?;
+        crate::folder_forges::deactivate();
         refresh_active_forge(&app, recent.inner().clone(), index.inner().clone(), target);
         crate::cloud_forge::activated(&app);
+        return Ok(name);
+    }
+    if crate::folder_forges::parse_id(&name).is_some() {
+        if !cfg!(target_os = "ios") {
+            return Err("Folders from Files are available on iPhone and iPad.".into());
+        }
+        // Check the Forge with its folder opened alongside the current one,
+        // save the choice, and only then let the folder replace the open one.
+        // A failure on the way leaves the open Forge and its access as they were.
+        let id = name.clone();
+        let prepared =
+            tauri::async_runtime::spawn_blocking(move || crate::folder_forges::prepare(&id))
+                .await
+                .map_err(|error| error.to_string())??;
+        let mut cfg = try_read_config()?;
+        let previous = (cfg.active_synced_forge, cfg.active_folder_forge.clone());
+        cfg.active_synced_forge = false;
+        cfg.active_folder_forge = Some(name.clone());
+        write_config(&cfg)?;
+        let target = match prepared.commit() {
+            Ok(target) => target,
+            Err(error) => {
+                (cfg.active_synced_forge, cfg.active_folder_forge) = previous;
+                write_config(&cfg)?;
+                return Err(error);
+            }
+        };
+        refresh_active_forge(&app, recent.inner().clone(), index.inner().clone(), target);
         return Ok(name);
     }
     if !is_valid_forge_name(&name) {
@@ -226,10 +313,12 @@ pub(crate) async fn set_active_forge(
     cfg.forges_root = Some(root.to_string_lossy().to_string());
     cfg.active_forge = Some(name.clone());
     cfg.active_synced_forge = false;
+    cfg.active_folder_forge = None;
     // Clear the deprecated single-Forge field so subsequent reads use the
     // forges_root + active_forge pair only.
     cfg.notes_directory = None;
     write_config(&cfg)?;
+    crate::folder_forges::deactivate();
 
     refresh_active_forge(&app, recent.inner().clone(), index.inner().clone(), target);
     Ok(name)
@@ -295,7 +384,8 @@ pub(crate) fn rename_forge(
             is_synced: false,
             name: old_name,
             path: path.to_string_lossy().to_string(),
-            is_active: !try_read_config()?.active_synced_forge && was_active,
+            is_active: local_forge_is_active()? && was_active,
+            ..Default::default()
         });
     }
     let to = rename_forge_dir(&root, &old_name, &new_name)?;
@@ -306,7 +396,7 @@ pub(crate) fn rename_forge(
     if was_active {
         cfg.active_forge = Some(new_name.clone());
         write_config(&cfg)?;
-        if !cfg.active_synced_forge {
+        if local_forge_is_active()? {
             refresh_active_forge(
                 &app,
                 recent.inner().clone(),
@@ -321,15 +411,23 @@ pub(crate) fn rename_forge(
         is_synced: false,
         name: new_name.clone(),
         path: to.to_string_lossy().to_string(),
-        is_active: !cfg.active_synced_forge && was_active,
+        is_active: local_forge_is_active()? && was_active,
+        ..Default::default()
     })
 }
 
-fn rename_forge_dir(root: &Path, old_name: &str, new_name: &str) -> Result<PathBuf, String> {
+pub(crate) fn rename_forge_dir(
+    root: &Path,
+    old_name: &str,
+    new_name: &str,
+) -> Result<PathBuf, String> {
     let from = root.join(old_name);
     let to = root.join(new_name);
     if !from.is_dir() {
         return Err(format!("Forge \"{}\" does not exist", old_name));
+    }
+    if crate::folder_forges::holds_open_forge(&from) {
+        return Err(OPEN_THROUGH_FILES.to_string());
     }
     if to.exists() && !crate::persist::is_case_only_rename(&from, &to) {
         return Err(format!("A Forge named \"{}\" already exists", new_name));
@@ -343,15 +441,15 @@ fn rename_forge_dir(root: &Path, old_name: &str, new_name: &str) -> Result<PathB
     Ok(to)
 }
 
+const OPEN_THROUGH_FILES: &str = "This Forge is open through Files. Switch to another Forge first.";
+
 #[tauri::command]
 pub(crate) fn delete_forge(name: String) -> Result<(), String> {
     if !is_valid_forge_name(&name) {
         return Err("Invalid Forge name".to_string());
     }
     let root = get_forges_root()?;
-    if !try_read_config()?.active_synced_forge
-        && same_forge(&root, &name, &get_active_forge_name()?)
-    {
+    if local_forge_is_active()? && same_forge(&root, &name, &get_active_forge_name()?) {
         return Err("Switch to another Forge before deleting the active Forge.".to_string());
     }
     let path = root.join(&name);
@@ -368,12 +466,15 @@ pub(crate) fn delete_forge(name: String) -> Result<(), String> {
 /// Remove a Forge directory, refusing a symlinked leaf so `remove_dir_all`
 /// can never be pointed at an arbitrary target through a symlink named like
 /// a Forge.
-fn delete_forge_dir(path: &Path) -> Result<(), String> {
+pub(crate) fn delete_forge_dir(path: &Path) -> Result<(), String> {
     if fs::symlink_metadata(path)
         .map(|metadata| metadata.file_type().is_symlink())
         .unwrap_or(false)
     {
         return Err("Refusing to delete a symlinked Forge".to_string());
+    }
+    if crate::folder_forges::holds_open_forge(path) {
+        return Err(OPEN_THROUGH_FILES.to_string());
     }
     fs::remove_dir_all(path).map_err(|e| format!("Failed to delete Forge: {}", e))?;
     Ok(())
@@ -1156,23 +1257,113 @@ mod tests {
 }
 
 #[derive(serde::Serialize)]
+#[serde(rename_all = "camelCase")]
 pub(crate) struct CloudReadiness {
     state: &'static str,
     message: Option<String>,
+    /// For a folder Forge, the picked folder to choose again when it's unavailable.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    location_id: Option<String>,
 }
 
 /// Whether the active Forge can be read: `local`, or the synced Forge's
-/// `ready`, `preparing` or `unavailable`. The frontend waits on this at launch.
+/// `ready`, `preparing` or `unavailable`, or a folder Forge's `ready` or
+/// `unavailable`. The frontend waits on this at launch.
 #[tauri::command]
 pub(crate) fn icloud_readiness() -> CloudReadiness {
-    if !read_config().active_synced_forge {
+    let config = match try_read_config() {
+        Ok(config) => config,
+        Err(message) => {
+            return CloudReadiness {
+                state: "unavailable",
+                message: Some(message),
+                location_id: None,
+            }
+        }
+    };
+    if let Some(id) = folder_forge_in(&config) {
+        let location_id = crate::folder_forges::parse_id(&id).map(|forge| forge.location);
+        return match crate::folder_forges::root_for(&id) {
+            Ok(_) => CloudReadiness {
+                state: "ready",
+                message: None,
+                location_id,
+            },
+            Err(message) => CloudReadiness {
+                state: "unavailable",
+                message: Some(message),
+                location_id,
+            },
+        };
+    }
+    if !config.active_synced_forge {
         return CloudReadiness {
             state: "local",
             message: None,
+            location_id: None,
         };
     }
     let (state, message) = crate::cloud_forge::readiness();
-    CloudReadiness { state, message }
+    CloudReadiness {
+        state,
+        message,
+        location_id: None,
+    }
+}
+
+/// Pick a folder in Files and open, create or re-link a Forge there. An empty
+/// list means the person cancelled.
+#[tauri::command]
+pub(crate) async fn pick_folder_forge(
+    intent: crate::folder_forges::PickIntent,
+    app: AppHandle,
+) -> Result<Vec<ForgeInfo>, String> {
+    #[cfg(target_os = "ios")]
+    {
+        use tauri_plugin_icloud::ICloudExt;
+        let Some(picked) = app.icloud().pick_folder().await? else {
+            return Ok(Vec::new());
+        };
+        let active = active_folder_forge()?;
+        tauri::async_runtime::spawn_blocking(move || {
+            crate::folder_forges::add_picked(
+                &picked.name,
+                &picked.bookmark,
+                &intent,
+                active.as_deref(),
+            )
+        })
+        .await
+        .map_err(|error| error.to_string())?
+    }
+    #[cfg(not(target_os = "ios"))]
+    {
+        let _ = (intent, app);
+        Err("Folders from Files are available on iPhone and iPad.".into())
+    }
+}
+
+/// Stop listing a picked folder once the person confirms in a native alert.
+/// Its files are left alone.
+#[tauri::command]
+pub(crate) async fn forget_folder_forge(location: String, app: AppHandle) -> Result<(), String> {
+    #[cfg(target_os = "ios")]
+    {
+        use tauri_plugin_icloud::ICloudExt;
+        tauri::async_runtime::spawn_blocking(move || {
+            crate::folder_forges::forget_confirmed(&location, active_folder_forge, |name| {
+                tauri::async_runtime::block_on(app.icloud().confirm_remove_folder(name))
+            })
+        })
+        .await
+        .map_err(|error| error.to_string())?
+        .map(|_| ())
+    }
+    #[cfg(not(target_os = "ios"))]
+    {
+        let _ = (location, app);
+        Err("Folders from Files are available on iPhone and iPad.".into())
+    }
 }
 
 /// Settings switches between iCloud and the retained local selection.

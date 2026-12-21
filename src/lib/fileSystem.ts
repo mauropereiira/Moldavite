@@ -1776,6 +1776,8 @@ export interface NoteReadResult {
   content: string;
   color: string | null;
   contentHash: string;
+  /** The file is confirmed absent; an empty body alone never means that. */
+  missing?: boolean;
 }
 
 export interface AgentWriteInfo {
@@ -1808,6 +1810,10 @@ export interface NoteWriteResult {
  * later note at the same address.
  */
 const noteBaseHashes = new Map<string, string>();
+/** Whether each note was on disk when last read or written, apart from its text. */
+const noteExisted = new Map<string, boolean>();
+/** Notes whose next save may create them again: the person chose Try again. */
+const recreateNext = new Set<string>();
 const lastPersistedMarkdown = new Map<string, string>();
 const lockedNoteWrites = new Set<string>();
 let cloudPlaceholderProbe:
@@ -1833,6 +1839,14 @@ export class MovedNoteWriteError extends Error {
 }
 
 const MOVED_NOTE_PREFIX = 'Note moved to: ';
+
+/** What `write_note` answers in a folder Forge instead of recreating a removed note. */
+export const NOTE_REMOVED_OUTSIDE = 'The note was deleted or moved outside Moldavite';
+
+/** Let the next save of a note removed outside create it again, as the person chose. */
+export function allowRecreatingNote(filename: string, isDaily: boolean, isWeekly: boolean): void {
+  recreateNext.add(noteHashKey(filename, isDaily, isWeekly));
+}
 
 export class CloudPlaceholderWriteError extends Error {
   constructor() {
@@ -1861,6 +1875,8 @@ function forgetNoteBaseHash(filename: string, isDaily: boolean, isWeekly: boolea
   noteBaseHashes.delete(key);
   lastPersistedMarkdown.delete(key);
   noteWriteChainHashes.delete(key);
+  noteExisted.delete(key);
+  recreateNext.delete(key);
 }
 
 /** Preserve conflict and write-chain state when a note changes address. */
@@ -1882,6 +1898,7 @@ function readdressNote(
   };
 
   transfer(noteBaseHashes);
+  transfer(noteExisted);
   transfer(lastPersistedMarkdown);
   transfer(noteWriteChainHashes);
   transfer(noteWriteGenerations);
@@ -1996,6 +2013,7 @@ export function adoptNoteSnapshot(
   noteBaseHashes.set(key, result.contentHash);
   lastPersistedMarkdown.set(key, result.content);
   noteWriteChainHashes.set(key, result.contentHash);
+  noteExisted.set(key, result.missing !== true);
 }
 
 /**
@@ -2064,6 +2082,7 @@ export async function writeNote(
   noteWriteGenerations.set(key, generation);
   const previous = noteWriteTails.get(key) ?? Promise.resolve();
   const write = previous.then(async () => {
+    const recreate = recreateNext.delete(key);
     const result = await invoke<NoteWriteResult>('write_note', {
       filename,
       content,
@@ -2071,6 +2090,8 @@ export async function writeNote(
       isWeekly,
       color: color ?? null,
       baseHash: snapshotHash ?? noteWriteChainHashes.get(key) ?? noteBaseHashes.get(key) ?? null,
+      existed: noteExisted.get(key) ?? null,
+      recreate,
     }).catch((error: unknown) => {
       const message = error instanceof Error ? error.message : String(error);
       const moved = message.startsWith(MOVED_NOTE_PREFIX)
@@ -2081,6 +2102,7 @@ export async function writeNote(
       throw error;
     });
     if (result.conflictCopy) noteConflictCopies.set(key, result.conflictCopy);
+    noteExisted.set(key, true);
     if (snapshotHash !== undefined) return result;
     // Every completed generation feeds the next queued write, but only the
     // newest requested generation may become the public editor baseline.

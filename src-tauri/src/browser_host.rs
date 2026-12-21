@@ -336,6 +336,7 @@ mod tests {
             name: name.to_string(),
             path: format!("/forges/{name}"),
             is_active,
+            ..Default::default()
         }
     }
 

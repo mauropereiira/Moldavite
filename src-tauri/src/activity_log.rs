@@ -206,8 +206,52 @@ fn log_root() -> PathBuf {
         .join("activity")
 }
 
+/// Beside a log, the device and inode of the Forge directory it records.
+const DIRECTORY_FILE: &str = "directory";
+
+/// Where a Forge's log is filed: under its path, unless the log there records
+/// another directory, in which case this one keeps its own beside it. A log
+/// from before directories were recorded belongs to the Forge there now,
+/// unless that is a folder from Files, which can't show it is the same one.
 fn log_dir(forge_root: &Path) -> PathBuf {
-    log_root().join(crate::search_index::forge_id(forge_root))
+    log_dir_in(
+        forge_root,
+        crate::folder_forges::holds_open_forge(forge_root),
+    )
+}
+
+fn log_dir_in(forge_root: &Path, picked_folder: bool) -> PathBuf {
+    let id = crate::search_index::forge_id(forge_root);
+    let base = log_root().join(&id);
+    let Some(identity) = crate::search_index::directory_identity(forge_root) else {
+        return base;
+    };
+    let own = match fs::read_to_string(base.join(DIRECTORY_FILE)) {
+        Ok(stored) => stored == identity,
+        Err(_) => !picked_folder || !base.join(LOG_FILE).exists(),
+    };
+    if own {
+        return base;
+    }
+    use sha2::{Digest, Sha256};
+    let digest = crate::hex::lower_hex(&Sha256::digest(identity.as_bytes()));
+    log_root().join(format!("{id}-{}", &digest[..16]))
+}
+
+/// Every log filed under a Forge's path, whichever directory it records.
+fn log_dirs(forge_root: &Path) -> Vec<PathBuf> {
+    let id = crate::search_index::forge_id(forge_root);
+    let partition = format!("{id}-");
+    let mut dirs = vec![log_root().join(&id)];
+    if let Ok(entries) = fs::read_dir(log_root()) {
+        dirs.extend(
+            entries
+                .flatten()
+                .filter(|entry| entry.file_name().to_string_lossy().starts_with(&partition))
+                .map(|entry| entry.path()),
+        );
+    }
+    dirs
 }
 
 fn now_ms() -> i64 {
@@ -228,6 +272,8 @@ fn local_day(ms: i64) -> Option<NaiveDate> {
 /// file; WAL and the busy timeout let the two take turns.
 struct ForgeLog {
     file: PathBuf,
+    /// The directory the log records, written beside it when it is created.
+    directory: Option<String>,
     conn: Mutex<Option<Connection>>,
 }
 
@@ -243,6 +289,7 @@ fn handle(forge_root: &Path) -> Arc<ForgeLog> {
         .or_insert_with(|| {
             Arc::new(ForgeLog {
                 file: dir.join(LOG_FILE),
+                directory: crate::search_index::directory_identity(forge_root),
                 conn: Mutex::new(None),
             })
         })
@@ -269,6 +316,13 @@ impl ForgeLog {
             {
                 use std::os::unix::fs::PermissionsExt;
                 let _ = fs::set_permissions(dir, fs::Permissions::from_mode(0o700));
+            }
+            if let Some(directory) = &self.directory {
+                let file = dir.join(DIRECTORY_FILE);
+                if !file.exists() {
+                    fs::write(&file, directory)
+                        .map_err(|e| format!("Failed to record the log's Forge: {e}"))?;
+                }
             }
         }
         match self.open_file() {
@@ -988,11 +1042,12 @@ pub(crate) fn counts(forge_root: &Path, bounds: &[i64]) -> ActivityCounts {
 /// Remove a Forge's log. Must run before the Forge directory goes, while its
 /// path still canonicalizes to the id the log is filed under.
 pub(crate) fn delete_for(forge_root: &Path) {
-    let dir = log_dir(forge_root);
-    forget_handle(&dir);
-    if let Err(error) = fs::remove_dir_all(&dir) {
-        if error.kind() != std::io::ErrorKind::NotFound {
-            log::warn!("[activity] could not remove {dir:?}: {error}");
+    for dir in log_dirs(forge_root) {
+        forget_handle(&dir);
+        if let Err(error) = fs::remove_dir_all(&dir) {
+            if error.kind() != std::io::ErrorKind::NotFound {
+                log::warn!("[activity] could not remove {dir:?}: {error}");
+            }
         }
     }
 }
@@ -1730,6 +1785,76 @@ mod tests {
         assert!(!dir.exists());
         assert!(rows(&one).is_empty());
         assert_eq!(rows(&two).len(), 1);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn review_3_low_9_a_picked_folder_never_adopts_an_unmarked_log() {
+        let forge = TempForge::new("unmarked");
+        record_in(
+            forge.path(),
+            Action::Created,
+            "notes/old.md",
+            None,
+            Source::App,
+        );
+        let base = log_dir_in(forge.path(), false);
+        fs::remove_file(base.join(DIRECTORY_FILE)).unwrap();
+
+        // A Forge the app made still keeps the history it had before records.
+        assert_eq!(log_dir_in(forge.path(), false), base);
+        // A folder from Files can't prove that history is its own.
+        let own = log_dir_in(forge.path(), true);
+        assert_ne!(own, base);
+        assert!(base.join(LOG_FILE).is_file(), "the old log is kept");
+    }
+
+    // Directory identity is the Unix device and inode; Windows has none, and
+    // folder Forges exist only on iOS.
+    #[cfg(unix)]
+    #[test]
+    fn medium_9_a_different_directory_at_the_same_path_has_its_own_history() {
+        let forge = TempForge::new("replaced");
+        record_in(
+            forge.path(),
+            Action::Created,
+            "notes/old.md",
+            None,
+            Source::App,
+        );
+        let aside = forge.path().with_extension("aside");
+        fs::rename(forge.path(), &aside).unwrap();
+        fs::create_dir_all(forge.path().join("notes")).unwrap();
+
+        assert!(rows(&forge).is_empty());
+        record_in(
+            forge.path(),
+            Action::Created,
+            "notes/new.md",
+            None,
+            Source::App,
+        );
+        assert_eq!(
+            summary(&forge),
+            vec![("created".into(), "notes/new.md".into(), None)]
+        );
+
+        // The first directory, put back, still has its own.
+        fs::rename(forge.path(), forge.path().with_extension("second")).unwrap();
+        fs::rename(&aside, forge.path()).unwrap();
+        assert_eq!(
+            summary(&forge),
+            vec![("created".into(), "notes/old.md".into(), None)]
+        );
+        delete_for(forge.path());
+        let id = crate::search_index::forge_id(forge.path());
+        let left: Vec<_> = fs::read_dir(log_root())
+            .unwrap()
+            .flatten()
+            .filter(|entry| entry.file_name().to_string_lossy().starts_with(&id))
+            .collect();
+        assert!(left.is_empty(), "every history of the path goes with it");
+        let _ = fs::remove_dir_all(forge.path().with_extension("second"));
     }
 
     #[test]

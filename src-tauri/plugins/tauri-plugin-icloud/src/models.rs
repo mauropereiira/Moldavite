@@ -49,3 +49,13 @@ pub struct CloudChange {
     pub items: Vec<CloudItem>,
     pub removed: Vec<String>,
 }
+
+/// A folder picked in Files: its bookmark (base64) carries the access.
+#[cfg(target_os = "ios")]
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PickedFolder {
+    pub name: String,
+    pub path: String,
+    pub bookmark: String,
+}

@@ -1657,3 +1657,198 @@ fn accented_locked_note_round_trips_across_volumes() {
         assert_eq!(fs::read_to_string(dest.join(&plain.path)).unwrap(), "plain");
     }
 }
+
+fn import_into_folder(live: &Path, path: &Path, merge: bool) -> Result<Outcome, String> {
+    let pin = crate::folder_forges::Pin::folder_for_test();
+    transfer_file_pinned(live, live.parent().unwrap(), path, None, None, merge, &pin)
+}
+
+fn import_leftovers(live: &Path) -> Vec<String> {
+    fs::read_dir(live)
+        .unwrap()
+        .flatten()
+        .map(|entry| entry.file_name().to_string_lossy().into_owned())
+        .filter(|name| name.contains("moldavite-import"))
+        .collect()
+}
+
+#[test]
+fn high_5_a_folder_merge_extracts_privately_and_leaves_nothing_in_the_folder() {
+    let tmp = TempDir::new("folder-merge");
+    let live = tmp.0.join("live");
+    scaffold(&live);
+    fs::write(live.join("images/x.png"), "mine").unwrap();
+    let path = tmp.0.join("archive.zip");
+    write_zip(&path, ["notes/secret.md".into(), "images/x.png".into()]);
+    thread_local! {
+        static EXTRACTED: std::cell::RefCell<PathBuf> = const { std::cell::RefCell::new(PathBuf::new()) };
+    }
+    HOOK.set(|step, live, stage| {
+        if step == "extracted" {
+            assert!(!stage.starts_with(live), "extracted into the folder");
+            assert!(stage.join("notes/secret.md").is_file());
+            EXTRACTED.with(|seen| *seen.borrow_mut() = stage.to_path_buf());
+        }
+    });
+
+    // A different image stops the merge before anything is added.
+    assert!(import_into_folder(&live, &path, true).is_err());
+    assert!(!live.join("notes/secret.md").exists());
+    assert!(import_leftovers(&live).is_empty());
+    let extracted = EXTRACTED.with(|seen| seen.borrow().clone());
+    assert!(!extracted.as_os_str().is_empty());
+    assert!(!extracted.exists(), "private extraction kept");
+}
+
+#[test]
+fn high_5_a_staged_tree_changed_before_publication_is_never_swapped_in() {
+    let (_tmp, live, path) = replacement();
+    HOOK.set(|step, _, stage| {
+        if step == "staged" {
+            fs::write(stage.join("notes/new.md"), "tampered").unwrap();
+            fs::write(stage.join("notes/extra.md"), "added").unwrap();
+        }
+    });
+    assert!(import_into_folder(&live, &path, false).is_err());
+    assert_eq!(fs::read(live.join("notes/old.md")).unwrap(), b"old");
+    assert!(!live.join("notes/new.md").exists());
+    assert!(!live.join("notes/extra.md").exists());
+    assert!(import_leftovers(&live).is_empty());
+}
+
+#[test]
+fn high_5_a_folder_replace_publishes_and_cleans_up() {
+    let (_tmp, live, path) = replacement();
+    let outcome = import_into_folder(&live, &path, false).unwrap();
+    assert!(matches!(outcome, Outcome::Imported { warning: None, .. }));
+    assert!(live.join("notes/new.md").is_file());
+    assert!(!live.join("notes/old.md").exists());
+    assert!(import_leftovers(&live).is_empty());
+}
+
+fn received_into_folder(live: &Path, path: &Path, transfer: Transfer) -> Result<Outcome, String> {
+    let pin = crate::folder_forges::Pin::folder_for_test();
+    transfer_received(live, live.parent().unwrap(), path, transfer, &pin)
+}
+
+fn received_replace(live: &Path, path: &Path) -> Result<Outcome, String> {
+    let Outcome::Preview(expected) = received_into_folder(live, path, Transfer::Preview)? else {
+        panic!("expected a preview")
+    };
+    received_into_folder(live, path, Transfer::Replace { expected })
+}
+
+#[test]
+fn high_5_a_wifi_import_into_a_folder_extracts_privately_and_verifies_before_the_swap() {
+    let (_tmp, live, path) = replacement();
+    HOOK.set(|step, live, stage| {
+        if step == "extracted" {
+            assert!(!stage.starts_with(live), "extracted into the folder");
+        }
+        if step == "staged" {
+            fs::write(stage.join("notes/new.md"), "tampered").unwrap();
+        }
+    });
+    assert!(received_replace(&live, &path).is_err());
+    assert_eq!(fs::read(live.join("notes/old.md")).unwrap(), b"old");
+    assert!(!live.join("notes/new.md").exists());
+    assert!(import_leftovers(&live).is_empty());
+}
+
+#[test]
+fn high_5_a_wifi_import_into_a_folder_publishes_and_cleans_up() {
+    let (_tmp, live, path) = replacement();
+    let outcome = received_replace(&live, &path).unwrap();
+    assert!(matches!(outcome, Outcome::Imported { warning: None, .. }));
+    assert!(live.join("notes/new.md").is_file());
+    assert!(!live.join("notes/old.md").exists());
+    assert!(import_leftovers(&live).is_empty());
+}
+
+#[test]
+fn high_5_a_wifi_import_whose_folder_went_away_replaces_nothing() {
+    let (_tmp, live, path) = replacement();
+    let pin = crate::folder_forges::Pin::folder_for_test();
+    let Outcome::Preview(expected) =
+        transfer_received(&live, live.parent().unwrap(), &path, Transfer::Preview, &pin).unwrap()
+    else {
+        panic!("expected a preview")
+    };
+    let lost = crate::folder_forges::Pin::lost_for_test();
+    assert!(transfer_received(
+        &live,
+        live.parent().unwrap(),
+        &path,
+        Transfer::Replace { expected },
+        &lost
+    )
+    .is_err());
+    assert_eq!(fs::read(live.join("notes/old.md")).unwrap(), b"old");
+    assert!(import_leftovers(&live).is_empty());
+}
+
+#[test]
+fn medium_10_a_wifi_send_from_a_folder_checks_the_folder_as_export_does() {
+    let tmp = TempDir::new("wifi-send");
+    let live = tmp.0.join("live");
+    scaffold(&live);
+    fs::write(live.join("notes/here.md"), "here").unwrap();
+    fs::write(live.join("notes/.away.md.icloud"), "").unwrap();
+    let zip = tmp.0.join("out.zip");
+    let folder = crate::folder_forges::Pin::folder_for_test();
+    let error = write_transfer_archive(&live, &zip, None, &folder).unwrap_err();
+    assert!(error.contains("aren't on this device"), "{error}");
+    assert!(!zip.exists());
+
+    let lost = crate::folder_forges::Pin::lost_for_test();
+    fs::remove_file(live.join("notes/.away.md.icloud")).unwrap();
+    let selection = ["notes/here.md".to_string()];
+    assert!(write_transfer_archive(&live, &zip, None, &lost).is_err());
+    assert!(!zip.exists());
+    assert!(write_transfer_archive(&live, &zip, Some(&selection), &lost).is_err());
+    fs::remove_file(&zip).unwrap();
+
+    write_transfer_archive(&live, &zip, Some(&selection), &folder).unwrap();
+}
+
+#[test]
+fn medium_10_an_import_whose_folder_went_away_replaces_nothing() {
+    let (_tmp, live, path) = replacement();
+    let pin = crate::folder_forges::Pin::lost_for_test();
+    for merge in [false, true] {
+        assert!(
+            transfer_file_pinned(&live, live.parent().unwrap(), &path, None, None, merge, &pin)
+                .is_err()
+        );
+    }
+    assert_eq!(fs::read(live.join("notes/old.md")).unwrap(), b"old");
+    assert!(!live.join("notes/new.md").exists());
+    assert!(import_leftovers(&live).is_empty());
+}
+
+#[test]
+fn medium_10_a_folder_export_refuses_a_note_not_on_this_device() {
+    let tmp = TempDir::new("undelivered-export");
+    let live = tmp.0.join("live");
+    scaffold(&live);
+    fs::write(live.join("notes/here.md"), "here").unwrap();
+    // A provider's stand-in for a note it hasn't delivered, hidden from the walk.
+    fs::write(live.join("notes/.away.md.icloud"), "").unwrap();
+    let pin = crate::folder_forges::Pin::folder_for_test();
+    let zip = tmp.0.join("out.zip");
+    let error = pin.during(|| export_notes_from(&live, &zip)).unwrap_err();
+    assert!(error.contains("aren't on this device"), "{error}");
+    assert!(!zip.exists());
+
+    // A local Forge exports as before.
+    export_notes_from(&live, &zip).unwrap();
+
+    // One note, or a selection, checks the same.
+    fs::write(live.join("notes/.here.md.icloud"), "").unwrap();
+    assert!(pin.during(|| export_note_source(&live, "notes/here.md")).is_err());
+    assert!(export_note_source(&live, "notes/here.md").is_ok());
+    let selection = tmp.0.join("selection.zip");
+    assert!(pin
+        .during(|| export_selected_mobile_notes(&live, &selection, &["notes/here.md".into()]))
+        .is_err());
+}

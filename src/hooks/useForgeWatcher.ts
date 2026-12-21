@@ -37,11 +37,14 @@ import { getPendingAutosaveNoteId, resetAutosaveBaseline } from '@/lib/autosaveF
 import {
   type CloudChangePayload,
   applyCloudChange,
+  isFolderUnavailableError,
   isNotDownloadedError,
   loadDownloadedNote,
   requestCloudDownload,
 } from '@/lib/cloudNotes';
 import { isLooseNote } from '@/lib/looseId';
+import { folderLocationOf, isFolderForgeId } from '@/lib/forgeReadiness';
+import { getActiveForgeName } from '@/lib/forgeStorage';
 import { isMobilePlatform } from '@/lib/platform';
 import { followRenamedNote } from '@/lib/renamedNote';
 import { isContentEmpty } from '@/lib/validation';
@@ -62,6 +65,39 @@ import type { Note } from '@/types';
  * them); the frontend should treat any event as "something changed under
  * the Forge — refresh the list."
  */
+const FOLDER_RECHECK_MS = 3000;
+
+let folderLossShown = false;
+
+/**
+ * The open folder Forge's folder went away. Say so once and offer to choose it
+ * again; the open notes stay as they are, and nothing falls back elsewhere.
+ */
+function showFolderUnavailable(message: string): void {
+  if (folderLossShown) return;
+  folderLossShown = true;
+  const location = folderLocationOf(getActiveForgeName());
+  useToastStore.getState().addToast(
+    'error',
+    message,
+    undefined,
+    location
+      ? [
+          {
+            label: 'Choose again',
+            onClick: () =>
+              void useForgeStore
+                .getState()
+                .pickFolderForge({ action: 'replace', location })
+                .catch((err) => {
+                  useToastStore.getState().addToast('error', String(err));
+                }),
+          },
+        ]
+      : undefined
+  );
+}
+
 interface ForgeChangePayload {
   kind: 'modified';
   relPath: string;
@@ -110,9 +146,9 @@ function matchingOpenTab(relPath: string, address: NoteAddress, tabs: Note[]): N
   return tabs.find((tab) => !tab.isDaily && !tab.isWeekly && tab.id === relPath);
 }
 
-/** `read_note` answers a missing file with an empty body, so only the list can tell. */
+/** Gone only when the backend found no file and the list doesn't hold it unlocked. */
 async function noteFileIsMissing(relPath: string, incoming: NoteReadResult): Promise<boolean> {
-  if (incoming.content !== '') return false;
+  if (!incoming.missing) return false;
   const notes = await listNotes();
   // Locked on another device: the plain file is gone and only the lock remains.
   return !notes.some((note) => note.path === relPath && !note.isLocked);
@@ -229,7 +265,10 @@ export async function reconcileExternalNoteChange(
       // This read must not advance the save baseline. Keep mine relies on the
       // older hash to preserve this incoming disk version as a conflict copy.
       const incoming = await readNoteSnapshot(address.filename, address.isDaily, address.isWeekly);
+      // Gone first: a missing note reads as the empty note's hash.
+      const missing = await noteFileIsMissing(relPath, incoming);
       if (
+        !missing &&
         isPersistedNoteHash(
           address.filename,
           address.isDaily,
@@ -239,7 +278,7 @@ export async function reconcileExternalNoteChange(
       ) {
         return;
       }
-      if (await noteFileIsMissing(relPath, incoming)) {
+      if (missing) {
         if (await followIfRenamed(relPath, address, renameCandidates)) return;
         // Emptying a daily or weekly note deletes its file; that is no outside change.
         const live = matchingOpenTab(relPath, address, useNoteStore.getState().openTabs);
@@ -263,6 +302,8 @@ export async function reconcileExternalNoteChange(
         await requestCloudDownload(tab);
         return;
       }
+      // The save banner already says the folder is gone; Use disk version would offer nothing.
+      if (isFolderUnavailableError(error)) return;
       // A disk read or marker failure still presents the generic safe choice.
     }
     useNoteStore.getState().markExternallyChanged(tab.id, client);
@@ -280,12 +321,14 @@ export async function reconcileExternalNoteChange(
     await requestCloudDownload(tab);
     return;
   }
+  // Gone first: a missing note reads as the empty note's hash.
+  const missing = await noteFileIsMissing(relPath, result);
   if (
+    !missing &&
     isPersistedNoteHash(address.filename, address.isDaily, address.isWeekly, result.contentHash)
   ) {
     return;
   }
-  const missing = await noteFileIsMissing(relPath, result);
   if (missing && (await followIfRenamed(relPath, address, renameCandidates))) return;
   const liveState = useNoteStore.getState();
   const liveTab = matchingOpenTab(relPath, address, liveState.openTabs);
@@ -435,6 +478,13 @@ export function useForgeWatcher(): void {
         } else {
           unlistenForges = offForges;
         }
+        // The open folder Forge's folder went away. Say so and offer to choose it
+        // again; the open notes stay as they are, and nothing falls back elsewhere.
+        const offFolder = await listen<string>('folder:unavailable', (event) => {
+          showFolderUnavailable(event.payload);
+        });
+        if (cancelled) offFolder();
+        else cloudListeners.push(offFolder);
         const offReady = await listen('icloud:ready', () => {
           notesRefreshPending = true;
           forgesRefreshPending = true;
@@ -460,14 +510,19 @@ export function useForgeWatcher(): void {
 
     void subscribe();
 
+    folderLossShown = false;
     let lastRecheck = 0;
-    const recheckActiveNote = () => {
+    // A slow provider can take longer than the timer; never stack re-reads.
+    const rechecking = new Set<string>();
+    // `catchUp` re-reads the note list and the indexes, which stats every
+    // note; the folder Forge's timer only rechecks the open note.
+    const recheck = (catchUp: boolean) => {
       if (document.visibilityState === 'hidden') return;
       const now = Date.now();
       if (now - lastRecheck < 1000) return;
       // Phones have no file watcher; a synced Forge gets list changes from iCloud.
       let candidates: RenameCandidates | undefined;
-      if (isMobilePlatform() && !activeForgeIsSynced()) {
+      if (catchUp && isMobilePlatform() && !activeForgeIsSynced()) {
         lastRecheck = now;
         notesRefreshPending = true;
         scheduleRefresh();
@@ -491,17 +546,50 @@ export function useForgeWatcher(): void {
       const tab = state.currentNote;
       if (!tab || isLooseNote(tab) || state.unlockedNotes.has(tab.id)) return;
       const relPath = noteRelPath(tab);
-      if (!relPath) return;
+      if (!relPath || rechecking.has(relPath)) return;
       lastRecheck = now;
-      void reconcileExternalNoteChange(relPath, candidates).catch((err) => {
-        console.error('[useForgeWatcher] note recheck failed:', err);
-      });
+      rechecking.add(relPath);
+      void reconcileExternalNoteChange(relPath, candidates)
+        .then(() => {
+          folderLossShown = false;
+        })
+        .catch((err) => {
+          if (cancelled) return;
+          if (isFolderUnavailableError(err)) {
+            showFolderUnavailable(err instanceof Error ? err.message : String(err));
+          } else console.error('[useForgeWatcher] note recheck failed:', err);
+        })
+        .finally(() => rechecking.delete(relPath));
     };
+    const recheckActiveNote = () => recheck(true);
     document.addEventListener('visibilitychange', recheckActiveNote);
     window.addEventListener('focus', recheckActiveNote);
+    // A host, a network share or another app can write into a picked folder
+    // without coordinating, so its presenter never hears it. Follows the
+    // backend-confirmed selection, which on a first session arrives after mount.
+    let folderRecheck: number | null = null;
+    const followActiveForge = (active: string | null) => {
+      if (isFolderForgeId(active)) {
+        folderRecheck ??= window.setInterval(() => recheck(false), FOLDER_RECHECK_MS);
+      } else if (folderRecheck !== null) {
+        window.clearInterval(folderRecheck);
+        folderRecheck = null;
+      }
+    };
+    followActiveForge(useForgeStore.getState().active);
+    const unfollowActiveForge = useForgeStore.subscribe((state) => followActiveForge(state.active));
+    // On a phone nothing else may load the list until the sidebar opens.
+    if (useForgeStore.getState().active === null) {
+      useForgeStore
+        .getState()
+        .loadForges()
+        .catch((err) => console.error('[useForgeWatcher] Forge-list load failed:', err));
+    }
 
     return () => {
       cancelled = true;
+      unfollowActiveForge();
+      if (folderRecheck !== null) window.clearInterval(folderRecheck);
       document.removeEventListener('visibilitychange', recheckActiveNote);
       window.removeEventListener('focus', recheckActiveNote);
       if (refreshTimer.current !== null) {

@@ -9,8 +9,14 @@
  */
 import { create } from 'zustand';
 import { safeInvoke } from '@/lib/ipc';
-import { clearForgeStorage, moveForgeStorage, rememberActiveForge } from '@/lib/forgeStorage';
+import {
+  clearForgeStorage,
+  getActiveForgeName,
+  moveForgeStorage,
+  rememberActiveForge,
+} from '@/lib/forgeStorage';
 import { settleOwedWritesFor } from '@/lib/autosaveFlush';
+import { folderLocationOf } from '@/lib/forgeReadiness';
 
 export interface Forge {
   id?: string;
@@ -18,7 +24,18 @@ export interface Forge {
   name: string;
   path: string;
   isActive: boolean;
+  /** iOS: this local Forge is also the open folder Forge, or holds it. */
+  openThroughFiles?: boolean;
+  /** iOS: the folder picked in Files that holds this Forge. */
+  location?: string;
+  locationId?: string;
+  /** Why that folder can't be opened right now. */
+  unavailable?: string;
 }
+
+/** Open the Forge or Forges in a folder, make a Forge in it, or link it again after it moved. */
+export type FolderPickIntent =
+  { action: 'open' } | { action: 'create'; name: string } | { action: 'replace'; location: string };
 
 interface ForgeState {
   forges: Forge[];
@@ -33,6 +50,9 @@ interface ForgeState {
   deleteForge: (name: string) => Promise<void>;
   setForgesRoot: (path: string) => Promise<string>;
   setSyncedForge: (enabled: boolean) => Promise<void>;
+  /** Pick a folder in Files. Resolves to its Forges, or none if cancelled. */
+  pickFolderForge: (intent: FolderPickIntent) => Promise<Forge[]>;
+  forgetFolderForge: (location: string) => Promise<void>;
 }
 
 async function runForgeTransition<T>(transition: () => Promise<T>): Promise<T> {
@@ -117,5 +137,28 @@ export const useForgeStore = create<ForgeState>((set, get) => ({
 
   setForgesRoot: async (path) => {
     return await runForgeTransition(() => safeInvoke<string>('set_forges_root', { path }));
+  },
+
+  pickFolderForge: async (intent) => {
+    const forges = await safeInvoke<Forge[]>('pick_folder_forge', { intent });
+    if (forges.length === 0) return forges;
+    const activeLocation = folderLocationOf(get().active ?? getActiveForgeName());
+    if (intent.action === 'replace') {
+      // The open Forge's folder was closed to take the new access: rebind everything.
+      if (intent.location === activeLocation) await runForgeTransition(async () => undefined);
+      else await get().loadForges();
+      return forges;
+    }
+    if (forges.length === 1) {
+      await get().switchTo(forges[0].id ?? forges[0].name);
+      return forges;
+    }
+    await get().loadForges();
+    return forges;
+  },
+
+  forgetFolderForge: async (location) => {
+    await safeInvoke<void>('forget_folder_forge', { location });
+    await get().loadForges();
   },
 }));

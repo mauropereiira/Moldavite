@@ -7,6 +7,7 @@ import type { DropPlace } from '@/stores/sidebarOrderStore';
 import { dropPlaceFromPointer, isSameFolder } from './dropPlacement';
 import { DropIndicator } from './DropIndicator';
 import { useLongPress } from '@/hooks/useLongPress';
+import { notDownloadedLabel } from '@/lib/cloudNotes';
 
 /** The folder a dragged note came from, read off its `notes/`-relative path. */
 function folderOfRelativePath(relative: string): string | null {
@@ -239,11 +240,11 @@ function DraggableNoteItemImpl({
             <Cloud
               size={12}
               role="img"
-              aria-label="In iCloud, not downloaded"
+              aria-label={notDownloadedLabel()}
               className="flex-shrink-0 self-center"
               style={{ color: 'var(--text-muted)' }}
             >
-              <title>In iCloud, not downloaded</title>
+              <title>{notDownloadedLabel()}</title>
             </Cloud>
           )}
         </span>

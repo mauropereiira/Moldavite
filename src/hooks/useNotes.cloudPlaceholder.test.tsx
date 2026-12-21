@@ -99,7 +99,7 @@ beforeEach(() => {
       const path = diskPath(payload as { filename: string; isDaily: boolean; isWeekly: boolean });
       if (!downloaded.has(path)) throw new Error(NOT_DOWNLOADED_MESSAGE);
       const content = disk[path] ?? '';
-      return { content, color: null, contentHash: `hash:${content}` };
+      return { content, color: null, contentHash: `hash:${content}`, missing: !(path in disk) };
     }
     if (command === 'list_notes') {
       return listed.map((note) => ({ ...note, notDownloaded: !downloaded.has(note.path) }));

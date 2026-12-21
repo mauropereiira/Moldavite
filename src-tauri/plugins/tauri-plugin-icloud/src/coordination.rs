@@ -48,6 +48,33 @@ extern "C" {
         context: *mut c_void,
         accessor: extern "C" fn(*mut c_void, *const c_char, *const c_char),
     );
+    fn moldavite_folder_open(
+        id: *const c_char,
+        bookmark: *const c_char,
+        watch: bool,
+        context: *mut c_void,
+        accessor: extern "C" fn(*mut c_void, *const c_char, *const c_char),
+    );
+    fn moldavite_folder_close(id: *const c_char);
+    #[cfg(test)]
+    fn moldavite_folder_is_open(id: *const c_char) -> bool;
+    fn moldavite_exclude_from_backup(
+        path: *const c_char,
+        context: *mut c_void,
+        accessor: extern "C" fn(*mut c_void, *const c_char, *const c_char),
+    );
+    #[cfg(any(test, target_os = "ios"))]
+    fn moldavite_folder_bookmark(
+        path: *const c_char,
+        context: *mut c_void,
+        accessor: extern "C" fn(*mut c_void, *const c_char, *const c_char),
+    );
+    fn moldavite_folder_listen(callback: extern "C" fn(*const c_char));
+    fn moldavite_folder_materialize(
+        path: *const c_char,
+        context: *mut c_void,
+        accessor: extern "C" fn(*mut c_void, *const c_char, *const c_char),
+    );
 }
 
 struct Accessor<F, T> {
@@ -223,6 +250,90 @@ pub fn connect_cloud(
     receive_root(
         "iCloud did not return a Forge location",
         |context, callback| unsafe { moldavite_connect_cloud(context, callback, on_change) },
+    )
+}
+
+fn receive_text(
+    missing: &str,
+    call: impl FnOnce(*mut c_void, extern "C" fn(*mut c_void, *const c_char, *const c_char)),
+) -> Result<String, String> {
+    receive_root(missing, call)?
+        .into_os_string()
+        .into_string()
+        .map_err(|_| "The native layer returned unreadable text".to_string())
+}
+
+fn c_string(value: &str) -> Result<CString, String> {
+    CString::new(value).map_err(|_| "Text contains a NUL byte".to_string())
+}
+
+/// Resolve a folder bookmark (base64) and keep the folder accessible, and its
+/// changes reported when `watch`, until [`folder_close`]. Returns
+/// `{ path, bookmark? }` JSON, with fresh bookmark data when it went stale.
+pub fn folder_open(id: &str, bookmark: &str, watch: bool) -> Result<String, String> {
+    let (id, bookmark) = (c_string(id)?, c_string(bookmark)?);
+    // SAFETY: both strings and the accessor state outlive this synchronous call.
+    receive_text("The folder did not open", |context, callback| unsafe {
+        moldavite_folder_open(id.as_ptr(), bookmark.as_ptr(), watch, context, callback)
+    })
+}
+
+/// Whether the folder's access is held open.
+#[cfg(test)]
+pub fn folder_is_open(id: &str) -> bool {
+    // SAFETY: Swift reads the id before returning.
+    c_string(id).is_ok_and(|id| unsafe { moldavite_folder_is_open(id.as_ptr()) })
+}
+
+pub fn folder_close(id: &str) {
+    if let Ok(id) = c_string(id) {
+        // SAFETY: Swift copies the id before returning.
+        unsafe { moldavite_folder_close(id.as_ptr()) }
+    }
+}
+
+/// Keep one of the app's own files out of device backups.
+pub fn exclude_from_backup(path: &Path) -> Result<(), String> {
+    let path = CString::new(path.as_os_str().as_bytes())
+        .map_err(|_| "File path contains a NUL byte".to_string())?;
+    // SAFETY: path and the accessor state outlive this synchronous call.
+    receive_text(
+        "The file could not be left out of backups",
+        |context, callback| unsafe {
+            moldavite_exclude_from_backup(path.as_ptr(), context, callback)
+        },
+    )
+    .map(|_| ())
+}
+
+/// A base64 bookmark for a folder this process can already reach.
+#[cfg(any(test, target_os = "ios"))]
+pub fn folder_bookmark(path: &Path) -> Result<String, String> {
+    let path = CString::new(path.as_os_str().as_bytes())
+        .map_err(|_| "File path contains a NUL byte".to_string())?;
+    // SAFETY: path and the accessor state outlive this synchronous call.
+    receive_text(
+        "The folder could not be bookmarked",
+        |context, callback| unsafe { moldavite_folder_bookmark(path.as_ptr(), context, callback) },
+    )
+}
+
+/// `callback` receives `{ id, kind, paths }` JSON for the call's duration.
+pub fn folder_listen(callback: extern "C" fn(*const c_char)) {
+    // SAFETY: Swift retains only the static function pointer.
+    unsafe { moldavite_folder_listen(callback) }
+}
+
+/// Blocks until the file's provider delivers it. Returns `{ downloaded, error? }` JSON.
+pub fn folder_materialize(path: &Path) -> Result<String, String> {
+    let path = CString::new(path.as_os_str().as_bytes())
+        .map_err(|_| "File path contains a NUL byte".to_string())?;
+    // SAFETY: path and the accessor state outlive this synchronous call.
+    receive_text(
+        "The folder's provider did not answer",
+        |context, callback| unsafe {
+            moldavite_folder_materialize(path.as_ptr(), context, callback)
+        },
     )
 }
 

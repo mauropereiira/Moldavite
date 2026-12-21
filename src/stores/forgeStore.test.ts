@@ -208,3 +208,95 @@ describe('per-Forge localStorage on rename and delete', () => {
     expect(localStorage.getItem('moldavite-settings')).toBe('{"s":1}');
   });
 });
+
+describe('Forges in folders picked from Files', () => {
+  const work = {
+    id: 'folder:0123456789abcdef/Work',
+    name: 'Work',
+    path: '/dropbox/Moldavite/Work',
+    isActive: false,
+    location: 'Moldavite',
+    locationId: '0123456789abcdef',
+  };
+
+  function withTransition(run: (reload: ReturnType<typeof vi.fn>) => Promise<void>) {
+    return async () => {
+      const reload = vi.fn();
+      const releaseFlush = registerAutosaveFlush(async () => {});
+      const releaseProbe = registerAutosavePendingProbe(() => null);
+      vi.stubGlobal('window', { location: { reload } });
+      try {
+        await run(reload);
+      } finally {
+        vi.unstubAllGlobals();
+        releaseFlush();
+        releaseProbe();
+      }
+    };
+  }
+
+  it(
+    'switches to the one Forge a picked folder holds',
+    withTransition(async (reload) => {
+      invoke.mockImplementation((command: string) =>
+        Promise.resolve(command === 'pick_folder_forge' ? [work] : work.id)
+      );
+      await useForgeStore.getState().pickFolderForge({ action: 'open' });
+      expect(invoke).toHaveBeenCalledWith('pick_folder_forge', { intent: { action: 'open' } });
+      expect(invoke).toHaveBeenCalledWith('set_active_forge', { name: work.id });
+      expect(reload).toHaveBeenCalledTimes(1);
+    })
+  );
+
+  it(
+    'lists several Forges from a Forges folder without switching',
+    withTransition(async (reload) => {
+      const personal = { ...work, id: 'folder:0123456789abcdef/Personal', name: 'Personal' };
+      invoke.mockImplementation((command: string) =>
+        Promise.resolve(
+          command === 'pick_folder_forge' || command === 'list_forges' ? [personal, work] : '/f'
+        )
+      );
+      const found = await useForgeStore.getState().pickFolderForge({ action: 'open' });
+      expect(found).toHaveLength(2);
+      expect(invoke).not.toHaveBeenCalledWith('set_active_forge', expect.anything());
+      expect(reload).not.toHaveBeenCalled();
+      expect(useForgeStore.getState().forges).toHaveLength(2);
+    })
+  );
+
+  it(
+    'does nothing when the picker is cancelled',
+    withTransition(async (reload) => {
+      invoke.mockResolvedValue([]);
+      await useForgeStore.getState().pickFolderForge({ action: 'create', name: 'Notes' });
+      expect(invoke).toHaveBeenCalledTimes(1);
+      expect(reload).not.toHaveBeenCalled();
+    })
+  );
+
+  it(
+    'reloads after choosing the open Forge’s folder again, so every read uses the new access',
+    withTransition(async (reload) => {
+      rememberActiveForge(work.id);
+      useForgeStore.setState({ active: work.id });
+      invoke.mockResolvedValue([{ ...work, isActive: true }]);
+      await useForgeStore
+        .getState()
+        .pickFolderForge({ action: 'replace', location: '0123456789abcdef' });
+      expect(reload).toHaveBeenCalledTimes(1);
+      expect(invoke).not.toHaveBeenCalledWith('set_active_forge', expect.anything());
+    })
+  );
+
+  it('forgets a folder and lists what is left', async () => {
+    invoke.mockImplementation((command: string) =>
+      Promise.resolve(
+        command === 'list_forges' ? [] : command === 'get_forges_root_path' ? '/f' : null
+      )
+    );
+    await useForgeStore.getState().forgetFolderForge('0123456789abcdef');
+    expect(invoke).toHaveBeenCalledWith('forget_folder_forge', { location: '0123456789abcdef' });
+    expect(invoke).toHaveBeenCalledWith('list_forges');
+  });
+});

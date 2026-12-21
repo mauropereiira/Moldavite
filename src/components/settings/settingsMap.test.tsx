@@ -124,9 +124,15 @@ describe('settingsMap', () => {
     expect(searchSettings('obsidian', true)).toEqual([]);
     expect(searchSettings('mcp', true)).toEqual([]);
     expect(searchSettings('focus mode', true)).toEqual([]);
-    for (const desktopOnly of ['forges folder', 'default app', 'plugins', 'clipper', 'shortcuts']) {
+    for (const desktopOnly of ['default app', 'plugins', 'clipper', 'shortcuts']) {
       expect(searchSettings(desktopOnly, true)).toEqual([]);
     }
+    // A phone has no Forges folder setting; it opens Forges from folders in Files.
+    expect(searchSettings('forges folder', true).map((hit) => hit.item.id)).toEqual([
+      'folder-forges',
+    ]);
+    expect(searchSettings('dropbox', false)).toEqual([]);
+    expect(searchSettings('dropbox', true)[0].item.id).toBe('folder-forges');
     expect(searchSettings('delete all', true)[0].tab.id).toBe('data');
     expect(searchSettings('month calendar', true)).toEqual([]);
     expect(searchSettings('apple calendar', true)[0].item.id).toBe('apple-calendar');

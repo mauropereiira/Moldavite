@@ -2,8 +2,12 @@ import { describe, expect, it, vi } from 'vitest';
 
 vi.mock('@tauri-apps/api/core', () => ({
   invoke: vi.fn(),
-  convertFileSrc: (path: string) => `asset://localhost/${encodeURIComponent(path)}`,
+  convertFileSrc: (path: string, protocol = 'asset') =>
+    `${protocol}://localhost/${encodeURIComponent(path)}`,
 }));
+
+const platform = vi.hoisted(() => ({ mobile: false }));
+vi.mock('./platform', () => ({ isMobilePlatform: () => platform.mobile }));
 
 import { htmlToMarkdown, markdownToHtml } from './fileSystem';
 import { renderHook } from '@testing-library/react';
@@ -151,5 +155,64 @@ describe('path traversal', () => {
     expect(
       toForgeImageSrc(`asset://localhost/${encodeURIComponent('/Users/me/images/..')}`)
     ).toBeNull();
+  });
+});
+
+// Tauri's asset scope keeps every grant, so on iPhone and iPad images come
+// from a protocol that serves only the Forge open now.
+describe('images on iPhone and iPad', () => {
+  it('load the open Forge image by name through forge-image', () => {
+    platform.mobile = true;
+    try {
+      expect(resolveForgeImageSrc('images/a%20b.png', '/private/var/Forge')).toBe(
+        'forge-image://localhost/a%20b.png'
+      );
+      expect(resolveForgeImageSrc('https://example.com/a.png', '/private/var/Forge')).toBe(
+        'https://example.com/a.png'
+      );
+    } finally {
+      platform.mobile = false;
+    }
+  });
+
+  it('keep a 2.12 note with images byte-identical through a save', () => {
+    platform.mobile = true;
+    try {
+      for (const markdown of [
+        '# Trip\n\nPicture below.\n\n![](images/x.png)',
+        '![a view](images/a%20b.png)',
+        '<img src="images/x.png" width="200" alt="">',
+      ]) {
+        expect(htmlToMarkdown(markdownToHtml(markdown))).toBe(markdown);
+      }
+      expect(htmlToMarkdown('<img src="forge-image://localhost/x.png" alt="">')).toBe(
+        '<img src="images/x.png" alt="">'
+      );
+    } finally {
+      platform.mobile = false;
+    }
+  });
+
+  it('never resolve a link outside images/ to the protocol', () => {
+    platform.mobile = true;
+    try {
+      for (const src of [
+        '../notes/a.md',
+        'images/../notes/a.md',
+        'images/sub/x.png',
+        '/Users/me/Forge/images/x.png',
+        'file:///etc/hosts',
+      ]) {
+        expect(resolveForgeImageSrc(src, 'folder:id/Forge')).not.toMatch(/^forge-image:/);
+      }
+    } finally {
+      platform.mobile = false;
+    }
+  });
+
+  it('map a forge-image URL back to the relative form', () => {
+    expect(toForgeImageSrc('forge-image://localhost/a%20b.png')).toBe('images/a%20b.png');
+    expect(toForgeImageSrc('http://forge-image.localhost/a.png')).toBeNull();
+    expect(toForgeImageSrc('forge-image://localhost/sub%2Fa.png')).toBeNull();
   });
 });

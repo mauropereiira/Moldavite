@@ -49,6 +49,32 @@ impl<R: Runtime> ICloud<R> {
             .map_err(|e| e.to_string())
     }
 
+    /// Present Files' folder picker. `None` when the person cancels.
+    pub async fn pick_folder(&self) -> Result<Option<PickedFolder>, String> {
+        let reply: serde_json::Value = self
+            .0
+            .run_mobile_plugin_async("pickFolder", ())
+            .await
+            .map_err(|e| e.to_string())?;
+        if reply.get("bookmark").is_none() {
+            return Ok(None);
+        }
+        serde_json::from_value(reply)
+            .map(Some)
+            .map_err(|e| e.to_string())
+    }
+
+    /// Ask in a native alert before removing a folder. True when the person
+    /// confirms.
+    pub async fn confirm_remove_folder(&self, name: &str) -> Result<bool, String> {
+        let reply: serde_json::Value = self
+            .0
+            .run_mobile_plugin_async("confirmRemoveFolder", serde_json::json!({ "name": name }))
+            .await
+            .map_err(|e| e.to_string())?;
+        Ok(reply.get("confirmed").and_then(serde_json::Value::as_bool) == Some(true))
+    }
+
     pub async fn stop_observing(&self) -> Result<(), String> {
         self.0
             .run_mobile_plugin_async("stopObserving", ())

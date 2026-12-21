@@ -118,6 +118,7 @@ impl Pair {
             cache: self.tmp.0.join("cache-out"),
             selection,
             device: "iPhone".into(),
+            pin: crate::folder_forges::Pin::none(),
         }
     }
 
@@ -171,9 +172,14 @@ fn forge_travels_into_the_import_preview_and_a_new_forge() {
     let path = pair.receiver.received_path().unwrap();
     assert_eq!(fs::metadata(&path).unwrap().len(), offer.size);
     let current = forge(&pair.tmp.0, "Current");
-    let Outcome::Preview(preview) =
-        export_import::transfer_received(&current, &pair.tmp.0, &path, Transfer::Preview).unwrap()
-    else {
+    let Outcome::Preview(preview) = export_import::transfer_received(
+        &current,
+        &pair.tmp.0,
+        &path,
+        Transfer::Preview,
+        &crate::folder_forges::Pin::none(),
+    )
+    .unwrap() else {
         panic!("expected a preview");
     };
     let shown = serde_json::to_value(&preview).unwrap();
@@ -185,6 +191,7 @@ fn forge_travels_into_the_import_preview_and_a_new_forge() {
         &pair.tmp.0,
         &path,
         Transfer::New { expected: preview },
+        &crate::folder_forges::Pin::none(),
     )
     .unwrap();
     assert_eq!(
@@ -698,7 +705,13 @@ fn refused_as_not_offered(pair: &Pair, phase: Phase) {
 
 fn forge_archive(pair: &Pair) -> (Vec<u8>, ImportResult) {
     let path = pair.tmp.0.join("forge.zip");
-    let counts = export_import::write_transfer_archive(&pair.source, &path, None).unwrap();
+    let counts = export_import::write_transfer_archive(
+        &pair.source,
+        &path,
+        None,
+        &crate::folder_forges::Pin::none(),
+    )
+    .unwrap();
     (fs::read(&path).unwrap(), counts)
 }
 
@@ -748,9 +761,14 @@ fn a_forge_preview_names_files_that_are_not_notes() {
     assert_eq!(deliver(&pair, &archive, false, real), Phase::Done);
     let current = forge(&pair.tmp.0, "Current");
     let path = pair.receiver.received_path().unwrap();
-    let Outcome::Preview(preview) =
-        export_import::transfer_received(&current, &pair.tmp.0, &path, Transfer::Preview).unwrap()
-    else {
+    let Outcome::Preview(preview) = export_import::transfer_received(
+        &current,
+        &pair.tmp.0,
+        &path,
+        Transfer::Preview,
+        &crate::folder_forges::Pin::none(),
+    )
+    .unwrap() else {
         panic!("expected a preview");
     };
     let preview = serde_json::to_value(&preview).unwrap();
@@ -1305,9 +1323,14 @@ fn manual_receive() {
         return;
     };
     let current = forge(&dir, "Current");
-    let Outcome::Preview(preview) =
-        export_import::transfer_received(&current, &dir, &path, Transfer::Preview).unwrap()
-    else {
+    let Outcome::Preview(preview) = export_import::transfer_received(
+        &current,
+        &dir,
+        &path,
+        Transfer::Preview,
+        &crate::folder_forges::Pin::none(),
+    )
+    .unwrap() else {
         panic!("expected a preview");
     };
     println!("preview: {}", serde_json::to_string(&preview).unwrap());
@@ -1316,6 +1339,7 @@ fn manual_receive() {
         &dir,
         &path,
         Transfer::New { expected: preview },
+        &crate::folder_forges::Pin::none(),
     )
     .unwrap();
     println!("imported: {}", serde_json::to_string(&done).unwrap());
@@ -1367,6 +1391,7 @@ fn manual_send() {
             .ok()
             .map(|p| p.split(',').map(String::from).collect()),
         device: "Mac".into(),
+        pin: crate::folder_forges::Pin::none(),
     };
     let attempt = |code: &str| {
         device.send(&peer.id, code, job()).unwrap();

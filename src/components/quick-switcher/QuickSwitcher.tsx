@@ -46,6 +46,7 @@ import { DialogSurface } from '@/components/ui/DialogSurface';
 import { HighlightedText } from '@/components/ui/HighlightedText';
 import { TemplatePickerModal } from '@/components/templates/TemplatePickerModal';
 import { CloseButton } from '@/components/ui/CloseButton';
+import { notDownloadedLabel } from '@/lib/cloudNotes';
 
 const CONTENT_SEARCH_DEBOUNCE_MS = 150;
 const CONTENT_SEARCH_LIMIT = 30;
@@ -178,10 +179,10 @@ function NoteRow({
               <Cloud
                 className="ml-1.5 inline w-3 h-3 align-baseline"
                 role="img"
-                aria-label="In iCloud, not downloaded"
+                aria-label={notDownloadedLabel()}
                 style={{ color: 'var(--text-muted)' }}
               >
-                <title>In iCloud, not downloaded</title>
+                <title>{notDownloadedLabel()}</title>
               </Cloud>
             )}
           </div>

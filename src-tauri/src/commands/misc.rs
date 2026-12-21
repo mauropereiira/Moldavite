@@ -72,12 +72,15 @@ pub(crate) fn ensure_directories() -> Result<(), String> {
     let daily_dir = get_daily_dir()?;
     let standalone_dir = get_standalone_dir()?;
     let weekly_dir = get_weekly_dir()?;
-    ensure_directories_at(&[&notes_dir, &daily_dir, &standalone_dir, &weekly_dir])
+    ensure_directories_in(
+        &[&notes_dir, &daily_dir, &standalone_dir, &weekly_dir],
+        crate::folder_forges::is_active(),
+    )
 }
 
-fn ensure_directories_at(dirs: &[&Path]) -> Result<(), String> {
+fn ensure_directories_in(dirs: &[&Path], external: bool) -> Result<(), String> {
     for dir in dirs {
-        crate::paths::create_private_dir_all(dir).map_err(|e| {
+        crate::paths::create_forge_dir_all(dir, external).map_err(|e| {
             let name = dir.file_name().unwrap_or_default().to_string_lossy();
             format!("Cannot create the Forge's {name} folder: {e}")
         })?;
@@ -87,7 +90,27 @@ fn ensure_directories_at(dirs: &[&Path]) -> Result<(), String> {
 
 #[tauri::command]
 pub(crate) fn get_notes_directory() -> Result<String, String> {
-    Ok(get_notes_dir()?.to_string_lossy().to_string())
+    let dir = get_notes_dir()?;
+    let folder = crate::commands::forges::active_folder_forge()?;
+    Ok(forge_location_for_webview(&dir, folder.as_deref()))
+}
+
+/// Where the open Forge is, as the webview may see it: a folder Forge by its
+/// id, since where a folder from Files sits on this device names the person's
+/// provider and folders. The webview needs no more: its images load by name.
+fn forge_location_for_webview(dir: &Path, folder_forge: Option<&str>) -> String {
+    match folder_forge {
+        Some(id) => id.to_string(),
+        None => dir.to_string_lossy().into_owned(),
+    }
+}
+
+/// A saved image as the webview may see it, by the same rule.
+fn saved_image_for_webview(path: &Path, folder_forge: bool) -> String {
+    match path.file_name().filter(|_| folder_forge) {
+        Some(name) => format!("images/{}", name.to_string_lossy()),
+        None => path.to_string_lossy().into_owned(),
+    }
 }
 
 /// Force a re-scan of the Forge directory: rebuilds the in-memory backlinks
@@ -381,7 +404,7 @@ pub(crate) fn save_image(data: String, filename: String) -> Result<String, Strin
     let images_dir = get_images_dir()?;
     crate::validation::validate_path_within_base(&images_dir, &forge_root)
         .map_err(|_| "Invalid images directory".to_string())?;
-    crate::paths::create_private_dir_all(&images_dir)
+    crate::paths::create_forge_dir_all(&images_dir, crate::folder_forges::is_active())
         .map_err(|e| format!("Failed to create images directory: {}", e))?;
 
     // Mix wall-clock readability with OS entropy so synced clients cannot
@@ -408,15 +431,55 @@ pub(crate) fn save_image(data: String, filename: String) -> Result<String, Strin
         .decode(base64_data)
         .map_err(|e| format!("Failed to decode image data: {}", e))?;
 
-    crate::persist::write_atomic(&file_path, &image_bytes, Some(0o600))
-        .map_err(|e| format!("Failed to write image data: {e}"))?;
+    crate::note_file_access::write(&file_path, |coordinated| {
+        crate::persist::write_atomic(coordinated, &image_bytes, Some(0o600))
+    })
+    .map_err(|e| format!("Failed to write image data: {e}"))?;
 
-    Ok(file_path.to_string_lossy().to_string())
+    Ok(saved_image_for_webview(
+        &file_path,
+        crate::folder_forges::is_active(),
+    ))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn item_15_a_folder_forge_never_reports_where_it_is_on_this_device() {
+        let dir = Path::new("/private/var/mobile/Library/CloudStorage/Provider/Client/Forge");
+        assert_eq!(
+            forge_location_for_webview(dir, Some("folder:0123456789abcdef/Forge")),
+            "folder:0123456789abcdef/Forge"
+        );
+        assert_eq!(forge_location_for_webview(dir, None), dir.to_string_lossy());
+        let image = dir.join("images/shot.png");
+        assert_eq!(saved_image_for_webview(&image, true), "images/shot.png");
+        assert_eq!(
+            saved_image_for_webview(&image, false),
+            image.to_string_lossy()
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_picked_folder_gets_its_missing_folders_but_keeps_its_permissions() {
+        use std::os::unix::fs::PermissionsExt;
+        let root = std::env::temp_dir().join(format!("moldavite-ensure-{}", rand::random::<u64>()));
+        fs::create_dir_all(&root).unwrap();
+        fs::set_permissions(&root, fs::Permissions::from_mode(0o755)).unwrap();
+        let notes = root.join("notes");
+        let sibling = root.join("sibling");
+        fs::create_dir_all(&sibling).unwrap();
+
+        ensure_directories_in(&[&root, &notes], true).unwrap();
+
+        let mode = |path: &Path| fs::metadata(path).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode(&root), 0o755);
+        assert_eq!(mode(&notes), mode(&sibling));
+        fs::remove_dir_all(root).unwrap();
+    }
 
     #[cfg(unix)]
     #[test]
@@ -433,7 +496,7 @@ mod tests {
         std::os::unix::fs::symlink(&sibling, forge.join("notes")).unwrap();
 
         let daily = forge.join("daily");
-        ensure_directories_at(&[&forge, &daily, &forge.join("notes")]).unwrap();
+        ensure_directories_in(&[&forge, &daily, &forge.join("notes")], false).unwrap();
 
         assert_eq!(mode(&forge), 0o755, "an existing Forge keeps its mode");
         assert_eq!(

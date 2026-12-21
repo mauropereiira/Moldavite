@@ -23,6 +23,7 @@ import {
   saveFailedNoteAsCopy,
 } from '@/lib/leaveSave';
 import { useSaveFailureStore } from '@/stores/saveFailureStore';
+import { NOTE_REMOVED_OUTSIDE } from '@/lib/fileSystem';
 import { getLastPersistedMarkdown, htmlToMarkdown, markdownToHtml } from '@/lib/fileSystem';
 
 const invokeMock = vi.fn();
@@ -1132,6 +1133,43 @@ describe('the warning on a note whose save failed', () => {
     expect(lastWrite()).toMatchObject({ filename: 'Gone.md', content: 'keep me' });
     expect(failure('notes/Gone.md')).toBeUndefined();
     expect(screen.queryByRole('status')).toBeNull();
+    consoleError.mockRestore();
+  });
+
+  it('holds an edit whose folder-Forge note was removed outside, and Try again recreates it', async () => {
+    autoSaveTiming.delayMs = 10;
+    const consoleError = vi.spyOn(console, 'error').mockImplementation(() => {});
+    disk = { 'Gone.md': 'before' };
+    const hook = renderNotes();
+    await act(() => hook.result.current.loadNote(standalone('Gone.md')));
+    // What write_note answers in a folder Forge instead of recreating the note (notes.rs).
+    writeError = new Error(NOTE_REMOVED_OUTSIDE);
+    act(() => useNoteStore.getState().updateNoteContent('<p>keep me</p>', 'notes/Gone.md'));
+    await settle();
+
+    render(<SaveFailedBanner />);
+    expect(screen.getByRole('status')).toHaveTextContent(
+      "Couldn't save this note: The note was deleted or moved outside Moldavite. " +
+        'Your changes are kept here until it saves.'
+    );
+    expect(lastWrite()).toMatchObject({ baseHash: 'hash:before', existed: true, recreate: false });
+
+    // Try again may create the note again, but still against the version it
+    // was read from, so one the provider brought back becomes a conflict copy.
+    writeError = null;
+    await act(() => retryFailedSave('notes/Gone.md'));
+    expect(lastWrite()).toMatchObject({
+      filename: 'Gone.md',
+      content: 'keep me',
+      baseHash: 'hash:before',
+      recreate: true,
+    });
+    expect(failure('notes/Gone.md')).toBeUndefined();
+
+    // Only that one save.
+    act(() => useNoteStore.getState().updateNoteContent('<p>keep me too</p>', 'notes/Gone.md'));
+    await settle();
+    expect(lastWrite()).toMatchObject({ recreate: false, existed: true });
     consoleError.mockRestore();
   });
 

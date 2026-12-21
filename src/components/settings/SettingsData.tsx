@@ -24,6 +24,7 @@ import { CloseButton } from '@/components/ui/CloseButton';
 import { isMobilePlatform } from '@/lib/platform';
 import { Group, Row } from './common';
 import { ImportSection } from './sections/ImportSection';
+import FolderForgeControl from './FolderForgeControl';
 import { DangerZone } from './sections/DangerZone';
 import { WifiReceiveSheet, WifiSendSheet } from './WifiTransfer';
 import { discardReceived } from '@/lib/transfer/wifiTransfer';
@@ -306,6 +307,12 @@ export function SettingsData() {
 
   return (
     <div className="settings-tab">
+      {isMobilePlatform() && (
+        <Group id="folders">
+          <FolderForgeControl />
+        </Group>
+      )}
+
       <Group id="backups">
         <Row
           id="notes-zip"
