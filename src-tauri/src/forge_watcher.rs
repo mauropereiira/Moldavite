@@ -1236,6 +1236,71 @@ mod tests {
         crate::search_index::delete_for(tmp.path());
     }
 
+    /// Where no one-step replace works, a save sets the note aside under a
+    /// hidden name and then claims the name again, so the note is briefly
+    /// missing. The debouncer only reports a path once it has been quiet, by
+    /// which time the note is back, and own-write suppression then matches
+    /// the saved text, so the app never reports its own save as a deletion.
+    #[test]
+    fn a_set_aside_save_never_reaches_the_frontend_as_a_change() {
+        let tmp = TempDir::new("set-aside-save");
+        fs::create_dir_all(tmp.path().join("notes")).unwrap();
+        fs::write(tmp.path().join("notes/plan.md"), "base").unwrap();
+        let root = if cfg!(target_os = "macos") {
+            tmp.path().canonicalize().unwrap()
+        } else {
+            tmp.path().to_path_buf()
+        };
+        let note = root.join("notes/plan.md");
+        let recent = RecentWrites::new();
+        // A running watcher already knows the Forge's folders.
+        let mut known = KnownFolders::default();
+        known.membership_changed(&root, "notes");
+        let (tx, rx) = std::sync::mpsc::channel();
+        let mut debouncer = new_debouncer(Duration::from_millis(300), tx).unwrap();
+        debouncer
+            .watcher()
+            .watch(&root, RecursiveMode::Recursive)
+            .unwrap();
+        std::thread::sleep(Duration::from_millis(500));
+
+        crate::persist::NO_SWAP.set(true);
+        crate::persist::AFTER_SET_ASIDE.set(Some(|path| assert!(!path.exists())));
+        let saved = crate::commands::notes::save_markdown_with_conflict_using(
+            &root,
+            &note,
+            Some(&sha256_hex("base")),
+            "mine",
+            |path, text, publish| publish.write(path, text),
+        );
+        crate::persist::NO_SWAP.set(false);
+        assert!(
+            crate::persist::AFTER_SET_ASIDE.take().is_none(),
+            "the save never set the note aside"
+        );
+        // What `write_note` records once the save returns.
+        recent.record(&note, &saved.unwrap().content_hash);
+
+        let mut saw_note = false;
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while Instant::now() < deadline {
+            if let Ok(Ok(DebouncedEventBatch::Events(events))) =
+                rx.recv_timeout(Duration::from_millis(250))
+            {
+                let paths: Vec<PathBuf> = events.into_iter().map(|event| event.path).collect();
+                saw_note |= paths.contains(&note);
+                let (changed, _) = apply_forge_batch(&root, &paths, &recent, None, &mut known);
+                assert!(changed.is_empty(), "{changed:?}");
+            } else if saw_note {
+                break;
+            }
+        }
+        assert!(saw_note, "the watcher never saw the save");
+        assert_eq!(fs::read_to_string(&note).unwrap(), "mine");
+        crate::activity_log::delete_for(&root);
+        crate::search_index::delete_for(&root);
+    }
+
     #[cfg(unix)]
     #[test]
     fn security_regression_an_external_symlink_never_reaches_the_backlinks_index() {

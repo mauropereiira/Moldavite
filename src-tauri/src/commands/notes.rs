@@ -596,13 +596,19 @@ fn delete_note_within_base(
 pub(crate) const NOTE_LOCKED_PAIR: &str =
     "This note is locked. Unlock it to open it, which also settles any unlocked copy an interrupted lock left behind.";
 
-/// Read a note's plaintext unless its locked form exists too. An interrupted
-/// lock or unlock leaves both; the pair is one locked note, so the plaintext
-/// stays unreadable until an unlock, which proves the password, settles it.
-fn read_unlocked_plaintext(path: &Path) -> Result<String, String> {
+/// Read a note's plaintext unless its locked form exists too, or `None` when
+/// the note doesn't exist. An interrupted lock or unlock leaves both forms; the
+/// pair is one locked note, so the plaintext stays unreadable until an unlock,
+/// which proves the password, settles it. The save mutex is held throughout:
+/// where a save has to set the note aside for a moment, a read waits for it
+/// rather than reporting the note missing.
+fn read_unlocked_plaintext(path: &Path) -> Result<Option<String>, String> {
     let _guard = conflict_copy_lock()
         .lock()
         .map_err(|_| "Conflict-copy lock poisoned".to_string())?;
+    if !path.exists() {
+        return Ok(None);
+    }
     if has_locked_sibling(path) {
         return Err(NOTE_LOCKED_PAIR.to_string());
     }
@@ -610,19 +616,11 @@ fn read_unlocked_plaintext(path: &Path) -> Result<String, String> {
     if has_locked_sibling(path) {
         return Err(NOTE_LOCKED_PAIR.to_string());
     }
-    Ok(raw)
+    Ok(Some(raw))
 }
 
 fn read_note_at(path: &Path) -> Result<NoteRead, String> {
-    if !path.exists() {
-        return Ok(NoteRead {
-            content: String::new(),
-            color: None,
-            content_hash: sha256_hex(""),
-        });
-    }
-
-    let raw = read_unlocked_plaintext(path)?;
+    let raw = read_unlocked_plaintext(path)?.unwrap_or_default();
     let parsed = frontmatter::parse_note(&raw);
     Ok(NoteRead {
         content_hash: sha256_hex(&parsed.body),
@@ -1626,11 +1624,7 @@ fn duplicate_note_in(dir: &Path, filename: &str) -> Result<(String, String), Str
     let source_path = dir.join(filename);
     validate_path_within_base(&source_path, dir).map_err(|_| "Invalid note path".to_string())?;
 
-    if !source_path.exists() {
-        return Err("Note not found".to_string());
-    }
-
-    let content = read_unlocked_plaintext(&source_path)?;
+    let content = read_unlocked_plaintext(&source_path)?.ok_or("Note not found")?;
 
     let source_parent = source_path
         .parent()
@@ -3939,6 +3933,32 @@ mod tests {
             read_note_in(tmp.path(), "work.md", false, false).unwrap_err(),
             NOTE_LOCKED_PAIR
         );
+    }
+
+    #[test]
+    fn a_read_during_a_set_aside_save_waits_and_never_sees_the_note_missing() {
+        static READER: Mutex<Option<std::thread::JoinHandle<Result<NoteRead, String>>>> =
+            Mutex::new(None);
+        let tmp = TempDir::new("read-in-gap");
+        let path = tmp.path().join("note.md");
+        fs::write(&path, "base").unwrap();
+        crate::persist::NO_SWAP.set(true);
+        crate::persist::AFTER_SET_ASIDE.set(Some(|path| {
+            let path = path.to_path_buf();
+            *READER.lock().unwrap() = Some(std::thread::spawn(move || read_note_at(&path)));
+            // Long enough for a read that doesn't wait to land in the gap.
+            std::thread::sleep(std::time::Duration::from_millis(100));
+        }));
+        let saved =
+            save_note_with_conflict_in(tmp.path(), &path, Some(&sha256_hex("base")), "mine", None);
+        crate::persist::NO_SWAP.set(false);
+        saved.unwrap();
+        let reader = READER
+            .lock()
+            .unwrap()
+            .take()
+            .expect("the save set the note aside");
+        assert_eq!(reader.join().unwrap().unwrap().content, "mine");
     }
 
     #[cfg(windows)]
