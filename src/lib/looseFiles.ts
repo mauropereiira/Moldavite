@@ -57,8 +57,7 @@ export interface LooseAdmission {
 }
 
 export type OpenFileResult =
-  | ({ kind: 'loose' } & LooseAdmission)
-  | { kind: 'forgeNote'; rel: string };
+  ({ kind: 'loose' } & LooseAdmission) | { kind: 'forgeNote'; rel: string };
 
 export type LooseDiskStatus = 'changed' | 'moved';
 

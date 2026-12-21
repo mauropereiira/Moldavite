@@ -14,12 +14,7 @@ import {
 } from '@/lib/obsidianImport';
 
 export type ObsidianImportStage =
-  | 'idle'
-  | 'analyzing'
-  | 'preview'
-  | 'importing'
-  | 'summary'
-  | 'error';
+  'idle' | 'analyzing' | 'preview' | 'importing' | 'summary' | 'error';
 
 interface ObsidianImportState {
   stage: ObsidianImportStage;

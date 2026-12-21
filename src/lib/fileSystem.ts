@@ -1804,8 +1804,7 @@ const noteBaseHashes = new Map<string, string>();
 const lastPersistedMarkdown = new Map<string, string>();
 const lockedNoteWrites = new Set<string>();
 let cloudPlaceholderProbe:
-  | ((filename: string, isDaily: boolean, isWeekly: boolean) => boolean)
-  | null = null;
+  ((filename: string, isDaily: boolean, isWeekly: boolean) => boolean) | null = null;
 const noteWritesInFlight = new Map<string, Set<Promise<NoteWriteResult>>>();
 const noteWriteTails = new Map<string, Promise<void>>();
 const noteWriteGenerations = new Map<string, number>();

@@ -16,14 +16,7 @@ import { persist } from 'zustand/middleware';
 export type BaseMode = 'light' | 'dark' | 'system';
 
 export type ThemePreset =
-  | 'default'
-  | 'sage'
-  | 'slate'
-  | 'clay'
-  | 'plum'
-  | 'graphite'
-  | 'autumn'
-  | 'winter';
+  'default' | 'sage' | 'slate' | 'clay' | 'plum' | 'graphite' | 'autumn' | 'winter';
 
 export interface PresetSwatches {
   bg: string;
