@@ -104,7 +104,7 @@ All notable changes to Moldavite are documented here.
 - The startup check that makes notes and note folders private to you now only touches files and folders that are really inside the Forge: it no longer follows a link to change the permissions of something elsewhere, and it skips Forges outside Moldavite's Forges folder. Folders Moldavite creates are private to you, and the note list still loads if a folder can't be created.
 - Images no longer load from a Forge whose images folder is a link to another folder, because that let the app display any file in the linked folder.
 - If Moldavite's settings file is damaged or can't be read, Moldavite says so and keeps a copy of it, instead of quietly opening the default Forge and later overwriting your settings.
-- If a sync app or another program changes a note at the moment Moldavite saves it, both versions are kept: the other one as a conflict copy beside the note.
+- If a sync app or another program changes a note at the moment Moldavite saves it, both versions are kept: the other one as a conflict copy beside the note. This also holds on drives and shares that can't swap two files in one step, and when Moldavite can't read the other version.
 
 ### Security
 

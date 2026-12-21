@@ -248,7 +248,11 @@ pub(crate) enum Displaced {
     Nothing,
     /// The file the replace displaced, now at this hidden path beside it.
     Aside(std::path::PathBuf),
-    /// The volume can neither swap nor link names, so the replaced file is gone.
+    /// Nothing was published, and the file that was at the destination is at
+    /// this hidden path: a writer recreated the destination after it was set
+    /// aside, or claiming the name failed and the file couldn't be put back.
+    Raced(std::path::PathBuf),
+    /// An unguarded replace, which keeps nothing.
     Unknown,
 }
 
@@ -351,27 +355,45 @@ fn replace_keeping_displaced(
         }
         Err(_) => {}
     }
-    // No swap on this volume (FAT, some shares, Windows): a hard link still
-    // holds the file being replaced, short of a writer landing between the
-    // link and the rename.
+    // No swap on this volume (FAT, some shares, Windows). Renaming the
+    // destination aside moves whatever is there at that instant, late edits
+    // included, and the new file then only claims a free name. A hard link
+    // would capture the file only as it was when linked, and a rename over
+    // the destination would destroy anything written after that.
     let suffix = UnwrapErr(SysRng).next_u64();
     let aside = parent.join(format!(".{file_name}.{suffix:016x}.displaced"));
-    let linked = hard_link(path, &aside).is_ok();
     #[cfg(windows)]
-    let renamed = rename_with_retry(tmp, path);
+    let set_aside = rename_with_retry(path, &aside);
     #[cfg(not(windows))]
-    let renamed = fs::rename(tmp, path);
-    if let Err(error) = renamed {
-        if linked {
-            let _ = fs::remove_file(&aside);
+    let set_aside = fs::rename(path, &aside);
+    match set_aside {
+        Ok(()) => {}
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            return Err(DESTINATION_CHANGED.to_string())
         }
-        return Err(fail(error));
+        Err(error) => return Err(fail(error)),
     }
-    Ok(if linked {
-        Displaced::Aside(aside)
-    } else {
-        Displaced::Unknown
-    })
+    #[cfg(test)]
+    if let Some(hook) = AFTER_SET_ASIDE.take() {
+        hook(path);
+    }
+    match move_new(tmp, path) {
+        Ok(true) => Ok(Displaced::Aside(aside)),
+        Ok(false) => Ok(Displaced::Raced(aside)),
+        Err(error) => {
+            if !matches!(move_new(&aside, path), Ok(true)) {
+                return Ok(Displaced::Raced(aside));
+            }
+            Err(fail(error))
+        }
+    }
+}
+
+#[cfg(test)]
+thread_local! {
+    /// Runs once between setting the destination aside and claiming its name.
+    pub(crate) static AFTER_SET_ASIDE: std::cell::Cell<Option<fn(&Path)>> =
+        const { std::cell::Cell::new(None) };
 }
 
 fn created_time(path: &Path) -> Option<std::time::SystemTime> {
@@ -449,6 +471,9 @@ where
     let result = result.and_then(|()| before_rename()).and_then(|()| {
         if keep_displaced {
             let displaced = replace_keeping_displaced(&tmp_path, path, parent, &file_name)?;
+            if matches!(displaced, Displaced::Raced(_)) {
+                let _ = fs::remove_file(&tmp_path);
+            }
             #[cfg(unix)]
             sync_parent_dir(parent);
             return Ok(displaced);

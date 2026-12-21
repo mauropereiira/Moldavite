@@ -620,6 +620,17 @@ impl NotePublish {
     }
 
     pub(crate) fn write(&self, path: &Path, serialized: &str) -> Result<(), String> {
+        self.write_then(path, serialized, &|_| {})
+    }
+
+    /// [`Self::write`] with `late` run right after the last check, where a
+    /// writer outside the app's locks can still change the note.
+    fn write_then(
+        &self,
+        path: &Path,
+        serialized: &str,
+        late: &dyn Fn(&Path),
+    ) -> Result<(), String> {
         let displaced = crate::persist::write_atomic_guarded(
             path,
             Some(0o600),
@@ -634,22 +645,27 @@ impl NotePublish {
                     Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
                     Err(error) => return Err(format!("Cannot read the existing note: {error}")),
                 };
-                if now == self.expected {
-                    Ok(())
-                } else {
-                    Err(crate::persist::DESTINATION_CHANGED.to_string())
+                if now != self.expected {
+                    return Err(crate::persist::DESTINATION_CHANGED.to_string());
                 }
+                late(path);
+                Ok(())
             },
         )?;
+        let raced = matches!(displaced, crate::persist::Displaced::Raced(_));
         if let Ok(mut slot) = self.displaced.lock() {
             *slot = Some(displaced);
+        }
+        if raced {
+            return Err(crate::persist::DESTINATION_CHANGED.to_string());
         }
         Ok(())
     }
 
     /// Keep the version the publish displaced as a conflict copy when it is
     /// not the one this save was merged with and its text differs from the
-    /// save's; otherwise drop it.
+    /// save's; otherwise drop it. A displaced file that can't be read is
+    /// kept, since nothing shows it holds no one's edit.
     fn keep_displaced(
         &self,
         path: &Path,
@@ -657,15 +673,17 @@ impl NotePublish {
         stamp: &str,
     ) -> Result<Option<(String, String)>, String> {
         let displaced = self.displaced.lock().ok().and_then(|mut slot| slot.take());
-        let Some(crate::persist::Displaced::Aside(aside)) = displaced else {
-            return Ok(None);
+        let aside = match displaced {
+            Some(crate::persist::Displaced::Aside(aside))
+            | Some(crate::persist::Displaced::Raced(aside)) => aside,
+            _ => return Ok(None),
         };
         let bytes = fs::read(&aside);
         let unchanged = bytes.as_ref().is_ok_and(|bytes| {
             Some(bytes) == self.expected.as_ref()
                 || frontmatter::parse_note(&String::from_utf8_lossy(bytes)).body == new_body
         });
-        if bytes.is_err() || unchanged {
+        if unchanged {
             let _ = fs::remove_file(&aside);
             return Ok(None);
         }
@@ -751,6 +769,7 @@ where
                     });
                 }
                 Err(error) if error == crate::persist::DESTINATION_CHANGED => {
+                    conflicts.extend(publish.keep_displaced(path, &incoming.body, &stamp)?);
                     if existing.is_some() && !path.exists() {
                         return Err(NOTE_VANISHED_DURING_SAVE.to_string());
                     }
@@ -800,15 +819,14 @@ where
                 return Ok(None);
             };
             let publish = NotePublish::new(Some(&raw));
-            match publish.write(path, &updated) {
-                Ok(()) => {
-                    let stamp = chrono::Local::now().format("%Y-%m-%d %H%M").to_string();
-                    let body = frontmatter::parse_note(&updated).body;
-                    if let Some((copy, _)) = publish.keep_displaced(path, &body, &stamp)? {
-                        log::warn!("[notes] kept a version changed during a rewrite as {copy}");
-                    }
-                    return Ok(Some(updated));
-                }
+            let written = publish.write(path, &updated);
+            let stamp = chrono::Local::now().format("%Y-%m-%d %H%M").to_string();
+            let body = frontmatter::parse_note(&updated).body;
+            if let Some((copy, _)) = publish.keep_displaced(path, &body, &stamp)? {
+                log::warn!("[notes] kept a version changed during a rewrite as {copy}");
+            }
+            match written {
+                Ok(()) => return Ok(Some(updated)),
                 Err(error) if error == crate::persist::DESTINATION_CHANGED => continue,
                 Err(error) => return Err(error),
             }
@@ -3648,6 +3666,91 @@ mod tests {
                 panic!("no_swap={no_swap}: {:?}", saved.conflicts);
             };
             assert_eq!(fs::read_to_string(tmp.path().join(copy)).unwrap(), "theirs");
+            assert_eq!(files_in(tmp.path()).len(), 2, "no_swap={no_swap}");
+        }
+    }
+
+    fn save_with_late_write(
+        dir: &Path,
+        late: impl Fn(&Path) + Send + Sync,
+    ) -> Result<SavedNote, String> {
+        let path = dir.join("note.md");
+        save_markdown_with_conflict_using(
+            dir,
+            &path,
+            Some(&sha256_hex("base")),
+            "mine",
+            |path, text, publish| publish.write_then(path, text, &late),
+        )
+    }
+
+    #[test]
+    fn finding_4_a_late_edit_survives_without_swap_or_hard_links() {
+        crate::persist::NO_SWAP.set(true);
+        crate::persist::NO_HARD_LINKS.set(true);
+        let tmp = TempDir::new("no-swap-no-link");
+        fs::write(tmp.path().join("note.md"), "base").unwrap();
+        let saved = save_with_late_write(tmp.path(), |path| fs::write(path, "theirs").unwrap());
+        crate::persist::NO_SWAP.set(false);
+        crate::persist::NO_HARD_LINKS.set(false);
+        let saved = saved.unwrap();
+        assert_eq!(
+            fs::read_to_string(tmp.path().join("note.md")).unwrap(),
+            "mine"
+        );
+        let [(copy, body)] = saved.conflicts.as_slice() else {
+            panic!("expected one conflict copy, got {:?}", saved.conflicts);
+        };
+        assert_eq!(body, "theirs");
+        assert_eq!(fs::read_to_string(tmp.path().join(copy)).unwrap(), "theirs");
+        assert_eq!(files_in(tmp.path()).len(), 2);
+    }
+
+    #[test]
+    fn finding_4_a_note_recreated_while_set_aside_keeps_both_versions() {
+        crate::persist::NO_SWAP.set(true);
+        let tmp = TempDir::new("recreated-aside");
+        fs::write(tmp.path().join("note.md"), "base").unwrap();
+        crate::persist::AFTER_SET_ASIDE.set(Some(|path: &Path| {
+            if !path.exists() {
+                fs::write(path, "theirs").unwrap();
+            }
+        }));
+        let saved = save_with_late_write(tmp.path(), |_| {});
+        crate::persist::AFTER_SET_ASIDE.set(None);
+        crate::persist::NO_SWAP.set(false);
+        let saved = saved.unwrap();
+        assert_eq!(
+            fs::read_to_string(tmp.path().join("note.md")).unwrap(),
+            "mine"
+        );
+        let [(copy, _)] = saved.conflicts.as_slice() else {
+            panic!("expected one conflict copy, got {:?}", saved.conflicts);
+        };
+        assert_eq!(fs::read_to_string(tmp.path().join(copy)).unwrap(), "theirs");
+        assert_eq!(files_in(tmp.path()).len(), 2);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn finding_4_an_unreadable_displaced_file_is_kept() {
+        use std::os::unix::fs::PermissionsExt;
+        for no_swap in [false, true] {
+            crate::persist::NO_SWAP.set(no_swap);
+            let tmp = TempDir::new("unreadable-displaced");
+            fs::write(tmp.path().join("note.md"), "base").unwrap();
+            let saved = save_with_late_write(tmp.path(), |path| {
+                fs::write(path, "theirs").unwrap();
+                fs::set_permissions(path, fs::Permissions::from_mode(0o000)).unwrap();
+            });
+            crate::persist::NO_SWAP.set(false);
+            let saved = saved.unwrap();
+            let [(copy, _)] = saved.conflicts.as_slice() else {
+                panic!("no_swap={no_swap}: {:?}", saved.conflicts);
+            };
+            let copy = tmp.path().join(copy);
+            fs::set_permissions(&copy, fs::Permissions::from_mode(0o600)).unwrap();
+            assert_eq!(fs::read_to_string(copy).unwrap(), "theirs");
             assert_eq!(files_in(tmp.path()).len(), 2, "no_swap={no_swap}");
         }
     }
