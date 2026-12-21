@@ -32,11 +32,7 @@ export interface CalendarInfo {
 }
 
 export type CalendarPermission =
-  | 'NotDetermined'
-  | 'Restricted'
-  | 'Denied'
-  | 'Authorized'
-  | 'FullAccess';
+  'NotDetermined' | 'Restricted' | 'Denied' | 'Authorized' | 'FullAccess';
 
 /**
  * Per-source connection state. `available` is about the build and platform

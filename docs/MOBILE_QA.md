@@ -172,7 +172,7 @@ cargo test --lib
 cargo check --target aarch64-apple-ios-sim --lib
 ```
 
-Use Node 20 or 22. The frontend tests, typecheck, lint, token check, production
+Use Node 22 or 24. The frontend tests, typecheck, lint, token check, production
 build and bundle limits have passed during the initial revision. The desktop
 Rust lint and 459 Rust tests have passed. The simulator compile succeeds with
 12 unused-code warnings in mobile-excluded functionality.

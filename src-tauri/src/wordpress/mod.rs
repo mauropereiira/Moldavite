@@ -24,7 +24,7 @@ use api::{PublishedPost, WordPressSite};
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(30);
 
 fn build_client(timeout: Duration) -> reqwest::Client {
-    reqwest::Client::builder()
+    crate::http::client_builder()
         .timeout(timeout)
         .build()
         .unwrap_or_default()

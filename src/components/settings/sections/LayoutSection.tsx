@@ -10,11 +10,7 @@ import { isMobilePlatform } from '@/lib/platform';
 import { Group, Row, SegmentedControl, ToggleRow, label } from '../common';
 
 type BooleanLayoutSetting =
-  | 'showIconRail'
-  | 'showNoteHeader'
-  | 'showTabBar'
-  | 'showEditorFooter'
-  | 'showBacklinksPanel';
+  'showIconRail' | 'showNoteHeader' | 'showTabBar' | 'showEditorFooter' | 'showBacklinksPanel';
 
 const NOTE_CONTROLS: ReadonlyArray<[string, BooleanLayoutSetting]> = [
   ['note-header', 'showNoteHeader'],

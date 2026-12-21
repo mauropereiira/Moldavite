@@ -857,7 +857,7 @@ fn mobile_backup_peak_memory() {
                 break;
             }
             let len = remaining.min(chunk.len());
-            rand::Rng::fill(&mut rand::thread_rng(), &mut chunk[..len]);
+            rand::fill(&mut chunk[..len]);
             fs::write(source.join(format!("images/{index}.png")), &chunk[..len]).unwrap();
             remaining -= len;
         }
@@ -948,6 +948,148 @@ fn short_staging_name_does_not_replace_a_preserved_template() {
     assert_eq!(fs::read(live.join("templates/.entry")).unwrap(), b"keep");
 }
 
+fn at_rest_locked_path(
+    forge: &Path,
+    note: &encryption::at_rest_fixtures::LockedNote,
+) -> (PathBuf, PathBuf) {
+    let folder = if note.is_weekly {
+        "weekly"
+    } else if note.is_daily {
+        "daily"
+    } else {
+        "notes"
+    };
+    let plain = forge.join(folder).join(note.filename);
+    let locked = forge.join(folder).join(format!("{}.locked", note.filename));
+    fs::create_dir_all(locked.parent().unwrap()).unwrap();
+    (plain, locked)
+}
+
+fn at_rest_backup_note() -> &'static encryption::at_rest_fixtures::LockedNote {
+    use encryption::at_rest_fixtures::{BACKUP_LOCKED_NOTE, LOCKED_NOTES};
+    LOCKED_NOTES
+        .iter()
+        .find(|note| note.file == BACKUP_LOCKED_NOTE)
+        .unwrap()
+}
+
+/// Writes `encryption::at_rest_fixtures` through this build's lock and
+/// backup code: `cargo test write_at_rest_fixtures -- --ignored`, with
+/// `MOLDAVITE_AT_REST_FIXTURES` set to write somewhere other than testdata.
+#[test]
+#[ignore]
+fn write_at_rest_fixtures() {
+    use crate::backlinks_index::BacklinksIndex;
+    use encryption::at_rest_fixtures::{self as fixtures, Format};
+    let out = fixtures::dir();
+    fs::create_dir_all(&out).unwrap();
+    let tmp = TempDir::new("at-rest-writer");
+    let forge = tmp.0.join("forge");
+    scaffold(&forge);
+    let index = BacklinksIndex::new();
+    for note in fixtures::LOCKED_NOTES {
+        let (plain, locked) = at_rest_locked_path(&forge, note);
+        let id = fixtures::note_id(note);
+        match note.format {
+            Format::V3 => {
+                fs::write(&plain, note.plaintext).unwrap();
+                crate::commands::locking::lock_note_in(
+                    &forge,
+                    note.filename.into(),
+                    fixtures::PASSWORD.into(),
+                    note.is_daily,
+                    note.is_weekly,
+                    &index,
+                )
+                .unwrap();
+            }
+            Format::V2 | Format::V2Nfd => fs::write(
+                &locked,
+                encryption::encrypt_note_content_v2(note.plaintext, fixtures::PASSWORD, &id)
+                    .unwrap(),
+            )
+            .unwrap(),
+            Format::Legacy => fs::write(
+                &locked,
+                encryption::encrypt_content(note.plaintext, fixtures::PASSWORD).unwrap(),
+            )
+            .unwrap(),
+        }
+        fs::copy(&locked, out.join(note.file)).unwrap();
+    }
+
+    let source = tmp.0.join("backup-source");
+    scaffold(&source);
+    for (path, bytes) in fixtures::BACKUP_FILES {
+        let path = source.join(path);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(path, bytes).unwrap();
+    }
+    let (_, locked) = at_rest_locked_path(&source, at_rest_backup_note());
+    fs::copy(out.join(fixtures::BACKUP_LOCKED_NOTE), locked).unwrap();
+    export_encrypted_backup_from(&source, &out.join(fixtures::BACKUP), fixtures::PASSWORD).unwrap();
+}
+
+#[test]
+fn notes_and_backups_locked_before_the_crypto_upgrade_still_open() {
+    use crate::backlinks_index::BacklinksIndex;
+    use crate::commands::locking::unlock_note_in;
+    use encryption::at_rest_fixtures::{self as fixtures, PASSWORD};
+    let tmp = TempDir::new("at-rest");
+    let forge = tmp.0.join("forge");
+    scaffold(&forge);
+    let index = BacklinksIndex::new();
+    for note in fixtures::LOCKED_NOTES {
+        let fixture = fixtures::dir().join(note.file);
+        let stored = fs::read_to_string(&fixture).unwrap();
+        let ids = [fixtures::note_id(note)];
+        let ids: Vec<&str> = ids.iter().map(String::as_str).collect();
+        assert!(encryption::decrypt_note_content(&stored, "wrong password", &ids).is_err());
+        let (_, locked) = at_rest_locked_path(&forge, note);
+        fs::copy(&fixture, &locked).unwrap();
+        let unlocked = unlock_note_in(
+            &forge,
+            note.filename.into(),
+            PASSWORD.into(),
+            note.is_daily,
+            note.is_weekly,
+            &index,
+        )
+        .unwrap_or_else(|e| panic!("{}: {e}", note.file));
+        assert_eq!(
+            unlocked.content.as_bytes(),
+            note.plaintext.as_bytes(),
+            "{}",
+            note.file
+        );
+    }
+
+    let backup = fixtures::dir().join(fixtures::BACKUP);
+    assert!(read_backup(&backup, "wrong password").is_err());
+    let restored = tmp.0.join("restored");
+    scaffold(&restored);
+    import_encrypted_backup_into(&restored, &backup, PASSWORD, true).unwrap();
+    for (path, bytes) in fixtures::BACKUP_FILES {
+        assert_eq!(fs::read(restored.join(path)).unwrap(), *bytes, "{path}");
+    }
+    let note = at_rest_backup_note();
+    let (_, locked) = at_rest_locked_path(&restored, note);
+    assert_eq!(
+        fs::read(&locked).unwrap(),
+        fs::read(fixtures::dir().join(note.file)).unwrap()
+    );
+    let unlocked = unlock_note_in(
+        &restored,
+        note.filename.into(),
+        PASSWORD.into(),
+        note.is_daily,
+        note.is_weekly,
+        &index,
+    )
+    .unwrap();
+    assert_eq!(unlocked.content, note.plaintext);
+}
+
 #[test]
 fn backup_written_by_the_original_export_still_imports() {
     let tmp = TempDir::new("legacy-fixture");
@@ -978,7 +1120,7 @@ fn backup_format_matches_the_original_code_path_both_ways() {
     scaffold(&source);
     fs::write(source.join("notes/one.md"), "one").unwrap();
     let mut image = vec![0u8; 70_001];
-    rand::Rng::fill(&mut rand::thread_rng(), &mut image[..]);
+    rand::fill(&mut image[..]);
     fs::write(source.join("images/noise.png"), &image).unwrap();
     let mut expected_zip = Vec::new();
     write_archive(std::io::Cursor::new(&mut expected_zip), &source).unwrap();

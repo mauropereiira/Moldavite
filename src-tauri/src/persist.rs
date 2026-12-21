@@ -14,8 +14,9 @@ use std::io::Write;
 use std::path::Path;
 
 use lazy_static::lazy_static;
-use rand::rngs::OsRng;
-use rand::RngCore;
+use rand::rand_core::UnwrapErr;
+use rand::rngs::SysRng;
+use rand::Rng;
 use regex::Regex;
 
 use crate::paths::{ensure_trash_dir, get_config_path, get_trash_metadata_path};
@@ -131,7 +132,7 @@ fn open_atomic_temp(
     const MAX_ATTEMPTS: usize = 32;
 
     for _ in 0..MAX_ATTEMPTS {
-        let suffix = OsRng.next_u64();
+        let suffix = UnwrapErr(SysRng).next_u64();
         let tmp_path = parent.join(format!(
             ".{file_name}.{}.{suffix:016x}.tmp",
             std::process::id()

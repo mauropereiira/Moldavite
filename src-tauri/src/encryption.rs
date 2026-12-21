@@ -11,18 +11,27 @@
 //! does not. Temporary key material is zeroized as soon as the cipher exists.
 
 use aes_gcm::{
-    aead::{Aead, AeadInPlace, KeyInit, Payload},
-    Aes256Gcm, Nonce, Tag,
+    aead::{Aead, AeadInOut, KeyInit, Payload},
+    Aes256Gcm,
 };
-use argon2::{
-    password_hash::{PasswordHasher, SaltString},
-    Algorithm, Argon2, Params, Version,
+use argon2::{Algorithm, Argon2, Params, Version};
+use base64::{
+    engine::general_purpose::{STANDARD as BASE64, STANDARD_NO_PAD as SALT_BASE64},
+    Engine,
 };
-use base64::{engine::general_purpose::STANDARD as BASE64, Engine};
-use rand::rngs::OsRng;
+use rand::rand_core::UnwrapErr;
+use rand::rngs::SysRng;
+use rand::Rng;
 use std::ops::Range;
 use zeroize::{Zeroize, Zeroizing};
 
+type GcmNonce = aes_gcm::aead::Nonce<Aes256Gcm>;
+type GcmTag = aes_gcm::aead::Tag<Aes256Gcm>;
+
+/// Salts are 16 random bytes, stored as unpadded standard base64 (22
+/// characters): the PHC "B64" encoding argon2 0.5's `SaltString` wrote, and
+/// the bytes it fed to Argon2 are the decoded ones.
+const SALT_LENGTH: usize = 16;
 const NONCE_LENGTH: usize = 12;
 const TAG_LENGTH: usize = 16;
 const NOTE_FORMAT_V2: &str = "v2";
@@ -70,27 +79,35 @@ fn hardened_argon2_v3() -> Argon2<'static> {
 // V2 note format: v2$salt$nonce$ciphertext, with note identity as AAD (19 MiB parameters).
 // V3 note format: v3$salt$nonce$ciphertext, with note identity as AAD (64 MiB parameters).
 
-fn cipher_from_password(
-    password: &str,
-    salt: &SaltString,
-    argon2: &Argon2,
-) -> Result<Aes256Gcm, String> {
-    let password_hash = argon2
-        .hash_password(password.as_bytes(), salt)
-        .map_err(|e| format!("Failed to hash password: {}", e))?;
-    let hash = password_hash.hash.ok_or("Failed to get hash bytes")?;
-    let key_bytes = hash.as_bytes();
-    if key_bytes.len() < 32 {
-        return Err("Derived key too short".to_string());
+fn generate_salt() -> String {
+    let mut salt = [0u8; SALT_LENGTH];
+    UnwrapErr(SysRng).fill_bytes(&mut salt);
+    SALT_BASE64.encode(salt)
+}
+
+/// Decodes a stored salt, accepting what argon2 0.5's `SaltString` did: at
+/// most 64 characters of unpadded base64. Argon2 rejects one under 8 bytes.
+fn decode_salt(salt: &str) -> Result<Vec<u8>, String> {
+    if salt.len() > 64 {
+        return Err("Failed to parse salt: too long".to_string());
     }
-    let mut key_buffer = [0u8; 32];
-    key_buffer.copy_from_slice(&key_bytes[..32]);
-    let cipher = Aes256Gcm::new_from_slice(&key_buffer).map_err(|e| {
-        key_buffer.zeroize();
-        format!("Failed to create cipher: {}", e)
-    })?;
-    key_buffer.zeroize();
-    Ok(cipher)
+    SALT_BASE64
+        .decode(salt)
+        .map_err(|e| format!("Failed to parse salt: {}", e))
+}
+
+fn gcm_nonce(bytes: &[u8]) -> Result<&GcmNonce, String> {
+    <&GcmNonce>::try_from(bytes).map_err(|_| "Invalid nonce length".to_string())
+}
+
+/// Derives the 32-byte AES-256 key straight into a buffer that is zeroized
+/// when it drops, the same bytes argon2 0.5's `hash_password` produced.
+fn cipher_from_password(password: &str, salt: &[u8], argon2: &Argon2) -> Result<Aes256Gcm, String> {
+    let mut key = Zeroizing::new([0u8; 32]);
+    argon2
+        .hash_password_into(password.as_bytes(), salt, &mut key[..])
+        .map_err(|e| format!("Failed to hash password: {}", e))?;
+    Aes256Gcm::new_from_slice(&key[..]).map_err(|e| format!("Failed to create cipher: {}", e))
 }
 
 fn encrypt_payload(
@@ -100,12 +117,12 @@ fn encrypt_payload(
     version: Option<&str>,
     argon2: &Argon2,
 ) -> Result<String, String> {
-    let salt = SaltString::generate(&mut OsRng);
-    let cipher = cipher_from_password(password, &salt, argon2)?;
+    let salt = generate_salt();
+    let cipher = cipher_from_password(password, &decode_salt(&salt)?, argon2)?;
 
     let mut nonce_bytes = [0u8; NONCE_LENGTH];
-    rand::Rng::fill(&mut OsRng, &mut nonce_bytes);
-    let nonce = Nonce::from_slice(&nonce_bytes);
+    UnwrapErr(SysRng).fill_bytes(&mut nonce_bytes);
+    let nonce = gcm_nonce(&nonce_bytes)?;
     let ciphertext = cipher
         .encrypt(
             nonce,
@@ -123,11 +140,8 @@ fn encrypt_payload(
     nonce_bytes.zeroize();
 
     match version {
-        Some(version) => Ok(format!(
-            "{version}${}${nonce_b64}${ciphertext_b64}",
-            salt.as_str()
-        )),
-        None => Ok(format!("{}${nonce_b64}${ciphertext_b64}", salt.as_str())),
+        Some(version) => Ok(format!("{version}${salt}${nonce_b64}${ciphertext_b64}")),
+        None => Ok(format!("{salt}${nonce_b64}${ciphertext_b64}")),
     }
 }
 
@@ -146,10 +160,9 @@ fn decrypt_payload(
         .decode(ciphertext_b64)
         .map_err(|e| format!("Failed to decode ciphertext: {}", e))?;
 
-    let salt = SaltString::from_b64(salt_str).map_err(|e| {
+    let salt = decode_salt(salt_str).inspect_err(|_| {
         nonce_bytes.zeroize();
         ciphertext.zeroize();
-        format!("Failed to parse salt: {}", e)
     })?;
 
     let cipher = cipher_from_password(password, &salt, argon2).inspect_err(|_| {
@@ -157,12 +170,11 @@ fn decrypt_payload(
         ciphertext.zeroize();
     })?;
 
-    if nonce_bytes.len() != NONCE_LENGTH {
+    let Ok(nonce) = gcm_nonce(&nonce_bytes) else {
         nonce_bytes.zeroize();
         ciphertext.zeroize();
         return Err("Invalid nonce length".to_string());
-    }
-    let nonce = Nonce::from_slice(&nonce_bytes);
+    };
     let mut plaintext = aads
         .iter()
         .find_map(|aad| {
@@ -294,17 +306,17 @@ pub fn encrypt_content_in_place(
     if buf.len() < total {
         return Err("Encryption buffer too small".to_string());
     }
-    let salt = SaltString::generate(&mut OsRng);
-    let cipher = cipher_from_password(password, &salt, &legacy_argon2())?;
+    let salt = generate_salt();
+    let cipher = cipher_from_password(password, &decode_salt(&salt)?, &legacy_argon2())?;
     let mut nonce_bytes = [0u8; NONCE_LENGTH];
-    rand::Rng::fill(&mut OsRng, &mut nonce_bytes);
+    UnwrapErr(SysRng).fill_bytes(&mut nonce_bytes);
     let body = &mut buf[SEALED_PREFIX_LEN..total];
     let tag = cipher
-        .encrypt_in_place_detached(Nonce::from_slice(&nonce_bytes), &[], &mut body[..len])
+        .encrypt_inout_detached(gcm_nonce(&nonce_bytes)?, &[], (&mut body[..len]).into())
         .map_err(|e| format!("Encryption failed: {}", e))?;
     body[len..len + TAG_LENGTH].copy_from_slice(&tag);
     encode_base64_in_place(body, len + TAG_LENGTH);
-    let prefix = format!("{}${}$", salt.as_str(), BASE64.encode(nonce_bytes));
+    let prefix = format!("{salt}${}$", BASE64.encode(nonce_bytes));
     nonce_bytes.zeroize();
     if prefix.len() != SEALED_PREFIX_LEN {
         return Err("Unexpected salt length".to_string());
@@ -320,9 +332,10 @@ pub fn decrypt_content_in_place(buf: &mut [u8], password: &str) -> Result<usize,
     if prefix[SALT_TEXT_LEN] != b'$' || prefix[SEALED_PREFIX_LEN - 1] != b'$' {
         return Err(invalid());
     }
-    let salt = std::str::from_utf8(&prefix[..SALT_TEXT_LEN]).map_err(|_| invalid())?;
-    let salt = SaltString::from_b64(salt).map_err(|_| invalid())?;
-    salt.decode_b64(&mut [0; 16]).map_err(|_| invalid())?;
+    let mut salt = [0; SALT_LENGTH];
+    if SALT_BASE64.decode_slice(&prefix[..SALT_TEXT_LEN], &mut salt) != Ok(SALT_LENGTH) {
+        return Err(invalid());
+    }
     let mut nonce_bytes = [0; NONCE_LENGTH];
     let nonce = &prefix[SALT_TEXT_LEN + 1..SEALED_PREFIX_LEN - 1];
     if BASE64.decode_slice(nonce, &mut nonce_bytes) != Ok(NONCE_LENGTH) {
@@ -334,13 +347,9 @@ pub fn decrypt_content_in_place(buf: &mut [u8], password: &str) -> Result<usize,
     let failed = || "Decryption failed - wrong password or corrupted data".to_string();
     let plaintext_len = ciphertext_len.checked_sub(TAG_LENGTH).ok_or_else(failed)?;
     let (body, tag) = buf[..ciphertext_len].split_at_mut(plaintext_len);
+    let tag = <&GcmTag>::try_from(&*tag).map_err(|_| failed())?;
     let result = cipher
-        .decrypt_in_place_detached(
-            Nonce::from_slice(&nonce_bytes),
-            &[],
-            body,
-            Tag::from_slice(tag),
-        )
+        .decrypt_inout_detached(gcm_nonce(&nonce_bytes)?, &[], body.into(), tag)
         .map_err(|_| failed());
     nonce_bytes.zeroize();
     result.map(|()| plaintext_len)
@@ -413,9 +422,188 @@ pub fn decrypt_note_content(
     )
 }
 
+/// Writes a V2 note lock the way builds before V3 did, for fixtures and tests.
+#[cfg(test)]
+pub(crate) fn encrypt_note_content_v2(
+    content: &str,
+    password: &str,
+    note_id: &str,
+) -> Result<String, String> {
+    encrypt_payload(
+        content,
+        password,
+        &note_aad(note_id),
+        Some(NOTE_FORMAT_V2),
+        &legacy_argon2(),
+    )
+}
+
+/// Locked notes and a backup written before the move to aes-gcm 0.11 and
+/// argon2 0.6, in `src/commands/testdata/at-rest`. They must keep opening
+/// byte for byte. `MOLDAVITE_AT_REST_FIXTURES` points the tests at another
+/// copy, which is how files written by a newer build are checked against an
+/// older one.
+#[cfg(test)]
+pub(crate) mod at_rest_fixtures {
+    use std::path::PathBuf;
+
+    pub(crate) const PASSWORD: &str = "fixture pässword 🔒";
+
+    pub(crate) enum Format {
+        V3,
+        V2,
+        /// V2 under the decomposed spelling of the name, as builds before
+        /// note identities were normalized wrote it.
+        V2Nfd,
+        Legacy,
+    }
+
+    pub(crate) struct LockedNote {
+        pub(crate) file: &'static str,
+        pub(crate) filename: &'static str,
+        pub(crate) is_daily: bool,
+        pub(crate) is_weekly: bool,
+        pub(crate) format: Format,
+        pub(crate) plaintext: &'static str,
+    }
+
+    pub(crate) const LOCKED_NOTES: &[LockedNote] = &[
+        LockedNote {
+            file: "v3-standalone.locked",
+            filename: "Projects/Plan \u{e9}.md",
+            is_daily: false,
+            is_weekly: false,
+            format: Format::V3,
+            plaintext: "# Plan \u{e9}\r\n\r\nNon-ASCII: \u{65e5}\u{672c}\u{8a9e}, \u{1f980}\ttab\n",
+        },
+        LockedNote {
+            file: "v3-daily.locked",
+            filename: "2026-01-02.md",
+            is_daily: true,
+            is_weekly: false,
+            format: Format::V3,
+            plaintext: "- [ ] daily task\n- [x] done\n",
+        },
+        LockedNote {
+            file: "v3-weekly.locked",
+            filename: "2026-W01.md",
+            is_daily: false,
+            is_weekly: true,
+            format: Format::V3,
+            plaintext: "Week one",
+        },
+        LockedNote {
+            file: "v2.locked",
+            filename: "Older.md",
+            is_daily: false,
+            is_weekly: false,
+            format: Format::V2,
+            plaintext: "Locked before V3\n",
+        },
+        LockedNote {
+            file: "v2-nfd.locked",
+            filename: "Caf\u{e9}.md",
+            is_daily: false,
+            is_weekly: false,
+            format: Format::V2Nfd,
+            plaintext: "Locked under the decomposed name",
+        },
+        LockedNote {
+            file: "legacy.locked",
+            filename: "legacy.md",
+            is_daily: false,
+            is_weekly: false,
+            format: Format::Legacy,
+            plaintext: "Locked before note identities\n",
+        },
+    ];
+
+    pub(crate) const BACKUP: &str = "v1.moldavite-backup";
+
+    /// Files in the backup's Forge, including a locked note.
+    pub(crate) const BACKUP_FILES: &[(&str, &[u8])] = &[
+        ("notes/hello.md", b"Hello from the backup fixture\n"),
+        (
+            "notes/Projects/Caf\u{e9} \u{1f980}.md",
+            "Nested, non-ASCII".as_bytes(),
+        ),
+        ("daily/2026-03-04.md", b"- [ ] call\n"),
+        ("weekly/2026-W10.md", b"Week ten"),
+        ("templates/meeting.md", b"## Attendees\n"),
+        ("images/dot.png", &[0x89, b'P', b'N', b'G', 0, 1, 2, 255]),
+    ];
+
+    /// The locked note in the backup, by its file in this directory.
+    pub(crate) const BACKUP_LOCKED_NOTE: &str = "v3-standalone.locked";
+
+    pub(crate) fn dir() -> PathBuf {
+        std::env::var_os("MOLDAVITE_AT_REST_FIXTURES")
+            .map(PathBuf::from)
+            .unwrap_or_else(|| {
+                PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("src/commands/testdata/at-rest")
+            })
+    }
+
+    pub(crate) fn note_id(note: &LockedNote) -> String {
+        use unicode_normalization::UnicodeNormalization;
+        let kind = if note.is_weekly {
+            "weekly"
+        } else if note.is_daily {
+            "daily"
+        } else {
+            "standalone"
+        };
+        match note.format {
+            Format::V2Nfd => format!("{kind}:{}:", note.filename.nfd()),
+            _ => format!("{kind}:{}:", note.filename.nfc()),
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Re-encrypts every fixture from its own salt and nonce and expects the
+    /// stored bytes, so a change in key derivation parameters, AAD or layout
+    /// fails here even when decryption would still find some way through.
+    #[test]
+    fn at_rest_fixtures_reencrypt_to_the_same_bytes() {
+        use at_rest_fixtures::{Format, LOCKED_NOTES, PASSWORD};
+        for note in LOCKED_NOTES {
+            let stored = std::fs::read_to_string(at_rest_fixtures::dir().join(note.file)).unwrap();
+            let (prefix, argon2, aad) = match note.format {
+                Format::V3 => (
+                    "v3$",
+                    hardened_argon2_v3(),
+                    note_aad(&at_rest_fixtures::note_id(note)),
+                ),
+                Format::V2 | Format::V2Nfd => (
+                    "v2$",
+                    legacy_argon2(),
+                    note_aad(&at_rest_fixtures::note_id(note)),
+                ),
+                Format::Legacy => ("", legacy_argon2(), Vec::new()),
+            };
+            let body = stored.strip_prefix(prefix).unwrap();
+            let parts: Vec<&str> = body.split('$').collect();
+            assert_eq!(parts.len(), 3, "{}", note.file);
+            assert_eq!(parts[0].len(), SALT_TEXT_LEN, "{}", note.file);
+            let salt = decode_salt(parts[0]).unwrap();
+            let nonce = BASE64.decode(parts[1]).unwrap();
+            let cipher = cipher_from_password(PASSWORD, &salt, &argon2).unwrap();
+            let ciphertext = cipher
+                .encrypt(
+                    gcm_nonce(&nonce).unwrap(),
+                    Payload {
+                        msg: note.plaintext.as_bytes(),
+                        aad: &aad,
+                    },
+                )
+                .unwrap();
+            assert_eq!(BASE64.encode(ciphertext), parts[2], "{}", note.file);
+        }
+    }
 
     #[test]
     fn test_encrypt_decrypt() {

@@ -32,33 +32,44 @@ export default defineConfig({
   },
   resolve: {
     alias: {
-      '@': path.resolve(__dirname, './src'),
+      '@': path.resolve(import.meta.dirname, './src'),
     },
   },
   build: {
     target: ['es2022', 'chrome110', 'safari15'],
-    minify: !process.env.TAURI_DEBUG ? 'esbuild' : false,
+    minify: !process.env.TAURI_DEBUG,
     sourcemap: !!process.env.TAURI_DEBUG,
-    rollupOptions: {
+    rolldownOptions: {
       output: {
-        manualChunks(id) {
-          // Keep the bundled CHANGELOG.md (?raw) out of the main app chunk —
-          // it's release-notes content, not app code, and grows every release.
-          if (id.includes('CHANGELOG.md')) return 'changelog';
-          if (!id.includes('node_modules')) return undefined;
-          if (id.includes('@tiptap') || id.includes('prosemirror')) return 'tiptap-vendor';
-          if (id.includes('markdown-it') || id.includes('turndown') || id.includes('dompurify'))
-            return 'markdown-vendor';
-          if (id.includes('date-fns')) return 'date-vendor';
-          if (
-            id.includes('react-dom') ||
-            id.includes('/react/') ||
-            id.includes('@tauri-apps') ||
-            id.includes('lucide-react') ||
-            id.includes('/zustand/')
-          )
-            return 'react-vendor';
-          return undefined;
+        codeSplitting: {
+          groups: [
+            {
+              debugName: 'vendor-chunks',
+              name(id) {
+                // Keep the bundled CHANGELOG.md (?raw) out of the main app chunk —
+                // it's release-notes content, not app code, and grows every release.
+                if (id.includes('CHANGELOG.md')) return 'changelog';
+                if (!id.includes('node_modules')) return null;
+                if (id.includes('@tiptap') || id.includes('prosemirror')) return 'tiptap-vendor';
+                if (
+                  id.includes('markdown-it') ||
+                  id.includes('turndown') ||
+                  id.includes('dompurify')
+                )
+                  return 'markdown-vendor';
+                if (id.includes('date-fns')) return 'date-vendor';
+                if (
+                  id.includes('react-dom') ||
+                  id.includes('/react/') ||
+                  id.includes('@tauri-apps') ||
+                  id.includes('lucide-react') ||
+                  id.includes('/zustand/')
+                )
+                  return 'react-vendor';
+                return null;
+              },
+            },
+          ],
         },
       },
     },

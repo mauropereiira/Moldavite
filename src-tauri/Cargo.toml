@@ -6,7 +6,7 @@ authors = ["Mauro Pereira"]
 license = "MIT"
 repository = "https://github.com/mauropereiira/Moldavite"
 edition = "2021"
-rust-version = "1.90"
+rust-version = "1.94"
 
 [lib]
 name = "moldavite_lib"
@@ -14,7 +14,7 @@ name = "moldavite_lib"
 crate-type = ["lib", "cdylib", "staticlib"]
 
 [build-dependencies]
-tauri-build = { version = "2.7.0", features = [] }
+tauri-build = { version = "2.8.1", features = [] }
 
 [target.'cfg(target_os = "macos")'.build-dependencies]
 swift-rs = { version = "1.0", features = ["build"] }
@@ -23,27 +23,34 @@ swift-rs = { version = "1.0", features = ["build"] }
 serde_json = "1.0"
 serde = { version = "1.0", features = ["derive"] }
 log = "0.4"
-tauri = { version = "2.12.0", features = ["protocol-asset"] }
+tauri = { version = "2.13.1", features = ["protocol-asset"] }
 tauri-plugin-log = "2"
 tauri-plugin-shell = "2"
-dirs = "6.0"
+dirs = "7.0"
 dunce = "1"
 chrono = "0.4"
 regex = "1"
 lazy_static = "1.4"
-walkdir = "2.5"
+walkdir = "3.1"
 unicode-normalization = "0.1"
-sha2 = "0.10"
+sha2 = "0.11"
 serde_yaml = "0.9"
-notify = "6.1"
-notify-debouncer-mini = "0.4"
-keyring = { version = "3.6.3", features = ["apple-native", "windows-native", "linux-native"] }
+notify = "9.0"
+notify-debouncer-mini = "0.8"
+# Secrets go through keyring-core with the store keyring 3 used on each
+# platform, configured to find what it wrote (see secrets.rs). The keyring
+# 4 crate's own setup would leave iOS without a store and move Linux from
+# keyutils to the Secret Service.
+keyring-core = "1.1"
 
 # Encryption dependencies for note locking
-aes-gcm = "0.10"
-argon2 = "0.5"
-rand = "0.8"
-base64 = "0.22"
+# `zeroize` clears the AES key schedule, the GHASH key and Argon2's memory
+# blocks when they drop. Key derivation calls `hash_password_into` directly,
+# so argon2's PHC string support (password-hash) is not built.
+aes-gcm = { version = "0.11", features = ["zeroize"] }
+argon2 = { version = "0.6", default-features = false, features = ["alloc", "zeroize"] }
+rand = "0.10"
+base64 = "0.23"
 zeroize = { version = "1.7", features = ["derive"] }
 
 # Export/Import and file dialogs
@@ -57,14 +64,14 @@ bincode = "1.3"
 # `net.fetch`. Not the process's only outbound HTTP: `fastembed` downloads
 # models from Hugging Face over its own clients and `tauri-plugin-updater`
 # brings its own; see docs/privacy.html for the documented destinations.
-# `rustls-tls` is requested here, but fastembed's `hf-hub-native-tls` and
-# `ort-download-binaries-native-tls` also turn on reqwest's `default-tls` for
-# the whole graph, so a bare `Client::builder()` still picks the system TLS
-# stack. Switching those two to the `-rustls-tls` variants is what would make
-# rustls actually hold.
-reqwest = { version = "0.12", default-features = false, features = [
+# Every client starts from `http::client_builder()`, which keeps the TLS
+# stack each target has shipped with: the system's (native-tls) where
+# semantic search is built, rustls with bundled webpki roots on ring
+# elsewhere. The two target sections below add the matching features. Which
+# stack the app should use is still open in #144.
+reqwest = { version = "0.13", default-features = false, features = [
   "json",
-  "rustls-tls",
+  "form",
 ] }
 
 [target.'cfg(not(any(target_os = "ios", target_os = "android")))'.dependencies]
@@ -76,8 +83,7 @@ tauri-plugin-process = "2"
 tauri-plugin-window-state = "2"
 
 [target.'cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))'.dependencies]
-# 2.4.x requires Tauri 2.10; keep this aligned with the app's Tauri 2.9.x line.
-tauri-plugin-single-instance = { version = "=2.3.7", features = ["deep-link"] }
+tauri-plugin-single-instance = { version = "2", features = ["deep-link"] }
 
 [target.'cfg(not(any(all(target_os = "macos", target_arch = "x86_64"), target_os = "ios", target_os = "android")))'.dependencies]
 # Semantic (vector) search — fully local ONNX inference. ort-sys does not
@@ -85,10 +91,36 @@ tauri-plugin-single-instance = { version = "=2.3.7", features = ["deep-link"] }
 # the runtime out for app size, so those targets keep keyword search but do
 # not compile or ship the semantic-search runtime. The code gates on the
 # `semantic_runtime` cfg that build.rs derives from the same rule.
-fastembed = { version = "5.17", default-features = false, features = [
+fastembed = { version = "8.0", default-features = false, features = [
     "ort-download-binaries-native-tls",
     "hf-hub-native-tls",
+    # The tokenizer's regex support, which fastembed 5 always built in.
+    "onig",
 ] }
+# fastembed's native-tls download features used to switch reqwest 0.12 to
+# native-tls for the whole graph, so calendar, publishing, plugin fetch and
+# the updater connected through the system TLS stack on these targets.
+# reqwest 0.13 is a separate version; asking for native-tls here keeps that.
+# No ALPN and no HTTP/2, as before. With native-tls present, a bare
+# `Client::builder()` in the updater picks it too.
+reqwest = { version = "0.13", default-features = false, features = [
+  "native-tls-no-alpn",
+  "system-proxy",
+] }
+
+[target.'cfg(any(all(target_os = "macos", target_arch = "x86_64"), target_os = "ios", target_os = "android"))'.dependencies]
+# Without fastembed these targets used reqwest 0.12's rustls with the bundled
+# webpki roots on ring. reqwest 0.13 dropped bundled roots and defaults to
+# aws-lc, so `http::client_builder()` hands it that same configuration.
+reqwest = { version = "0.13", default-features = false, features = [
+  "rustls-no-provider",
+] }
+rustls = { version = "0.23", default-features = false, features = [
+  "ring",
+  "std",
+  "tls12",
+] }
+webpki-roots = "1"
 
 [target.'cfg(target_os = "ios")'.dependencies]
 # iOS ships SQLite with FTS5. Use the system library so the app does not
@@ -102,6 +134,7 @@ tauri-plugin-icloud = { path = "plugins/tauri-plugin-icloud" }
 tauri-plugin-calendar = { path = "plugins/tauri-plugin-calendar" }
 tauri-plugin-document-export = { path = "plugins/tauri-plugin-document-export" }
 tauri-plugin-mobile-ui = { path = "plugins/tauri-plugin-mobile-ui" }
+apple-native-keyring-store = { version = "1.0", features = ["protected"] }
 
 [target.'cfg(not(target_os = "ios"))'.dependencies]
 # Keep bundled FTS5 on desktop and Android, independent of the OS library.
@@ -109,6 +142,10 @@ rusqlite = { version = "0.44", features = ["bundled"] }
 
 [target.'cfg(target_os = "macos")'.dependencies]
 xattr = "1.6"
+apple-native-keyring-store = { version = "1.0", features = ["keychain"] }
+
+[target.'cfg(target_os = "linux")'.dependencies]
+linux-keyutils-keyring-store = "1.0"
 
 [target.'cfg(unix)'.dependencies]
 # `access(2)` and `geteuid(2)`: whether a loose file may be saved in place.
@@ -117,11 +154,12 @@ libc = "0.2"
 [target.'cfg(target_os = "windows")'.dependencies]
 # Native-messaging hosts are discovered through HKCU on Windows; every other
 # platform finds them by directory.
-winreg = "0.52"
+winreg = "0.56"
 # The path of a file dropped on the window, from WebView2. Versions match the
-# ones Tauri 2.12's wry links, so `PlatformWebview::controller` is this type.
+# ones Tauri 2.13's wry links, so `PlatformWebview::controller` is this type.
 webview2-com = "0.39"
 windows-core = "0.62"
+windows-native-keyring-store = { version = "1.1", default-features = false }
 
 [profile.release]
 # Shipped builds only. `lto` and a single codegen unit let the optimiser work
@@ -138,4 +176,4 @@ panic = "abort"
 # (STATUS_ENTRYPOINT_NOT_FOUND), so the scope test is Unix-only. The behaviour
 # under test is platform-independent.
 [target.'cfg(not(windows))'.dev-dependencies]
-tauri = { version = "2.12.0", features = ["protocol-asset", "test"] }
+tauri = { version = "2.13.1", features = ["protocol-asset", "test"] }

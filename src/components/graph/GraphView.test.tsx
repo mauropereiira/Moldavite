@@ -216,9 +216,12 @@ function starsByName(frame: Frame): Map<string, Star> {
   return result;
 }
 
-/** jsdom queues a 0 ms timer when the close button takes focus; clear it so only the graph's remain. */
+/**
+ * jsdom queues a rendering frame (1000 / 60 ms) when the close button takes
+ * focus; run it so only the graph's timers remain. The drift timer is 66 ms.
+ */
 function flushFocusTimer() {
-  act(() => void vi.advanceTimersByTime(1));
+  act(() => void vi.advanceTimersByTime(17));
 }
 
 function hover(canvas: HTMLCanvasElement, at: Point) {

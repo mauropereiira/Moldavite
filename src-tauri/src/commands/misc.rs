@@ -327,7 +327,7 @@ pub(crate) fn save_image(data: String, filename: String) -> Result<String, Strin
     // Mix wall-clock readability with OS entropy so synced clients cannot
     // predict and pre-position the destination leaf.
     let timestamp = Local::now().format("%Y%m%d_%H%M%S_%3f").to_string();
-    let random_suffix = rand::RngCore::next_u64(&mut rand::rngs::OsRng);
+    let random_suffix = rand::Rng::next_u64(&mut rand::rand_core::UnwrapErr(rand::rngs::SysRng));
     let extension = filename.rsplit('.').next().unwrap_or("png");
     let stem = filename.trim_end_matches(&format!(".{extension}"));
     let unique_filename = format!("{stem}_{timestamp}_{random_suffix:016x}.{extension}");

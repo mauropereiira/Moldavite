@@ -13,12 +13,7 @@ export type FontSize = 'small' | 'medium' | 'large' | 'extra-large';
 export type LineHeight = 'comfortable' | 'compact';
 export type EditorWidth = 'narrow' | 'medium' | 'wide' | 'full';
 export type FontFamily =
-  | 'system-sans'
-  | 'system-serif'
-  | 'system-mono'
-  | 'geist'
-  | 'inter'
-  | 'merriweather';
+  'system-sans' | 'system-serif' | 'system-mono' | 'geist' | 'inter' | 'merriweather';
 export type AutoLockTimeout = 0 | 5 | 15 | 30 | 60; // 0 = never, values in minutes
 export type SortOption =
   /** The order the user dragged the sidebar into; see `useSidebarOrderStore`. */

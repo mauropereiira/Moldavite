@@ -16,7 +16,10 @@ const DIST = 'dist/assets';
 // Pattern → raw KB, gzip KB. Headroom is ~20% above current sizes so the
 // check catches regressions but tolerates small organic growth.
 const BUDGETS = [
-  { pattern: /^react-vendor-.*\.js$/, rawKb: 240, gzipKb: 75 },
+  // 260 / 80 (2026-12-21): React and react-dom 19.3 for the 2.13 dependency
+  // round. react-dom's production client grew 17% from 19.2 (536 to 625 KB
+  // before minifying). Measured 256.5 KB / 78.7 KB gz.
+  { pattern: /^react-vendor-.*\.js$/, rawKb: 260, gzipKb: 80 },
   { pattern: /^tiptap-vendor-.*\.js$/, rawKb: 500, gzipKb: 160 },
   { pattern: /^markdown-vendor-.*\.js$/, rawKb: 180, gzipKb: 75 },
   { pattern: /^date-vendor-.*\.js$/, rawKb: 60, gzipKb: 15 },
@@ -43,7 +46,10 @@ const BUDGETS = [
   // theme, visible control edges, thicker focus rings, wider scrollbars, note
   // tints that follow the theme with a hex fallback, the Forge transfer
   // dialog). Measured 146.0 KB / 26.4 KB gz.
-  { pattern: /^index-.*\.css$/, rawKb: 149, gzipKb: 28 },
+  // 152 / 28 (2026-12-21): Vite 8's Lightning CSS keeps more of the Safari 15
+  // prefixes than esbuild did (about 3 KB raw, 0.1 KB gz), which left 0.1 KB
+  // under the cap. Measured 148.9 KB / 26.6 KB gz.
+  { pattern: /^index-.*\.css$/, rawKb: 152, gzipKb: 28 },
   // Mobile CSS loads only on mobile, before the first render.
   // 22: pinning the onboarding step indicator and footer needs a real flex
   // column rather than an auto-height centred sheet, which is ~0.4 KB raw.

@@ -191,7 +191,7 @@ describe('Calendar week column', () => {
 
     const firstRow = screen.getAllByTitle(/^Week \d+: open the weekly note$/)[0];
     expect(firstRow).toHaveAccessibleName('40');
-    expect(firstRow).toHaveStyle({ color: 'var(--text-primary)' });
+    expect(firstRow.style.color).toBe('var(--text-primary)');
 
     fireEvent.click(firstRow);
     const opened = notesApi.loadWeeklyNote.mock.calls[0][0];

@@ -17,7 +17,8 @@ export const TagSuggestion = Extension.create({
         char: '#',
         allowSpaces: false, // Tags don't have spaces
         startOfLine: false,
-        allowedPrefixes: [' ', '\n', '\t', null], // Only trigger after whitespace or start
+        // The start of a text block also matches: its prefix is empty.
+        allowedPrefixes: [' ', '\n', '\t'],
         pluginKey: tagSuggestionPluginKey,
       } as Partial<SuggestionOptions>,
     };

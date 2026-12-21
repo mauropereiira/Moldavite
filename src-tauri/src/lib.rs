@@ -32,6 +32,9 @@ mod linux_deep_link;
 /// Security utilities (rate limiting)
 mod security;
 
+/// Lowercase hex for stored SHA-256 digests.
+pub(crate) mod hex;
+
 /// Markdown files opened from outside the Forge, edited in place by session id.
 pub(crate) mod loose_files;
 
@@ -39,6 +42,8 @@ pub(crate) mod loose_files;
 /// platform can say where they live.
 mod dropped_files;
 
+/// The TLS stack every outbound HTTP client starts from.
+pub(crate) mod http;
 /// Host-side network execution for the plugin `net.fetch` API — the request
 /// leaves from this process, not the webview, so the CSP's `connect-src`
 /// cannot block it.

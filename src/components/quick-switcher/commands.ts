@@ -7,13 +7,7 @@
  */
 
 export type QuickSwitcherCommandCategory =
-  | 'navigation'
-  | 'notes'
-  | 'view'
-  | 'preferences'
-  | 'help'
-  | 'system'
-  | 'plugins';
+  'navigation' | 'notes' | 'view' | 'preferences' | 'help' | 'system' | 'plugins';
 
 export interface QuickSwitcherCommand {
   id: string;

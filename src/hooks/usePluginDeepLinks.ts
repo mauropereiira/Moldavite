@@ -50,10 +50,7 @@ interface LooseDeepLinkRequest {
 }
 
 type DeepLinkRequest =
-  | PluginDeepLinkRequest
-  | NoteDeepLinkRequest
-  | TodayDeepLinkRequest
-  | LooseDeepLinkRequest;
+  PluginDeepLinkRequest | NoteDeepLinkRequest | TodayDeepLinkRequest | LooseDeepLinkRequest;
 type LoadDailyNote = (date: Date) => Promise<void>;
 type LoadNote = (note: NoteFile, inNewTab?: boolean) => Promise<void>;
 type RefreshNotes = () => Promise<void>;

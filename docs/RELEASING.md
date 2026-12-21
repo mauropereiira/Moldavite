@@ -26,11 +26,12 @@ uploaded to App Store Connect instead; see [IOS_APP_STORE.md](IOS_APP_STORE.md).
    and fails the run if they differ (`release.yml`, "Verify tag and manifest
    versions").
 
-   Use the Node version in `.nvmrc` (20; 22 also works). On newer Node, vitest
-   fails to give jsdom's globals to the test context and a couple of hundred
-   tests fail for reasons that have nothing to do with the code. CI does not
-   read `.nvmrc`: `ci.yml` and `release.yml` each hardcode `node-version: 20`,
-   so bumping `.nvmrc` means editing both workflows in the same change.
+   Use the Node version in `.nvmrc` (22; 24 also works). Other versions are
+   untested: with vitest 4, Node 26 left jsdom's globals out of the test
+   context and a couple of hundred tests failed for reasons that have nothing
+   to do with the code. CI does not read `.nvmrc`: `ci.yml` and `release.yml`
+   each hardcode `node-version: 22`, so bumping `.nvmrc` means editing both
+   workflows in the same change.
 
 3. Add a `## [X.Y.Z] - YYYY-MM-DD` section to `CHANGELOG.md` (Keep-a-Changelog
    format: `### Added` / `### Changed` / `### Fixed` / `### Removed`). This is

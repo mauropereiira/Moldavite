@@ -124,8 +124,11 @@ describe('AgentsSection: Search index', () => {
     render(<AgentsSection />);
     await screen.findByText('Indexing...');
     expect(calls).toBe(1);
-    // The interval starts in an effect, which can land after the text renders.
-    await waitFor(() => expect(setIntervalSpy).toHaveBeenCalledWith(expect.any(Function), 2000));
+    // The interval starts in an effect, which can land after the text renders,
+    // and well after a second on a loaded CI runner.
+    await waitFor(() => expect(setIntervalSpy).toHaveBeenCalledWith(expect.any(Function), 2000), {
+      timeout: 5000,
+    });
 
     // Other components on the page (e.g. tooltips) also start intervals, so
     // find the one registered at our 2-second poll cadence.

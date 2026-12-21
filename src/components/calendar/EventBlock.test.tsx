@@ -197,9 +197,7 @@ describe('EventBlock', () => {
     fireEvent.mouseEnter(block);
 
     expect(block.style.backgroundColor).toBe('rgba(51, 102, 153, 0.14)');
-    expect(screen.getAllByText('Calendar event')[0]).toHaveStyle({
-      color: 'var(--text-primary)',
-    });
+    expect(screen.getAllByText('Calendar event')[0].style.color).toBe('var(--text-primary)');
   });
 
   it('uses the same bar and wash treatment for all-day events', () => {

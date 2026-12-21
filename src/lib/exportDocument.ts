@@ -6,9 +6,7 @@ import { getActiveForgeName } from './forgeStorage';
 import { isMobilePlatform } from './platform';
 
 type DocumentExport =
-  | { kind: 'notes' }
-  | { kind: 'backup'; password: string }
-  | { kind: 'settings'; json: string };
+  { kind: 'notes' } | { kind: 'backup'; password: string } | { kind: 'settings'; json: string };
 
 /** iOS copies a finished file; desktop chooses a destination before writing. */
 export async function exportDocument(request: DocumentExport, share = false): Promise<boolean> {

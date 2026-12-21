@@ -14,15 +14,14 @@
  * list records the marker its first item was written with.
  */
 
-import type MarkdownIt from 'markdown-it';
+import type { Env, MarkdownIt } from 'markdown-it';
 
 type BlockRule = Parameters<MarkdownIt['block']['ruler']['before']>[2];
 type StateBlock = Parameters<BlockRule>[0];
 type InlineRule = Parameters<MarkdownIt['inline']['ruler']['after']>[2];
 type Token = ReturnType<StateBlock['push']>;
 
-export interface SourceMapEnv {
-  references?: unknown;
+export interface SourceMapEnv extends Env {
   listMarkers?: boolean;
   sourceMap?: string;
   sourceBlocks?: Array<[number, number]>;
@@ -156,7 +155,14 @@ function keepUncoveredLines(tokens: Token[], src: string, makeToken: () => Token
     }
   };
   for (const token of tokens) {
-    if (token.level === 0 && token.nesting !== -1 && token.map) {
+    // markdown-it 15 emits definitions as tokens and strips them after this
+    // rule runs, so a definition's lines still count as uncovered.
+    if (
+      token.level === 0 &&
+      token.nesting !== -1 &&
+      token.map &&
+      token.type !== 'reference_definition'
+    ) {
       if (token.map[0] > covered) keep(token.map[0]);
       covered = Math.max(covered, token.map[1]);
     }
@@ -292,10 +298,12 @@ export function markdownSourcePlugin(md: MarkdownIt): void {
   md.renderer.rules.html_block = (tokens, idx) => {
     const id = tokens[idx].attrGet('data-md-id');
     const html = tokens[idx].content;
-    return id ? html.replace(/^<(img|p|h[1-6])\b/gim, `<$1 data-md-id="${escape(id)}"`) : html;
+    return id
+      ? html.replace(/^<(img|p|h[1-6])\b/gim, `<$1 data-md-id="${escape(String(id))}"`)
+      : html;
   };
   md.renderer.rules.footnote_ref = (tokens, idx) => {
-    const label = escape(tokens[idx].meta.label);
+    const label = escape((tokens[idx].meta as { label: string }).label);
     return `<span data-type="footnote-ref" data-label="${label}">${label}</span>`;
   };
 
@@ -303,7 +311,7 @@ export function markdownSourcePlugin(md: MarkdownIt): void {
     const token = tokens[idx];
     if (token.markup === 'linkify') token.attrJoin('class', 'md-linkify');
     if (token.markup === 'autolink') token.attrJoin('class', 'md-autolink');
-    const source = token.meta?.source;
+    const source = (token.meta as { source?: string } | null)?.source;
     if (source && source !== tokens[idx + 1]?.content) token.attrSet('data-source', source);
     return self.renderToken(tokens, idx, options);
   };

@@ -445,7 +445,8 @@ fn walk_tree(root: &Path) -> impl Iterator<Item = Result<walkdir::DirEntry, Stri
         .sort_by_file_name()
         .into_iter()
         .map(|entry| {
-            let entry = entry.map_err(|e| format!("Cannot read Forge folder: {e}"))?;
+            let entry = entry
+                .map_err(|e| format!("Cannot read Forge folder: {}", super::walk_error(&e)))?;
             if entry.file_type().is_symlink() {
                 return Err(format!("Refusing linked path: {}", entry.path().display()));
             }
@@ -467,7 +468,8 @@ fn write_archive<W: IoWrite + Seek>(writer: W, notes: &Path) -> Result<(), Strin
             .into_iter()
             .filter_entry(|e| !e.file_name().to_string_lossy().starts_with('.'))
         {
-            let entry = entry.map_err(|e| format!("Cannot read Forge folder: {e}"))?;
+            let entry = entry
+                .map_err(|e| format!("Cannot read Forge folder: {}", super::walk_error(&e)))?;
             let path = entry.path();
             let relative = path.strip_prefix(notes).map_err(|e| e.to_string())?;
             let name = relative
@@ -746,7 +748,7 @@ fn preflight_archive<R: IoRead + Seek>(
                 .unwrap_or_default()
                 .to_string_lossy()
                 .into_owned(),
-            fingerprint: format!("{:x}", fingerprint.finalize()),
+            fingerprint: crate::hex::lower_hex(&fingerprint.finalize()),
         },
         live,
     ))
@@ -787,7 +789,7 @@ fn live_inventory(notes: &Path) -> Result<(u32, u32, [u8; 32]), String> {
             );
             #[cfg(unix)]
             {
-                use std::os::unix::fs::MetadataExt;
+                use walkdir::os::unix::MetadataExt;
                 fingerprint.update(metadata.ino().to_le_bytes());
                 fingerprint.update(metadata.ctime().to_le_bytes());
                 fingerprint.update(metadata.ctime_nsec().to_le_bytes());
@@ -1101,7 +1103,7 @@ fn create_import_staging_dir(notes_dir: &Path) -> Result<PathBuf, String> {
         .unwrap_or("forge");
 
     for _ in 0..32 {
-        let suffix = rand::RngCore::next_u64(&mut rand::rngs::OsRng);
+        let suffix = rand::Rng::next_u64(&mut rand::rand_core::UnwrapErr(rand::rngs::SysRng));
         let path = parent.join(format!(".{forge_name}.moldavite-import-{suffix:016x}.tmp"));
         // Only the Unix branch mutates this, so on Windows `mut` is unused and
         // `-D warnings` fails the build there. Windows inherits the parent
