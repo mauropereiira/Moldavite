@@ -285,8 +285,32 @@ fn preserve_conflict_copy_at(
     preserve_conflict_copy_unlocked(path, base_hash, new_content, stamp)
 }
 
+#[cfg(test)]
 fn preserve_conflict_copy_unlocked(
     path: &Path,
+    base_hash: Option<&str>,
+    new_content: &str,
+    stamp: &str,
+) -> Result<Option<(String, String)>, String> {
+    if base_hash.is_none() {
+        return Ok(None);
+    }
+    let raw = read_existing_note(path)?;
+    preserve_conflict_of(path, raw.as_deref(), base_hash, new_content, stamp)
+}
+
+fn read_existing_note(path: &Path) -> Result<Option<String>, String> {
+    match fs::read_to_string(path) {
+        Ok(raw) => Ok(Some(raw)),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(error) => Err(format!("Cannot read the existing note: {error}")),
+    }
+}
+
+/// [`preserve_conflict_copy_unlocked`] for a disk version already read.
+fn preserve_conflict_of(
+    path: &Path,
+    raw: Option<&str>,
     base_hash: Option<&str>,
     new_content: &str,
     stamp: &str,
@@ -296,12 +320,10 @@ fn preserve_conflict_copy_unlocked(
         return Ok(None);
     };
     // A missing file can't conflict — the save simply creates it.
-    let raw = match fs::read_to_string(path) {
-        Ok(raw) => raw,
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
-        Err(error) => return Err(format!("Cannot read the existing note: {error}")),
+    let Some(raw) = raw else {
+        return Ok(None);
     };
-    let disk_body = frontmatter::parse_note(&raw).body;
+    let disk_body = frontmatter::parse_note(raw).body;
     // No conflict when the disk still matches what the frontend last read,
     // or when the incoming save is identical to the disk content anyway.
     if sha256_hex(&disk_body) == base || disk_body == new_content {
@@ -538,8 +560,10 @@ fn read_note_within_base(base: &Path, path: &Path) -> Result<NoteRead, String> {
 /// Outcome of a conflict-safe save.
 #[derive(Debug)]
 pub(crate) struct SavedNote {
-    /// `(conflict filename, disk body)` when an external edit was preserved.
-    pub(crate) conflict: Option<(String, String)>,
+    /// `(conflict filename, disk body)` for each external edit preserved,
+    /// oldest first. A second one only appears when a writer changed the
+    /// note again while it was being saved.
+    pub(crate) conflicts: Vec<(String, String)>,
     /// Hash of the body a read of the saved file returns, which is the base
     /// hash the next save must send.
     pub(crate) content_hash: String,
@@ -570,14 +594,98 @@ fn save_note_with_conflict_in(
         base_hash,
         incoming,
         color,
-        |path, serialized| write_atomic(path, serialized.as_bytes(), Some(0o600)),
+        |path, serialized, publish| publish.write(path, serialized),
     )
+}
+
+/// How many times a save starts over because the note changed on disk while
+/// it was being saved. Each pass keeps the version it found as a conflict copy.
+const SAVE_ATTEMPTS: usize = 3;
+
+/// Publishes a save only over the version it was merged with. The recheck
+/// before the rename catches a writer that changed the note during the save;
+/// the guarded replace keeps whatever the rename itself displaced, so a write
+/// landing after that recheck becomes a conflict copy instead of being lost.
+pub(crate) struct NotePublish {
+    expected: Option<Vec<u8>>,
+    displaced: Mutex<Option<crate::persist::Displaced>>,
+}
+
+impl NotePublish {
+    fn new(expected: Option<&str>) -> Self {
+        Self {
+            expected: expected.map(|raw| raw.as_bytes().to_vec()),
+            displaced: Mutex::new(None),
+        }
+    }
+
+    pub(crate) fn write(&self, path: &Path, serialized: &str) -> Result<(), String> {
+        let displaced = crate::persist::write_atomic_guarded(
+            path,
+            Some(0o600),
+            |file| {
+                use std::io::Write;
+                file.write_all(serialized.as_bytes())
+                    .map_err(|e| e.to_string())
+            },
+            || {
+                let now = match fs::read(path) {
+                    Ok(bytes) => Some(bytes),
+                    Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
+                    Err(error) => return Err(format!("Cannot read the existing note: {error}")),
+                };
+                if now == self.expected {
+                    Ok(())
+                } else {
+                    Err(crate::persist::DESTINATION_CHANGED.to_string())
+                }
+            },
+        )?;
+        if let Ok(mut slot) = self.displaced.lock() {
+            *slot = Some(displaced);
+        }
+        Ok(())
+    }
+
+    /// Keep the version the publish displaced as a conflict copy when it is
+    /// not the one this save was merged with and its text differs from the
+    /// save's; otherwise drop it.
+    fn keep_displaced(
+        &self,
+        path: &Path,
+        new_body: &str,
+        stamp: &str,
+    ) -> Result<Option<(String, String)>, String> {
+        let displaced = self.displaced.lock().ok().and_then(|mut slot| slot.take());
+        let Some(crate::persist::Displaced::Aside(aside)) = displaced else {
+            return Ok(None);
+        };
+        let bytes = fs::read(&aside);
+        let unchanged = bytes.as_ref().is_ok_and(|bytes| {
+            Some(bytes) == self.expected.as_ref()
+                || frontmatter::parse_note(&String::from_utf8_lossy(bytes)).body == new_body
+        });
+        if bytes.is_err() || unchanged {
+            let _ = fs::remove_file(&aside);
+            return Ok(None);
+        }
+        let (copy, name) = conflict_copy_destination(path, stamp)?;
+        fs::rename(&aside, &copy).map_err(|error| {
+            format!(
+                "Cannot keep the version replaced on disk (left hidden beside the note): {error}"
+            )
+        })?;
+        let body =
+            frontmatter::parse_note(&String::from_utf8_lossy(&bytes.unwrap_or_default())).body;
+        Ok(Some((name, body)))
+    }
 }
 
 /// Save complete Markdown, as MCP clients send it: a leading frontmatter
 /// block is split off and merged with the keys already on disk. The callback
-/// runs exactly once with the final serialized note while the conflict lock is
-/// still held, immediately before the replacing write that it owns.
+/// runs with the final serialized note while the conflict lock is still held
+/// and owns the replacing write, which must go through `publish`. It runs again
+/// when `publish` finds the note changed on disk, with the note merged afresh.
 pub(crate) fn save_markdown_with_conflict_using<F>(
     forge_root: &Path,
     path: &Path,
@@ -586,7 +694,7 @@ pub(crate) fn save_markdown_with_conflict_using<F>(
     write: F,
 ) -> Result<SavedNote, String>
 where
-    F: FnOnce(&Path, &str) -> Result<(), String> + Send,
+    F: FnMut(&Path, &str, &NotePublish) -> Result<(), String> + Send,
 {
     let incoming = frontmatter::parse_note(markdown);
     save_parsed_with_conflict(forge_root, path, base_hash, incoming, None, write)
@@ -598,38 +706,67 @@ fn save_parsed_with_conflict<F>(
     base_hash: Option<&str>,
     incoming: frontmatter::ParsedNote,
     color: Option<&str>,
-    write: F,
+    mut write: F,
 ) -> Result<SavedNote, String>
 where
-    F: FnOnce(&Path, &str) -> Result<(), String> + Send,
+    F: FnMut(&Path, &str, &NotePublish) -> Result<(), String> + Send,
 {
     with_note_write_lock(forge_root, path, || {
         let stamp = chrono::Local::now().format("%Y-%m-%d %H%M").to_string();
-        let conflict = preserve_conflict_copy_unlocked(path, base_hash, &incoming.body, &stamp)?;
-        let existing = match fs::read_to_string(path) {
-            Ok(raw) => raw,
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => String::new(),
-            Err(error) => return Err(format!("Cannot read the existing note: {error}")),
-        };
-        let parsed_existing = frontmatter::parse_note(&existing);
-        // Keys the caller sent win; disk keys it did not mention are
-        // preserved, so external metadata still survives a round trip.
-        let mut merged_extra = parsed_existing.extra;
-        merged_extra.extend(incoming.extra);
-        let resolved_color = match color {
-            Some("") | Some("default") => None,
-            Some(value) => Some(value.to_string()),
-            None => incoming.color.or(parsed_existing.color),
-        };
-        let serialized =
-            frontmatter::serialize_note(resolved_color.as_deref(), &merged_extra, &incoming.body);
-        write(path, &serialized)?;
-        Ok(SavedNote {
-            conflict,
-            content_hash: sha256_hex(&frontmatter::parse_note(&serialized).body),
-        })
+        let mut conflicts = Vec::new();
+        let mut base = base_hash.map(str::to_owned);
+        for _ in 0..SAVE_ATTEMPTS {
+            // One read serves the conflict check, the merge and the recheck,
+            // so nothing written between them goes unseen.
+            let existing = read_existing_note(path)?;
+            conflicts.extend(preserve_conflict_of(
+                path,
+                existing.as_deref(),
+                base.as_deref(),
+                &incoming.body,
+                &stamp,
+            )?);
+            let parsed_existing = frontmatter::parse_note(existing.as_deref().unwrap_or(""));
+            // Keys the caller sent win; disk keys it did not mention are
+            // preserved, so external metadata still survives a round trip.
+            let mut merged_extra = parsed_existing.extra;
+            merged_extra.extend(incoming.extra.clone());
+            let resolved_color = match color {
+                Some("") | Some("default") => None,
+                Some(value) => Some(value.to_string()),
+                None => incoming.color.clone().or(parsed_existing.color),
+            };
+            let serialized = frontmatter::serialize_note(
+                resolved_color.as_deref(),
+                &merged_extra,
+                &incoming.body,
+            );
+            let publish = NotePublish::new(existing.as_deref());
+            match write(path, &serialized, &publish) {
+                Ok(()) => {
+                    conflicts.extend(publish.keep_displaced(path, &incoming.body, &stamp)?);
+                    return Ok(SavedNote {
+                        conflicts,
+                        content_hash: sha256_hex(&frontmatter::parse_note(&serialized).body),
+                    });
+                }
+                Err(error) if error == crate::persist::DESTINATION_CHANGED => {
+                    if existing.is_some() && !path.exists() {
+                        return Err(NOTE_VANISHED_DURING_SAVE.to_string());
+                    }
+                    // Whatever replaced the version just read is compared
+                    // against it, so the next pass keeps it as a copy.
+                    base = Some(sha256_hex(&parsed_existing.body));
+                }
+                Err(error) => return Err(error),
+            }
+        }
+        Err("The note kept changing on disk; your edit is not saved yet".to_string())
     })
 }
+
+const NOTE_VANISHED_DURING_SAVE: &str =
+    "The note was removed or renamed on disk while saving; your edit is not saved yet";
 
 /// Read, transform and replace a note inside the same file coordination and
 /// conflict lock every save takes, so the transform always sees the current
@@ -638,7 +775,7 @@ where
 /// the new raw file, or `None` when `rewrite` left it unchanged.
 pub(crate) fn rewrite_note_in_place<F>(path: &Path, rewrite: F) -> Result<Option<String>, String>
 where
-    F: FnOnce(&str) -> Option<String> + Send,
+    F: FnMut(&str) -> Option<String> + Send,
 {
     #[cfg(not(test))]
     let root = get_notes_dir()?;
@@ -650,19 +787,33 @@ where
 fn rewrite_note_in_forge<F>(
     forge_root: &Path,
     path: &Path,
-    rewrite: F,
+    mut rewrite: F,
 ) -> Result<Option<String>, String>
 where
-    F: FnOnce(&str) -> Option<String> + Send,
+    F: FnMut(&str) -> Option<String> + Send,
 {
     with_note_write_lock(forge_root, path, || {
-        let raw = fs::read_to_string(path)
-            .map_err(|error| format!("Cannot read the existing note: {error}"))?;
-        let Some(updated) = rewrite(&raw).filter(|updated| *updated != raw) else {
-            return Ok(None);
-        };
-        write_atomic(path, updated.as_bytes(), Some(0o600))?;
-        Ok(Some(updated))
+        for _ in 0..SAVE_ATTEMPTS {
+            let raw = fs::read_to_string(path)
+                .map_err(|error| format!("Cannot read the existing note: {error}"))?;
+            let Some(updated) = rewrite(&raw).filter(|updated| *updated != raw) else {
+                return Ok(None);
+            };
+            let publish = NotePublish::new(Some(&raw));
+            match publish.write(path, &updated) {
+                Ok(()) => {
+                    let stamp = chrono::Local::now().format("%Y-%m-%d %H%M").to_string();
+                    let body = frontmatter::parse_note(&updated).body;
+                    if let Some((copy, _)) = publish.keep_displaced(path, &body, &stamp)? {
+                        log::warn!("[notes] kept a version changed during a rewrite as {copy}");
+                    }
+                    return Ok(Some(updated));
+                }
+                Err(error) if error == crate::persist::DESTINATION_CHANGED => continue,
+                Err(error) => return Err(error),
+            }
+        }
+        Err("The note kept changing on disk".to_string())
     })
 }
 
@@ -1097,25 +1248,23 @@ pub(crate) fn write_note(
         &content,
         color.as_deref(),
     )?;
-    let conflict_copy = match saved.conflict {
-        Some((conflict_name, disk_body)) => {
-            if let Some(parent) = path.parent() {
-                // The copy is our own write — suppress the watcher echo.
-                recent.record(&parent.join(&conflict_name), &sha256_hex(&disk_body));
-            }
-            // Echo back the same folder-relative shape we were addressed with.
-            let rel = match filename.rsplit_once('/') {
-                Some((folder, _)) => format!("{}/{}", folder, conflict_name),
-                None => conflict_name,
-            };
-            index.update_note(
-                &crate::semantic::note_rel_path(&rel, is_daily, is_weekly),
-                &disk_body,
-            );
-            Some(rel)
+    let mut copies = Vec::new();
+    for (conflict_name, disk_body) in saved.conflicts {
+        if let Some(parent) = path.parent() {
+            // The copy is our own write — suppress the watcher echo.
+            recent.record(&parent.join(&conflict_name), &sha256_hex(&disk_body));
         }
-        None => None,
-    };
+        // Echo back the same folder-relative shape we were addressed with.
+        let rel = match filename.rsplit_once('/') {
+            Some((folder, _)) => format!("{}/{}", folder, conflict_name),
+            None => conflict_name,
+        };
+        index.update_note(
+            &crate::semantic::note_rel_path(&rel, is_daily, is_weekly),
+            &disk_body,
+        );
+        copies.push(rel);
+    }
 
     let content_hash = saved.content_hash;
     recent.record(&path, &content_hash);
@@ -1141,7 +1290,7 @@ pub(crate) fn write_note(
         },
         &crate::semantic::note_rel_path(&filename, is_daily, is_weekly),
     );
-    if let Some(rel) = conflict_copy.as_deref() {
+    for rel in &copies {
         crate::semantic::note_changed(&crate::semantic::note_rel_path(rel, is_daily, is_weekly));
         crate::search_index::note_changed(&crate::semantic::note_rel_path(
             rel, is_daily, is_weekly,
@@ -1154,7 +1303,8 @@ pub(crate) fn write_note(
 
     Ok(NoteWriteResult {
         content_hash,
-        conflict_copy,
+        // The frontend names one copy; the newest is the one it has not seen.
+        conflict_copy: copies.pop(),
     })
 }
 
@@ -2374,7 +2524,8 @@ mod tests {
         let (copy, _) =
             save_note_with_conflict_in(&base, &path, Some(&sha256_hex("")), "my text", None)
                 .unwrap()
-                .conflict
+                .conflicts
+                .pop()
                 .unwrap();
         assert_eq!(
             fs::read_to_string(base.join(copy)).unwrap(),
@@ -2481,9 +2632,13 @@ mod tests {
         fs::write(&path, "---\nkind: note\n---\nold body").unwrap();
 
         let content = "---\nkind: note\naliases:\n- x\n---\nnew body";
-        save_markdown_with_conflict_using(tmp.path(), &path, None, content, |path, serialized| {
-            write_atomic(path, serialized.as_bytes(), Some(0o600))
-        })
+        save_markdown_with_conflict_using(
+            tmp.path(),
+            &path,
+            None,
+            content,
+            |path, serialized, publish| publish.write(path, serialized),
+        )
         .unwrap();
 
         let written = fs::read_to_string(&path).unwrap();
@@ -2537,7 +2692,10 @@ mod tests {
             "fourth",
         ] {
             let saved = save_note_with_conflict(&path, Some(&base), body, None).unwrap();
-            assert!(saved.conflict.is_none(), "{body:?} conflicted with itself");
+            assert!(
+                saved.conflicts.is_empty(),
+                "{body:?} conflicted with itself"
+            );
             base = saved.content_hash;
         }
         assert_eq!(fs::read_dir(tmp.path()).unwrap().count(), 1);
@@ -2809,7 +2967,8 @@ mod tests {
                     barrier.wait();
                     save_note_with_conflict(&path, Some(&base), content, None)
                         .unwrap()
-                        .conflict
+                        .conflicts
+                        .pop()
                         .unwrap()
                         .0
                 }));
@@ -3208,6 +3367,119 @@ mod tests {
         assert!(is_valid_existing_note_ref("2026-01-01.md", true, false));
     }
 
+    fn files_in(dir: &Path) -> Vec<String> {
+        let mut names: Vec<String> = fs::read_dir(dir)
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
+            .collect();
+        names.sort();
+        names
+    }
+
+    #[test]
+    fn finding_5_an_external_edit_written_during_the_save_is_kept() {
+        let tmp = TempDir::new("late-update");
+        let path = tmp.path().join("note.md");
+        fs::write(&path, "base").unwrap();
+        let mut late = true;
+        let saved = save_markdown_with_conflict_using(
+            tmp.path(),
+            &path,
+            Some(&sha256_hex("base")),
+            "mine",
+            |path, text, publish| {
+                if std::mem::take(&mut late) {
+                    fs::write(path, "theirs").unwrap();
+                }
+                publish.write(path, text)
+            },
+        )
+        .unwrap();
+        assert_eq!(fs::read_to_string(&path).unwrap(), "mine");
+        let [(copy, body)] = saved.conflicts.as_slice() else {
+            panic!("expected one conflict copy, got {:?}", saved.conflicts);
+        };
+        assert_eq!(body, "theirs");
+        assert_eq!(fs::read_to_string(tmp.path().join(copy)).unwrap(), "theirs");
+        assert_eq!(files_in(tmp.path()).len(), 2);
+    }
+
+    #[test]
+    fn finding_5_an_external_edit_after_the_last_check_is_kept() {
+        for no_swap in [false, true] {
+            crate::persist::NO_SWAP.set(no_swap);
+            let tmp = TempDir::new("after-check");
+            let path = tmp.path().join("note.md");
+            fs::write(&path, "base").unwrap();
+            let saved = save_markdown_with_conflict_using(
+                tmp.path(),
+                &path,
+                Some(&sha256_hex("base")),
+                "mine",
+                |path, text, publish| {
+                    let displaced = crate::persist::write_atomic_guarded(
+                        path,
+                        Some(0o600),
+                        |file| {
+                            use std::io::Write;
+                            file.write_all(text.as_bytes()).map_err(|e| e.to_string())
+                        },
+                        || {
+                            fs::write(path, "theirs").unwrap();
+                            Ok(())
+                        },
+                    )?;
+                    *publish.displaced.lock().unwrap() = Some(displaced);
+                    Ok(())
+                },
+            )
+            .unwrap();
+            crate::persist::NO_SWAP.set(false);
+            assert_eq!(fs::read_to_string(&path).unwrap(), "mine");
+            let [(copy, _)] = saved.conflicts.as_slice() else {
+                panic!("no_swap={no_swap}: {:?}", saved.conflicts);
+            };
+            assert_eq!(fs::read_to_string(tmp.path().join(copy)).unwrap(), "theirs");
+            assert_eq!(files_in(tmp.path()).len(), 2, "no_swap={no_swap}");
+        }
+    }
+
+    #[test]
+    fn finding_5_an_unchanged_save_leaves_no_copy_or_hidden_file() {
+        let tmp = TempDir::new("guarded-clean");
+        let path = tmp.path().join("note.md");
+        fs::write(&path, "base").unwrap();
+        let saved =
+            save_note_with_conflict_in(tmp.path(), &path, Some(&sha256_hex("base")), "mine", None)
+                .unwrap();
+        assert!(saved.conflicts.is_empty());
+        assert_eq!(files_in(tmp.path()), ["note.md"]);
+        let fresh = tmp.path().join("new.md");
+        save_note_with_conflict_in(tmp.path(), &fresh, None, "new", None).unwrap();
+        assert_eq!(fs::read_to_string(fresh).unwrap(), "new");
+        assert_eq!(files_in(tmp.path()), ["new.md", "note.md"]);
+    }
+
+    #[test]
+    fn finding_5_a_note_removed_during_the_save_holds_the_edit() {
+        let tmp = TempDir::new("vanished");
+        let path = tmp.path().join("note.md");
+        fs::write(&path, "base").unwrap();
+        let error = save_markdown_with_conflict_using(
+            tmp.path(),
+            &path,
+            Some(&sha256_hex("base")),
+            "mine",
+            |path, text, publish| {
+                let _ = fs::remove_file(path);
+                publish.write(path, text)
+            },
+        )
+        .unwrap_err();
+        assert_eq!(error, NOTE_VANISHED_DURING_SAVE);
+        assert!(files_in(tmp.path()).is_empty());
+    }
+
     #[test]
     fn finding_9_no_letter_case_of_the_locked_suffix_addresses_the_ciphertext() {
         for alias in [
@@ -3479,7 +3751,8 @@ mod tests {
         let (conflict_name, disk_body) =
             save_note_with_conflict(&path, Some(&sha256_hex("saved")), "mine", None)
                 .unwrap()
-                .conflict
+                .conflicts
+                .pop()
                 .expect("external edit must create a conflict copy");
         assert_eq!(disk_body, "external");
         assert!(is_safe_filename(&conflict_name));

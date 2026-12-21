@@ -96,6 +96,7 @@ All notable changes to Moldavite are documented here.
 - On iPhone, Format and Insert no longer dismiss the keyboard, and the caret stays visible above the keyboard and formatting row.
 - On iPhone, Search results end at the keyboard, and Done on the keyboard no longer closes Search.
 - On iPhone and iPad, the iCloud waiting screen no longer sits under the status bar, and Larger Text no longer overflows the Index, Search or Home.
+- If a sync app or another program changes a note at the moment Moldavite saves it, both versions are kept: the other one as a conflict copy beside the note.
 
 ### Security
 

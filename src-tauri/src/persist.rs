@@ -223,7 +223,146 @@ where
         preserve_xattrs,
         write,
         before_rename,
+        false,
     )
+    .map(|_| ())
+}
+
+/// The error [`write_atomic_guarded`] returns when a file appeared at a path
+/// that was free when the save began.
+pub(crate) const DESTINATION_CHANGED: &str = "The file changed on disk during the save";
+
+/// What a guarded replace pushed out of its destination.
+#[derive(Debug, PartialEq)]
+pub(crate) enum Displaced {
+    /// The destination was free and the new file was created there.
+    Nothing,
+    /// The file the replace displaced, now at this hidden path beside it.
+    Aside(std::path::PathBuf),
+    /// The volume can neither swap nor link names, so the replaced file is gone.
+    Unknown,
+}
+
+/// [`write_atomic_checked`] that keeps whatever the final rename displaces.
+///
+/// `before_rename` can only see the destination before the rename; a writer
+/// outside the app's locks (a sync client, another app, a network share) can
+/// still replace it in between. Swapping the temp file with the destination
+/// in one call leaves exactly the displaced file under the temp name, so the
+/// caller can compare it and keep it rather than lose it. A free destination
+/// is claimed without replacing anything a writer created meanwhile.
+pub(crate) fn write_atomic_guarded<F>(
+    path: &Path,
+    mode: Option<u32>,
+    write: F,
+    before_rename: impl FnOnce() -> Result<(), String>,
+) -> Result<Displaced, String>
+where
+    F: FnOnce(&mut fs::File) -> Result<(), String>,
+{
+    write_atomic_created(
+        path,
+        mode,
+        created_time(path),
+        false,
+        write,
+        before_rename,
+        true,
+    )
+}
+
+#[cfg(test)]
+thread_local! {
+    pub(crate) static NO_SWAP: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// Exchange two existing names in one step.
+fn swap_names(a: &Path, b: &Path) -> std::io::Result<()> {
+    #[cfg(test)]
+    if NO_SWAP.get() {
+        return Err(std::io::ErrorKind::Unsupported.into());
+    }
+    #[cfg(any(target_os = "macos", target_os = "ios", target_os = "linux"))]
+    {
+        use std::os::unix::ffi::OsStrExt;
+        let c = |path: &Path| {
+            std::ffi::CString::new(path.as_os_str().as_bytes())
+                .map_err(|_| std::io::Error::from(std::io::ErrorKind::InvalidInput))
+        };
+        let (a, b) = (c(a)?, c(b)?);
+        // SAFETY: both pointers are NUL-terminated strings that outlive the call.
+        #[cfg(any(target_os = "macos", target_os = "ios"))]
+        let status = unsafe { libc::renamex_np(a.as_ptr(), b.as_ptr(), libc::RENAME_SWAP) };
+        // SAFETY: as above; AT_FDCWD resolves both relative to the working directory.
+        #[cfg(target_os = "linux")]
+        let status = unsafe {
+            libc::renameat2(
+                libc::AT_FDCWD,
+                a.as_ptr(),
+                libc::AT_FDCWD,
+                b.as_ptr(),
+                libc::RENAME_EXCHANGE,
+            )
+        };
+        if status == 0 {
+            Ok(())
+        } else {
+            Err(std::io::Error::last_os_error())
+        }
+    }
+    #[cfg(not(any(target_os = "macos", target_os = "ios", target_os = "linux")))]
+    {
+        let _ = (a, b);
+        Err(std::io::ErrorKind::Unsupported.into())
+    }
+}
+
+fn replace_keeping_displaced(
+    tmp: &Path,
+    path: &Path,
+    parent: &Path,
+    file_name: &str,
+) -> Result<Displaced, String> {
+    let fail = |e: std::io::Error| format!("Failed to write {file_name}: {e}");
+    match fs::symlink_metadata(path) {
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            return if move_new(tmp, path).map_err(fail)? {
+                Ok(Displaced::Nothing)
+            } else {
+                Err(DESTINATION_CHANGED.to_string())
+            };
+        }
+        Err(error) => return Err(fail(error)),
+        Ok(_) => {}
+    }
+    match swap_names(tmp, path) {
+        Ok(()) => return Ok(Displaced::Aside(tmp.to_path_buf())),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            return Err(DESTINATION_CHANGED.to_string())
+        }
+        Err(_) => {}
+    }
+    // No swap on this volume (FAT, some shares, Windows): a hard link still
+    // holds the file being replaced, short of a writer landing between the
+    // link and the rename.
+    let suffix = UnwrapErr(SysRng).next_u64();
+    let aside = parent.join(format!(".{file_name}.{suffix:016x}.displaced"));
+    let linked = hard_link(path, &aside).is_ok();
+    #[cfg(windows)]
+    let renamed = rename_with_retry(tmp, path);
+    #[cfg(not(windows))]
+    let renamed = fs::rename(tmp, path);
+    if let Err(error) = renamed {
+        if linked {
+            let _ = fs::remove_file(&aside);
+        }
+        return Err(fail(error));
+    }
+    Ok(if linked {
+        Displaced::Aside(aside)
+    } else {
+        Displaced::Unknown
+    })
 }
 
 fn created_time(path: &Path) -> Option<std::time::SystemTime> {
@@ -247,7 +386,9 @@ pub(crate) fn write_atomic_as(
         false,
         |file| file.write_all(contents).map_err(|e| e.to_string()),
         || Ok(()),
+        false,
     )
+    .map(|_| ())
 }
 
 fn write_atomic_created<F>(
@@ -257,7 +398,8 @@ fn write_atomic_created<F>(
     preserve_xattrs: bool,
     write: F,
     before_rename: impl FnOnce() -> Result<(), String>,
-) -> Result<(), String>
+    keep_displaced: bool,
+) -> Result<Displaced, String>
 where
     F: FnOnce(&mut fs::File) -> Result<(), String>,
 {
@@ -293,10 +435,16 @@ where
     })()
     .map_err(|e| format!("Failed to write {}: {}", path.display(), e));
     let result = result.and_then(|()| before_rename()).and_then(|()| {
+        if keep_displaced {
+            let displaced = replace_keeping_displaced(&tmp_path, path, parent, &file_name)?;
+            #[cfg(unix)]
+            sync_parent_dir(parent);
+            return Ok(displaced);
+        }
         #[cfg(windows)]
         {
             rename_with_retry(&tmp_path, path)
-                .map_err(|e| format!("Failed to write {}: {e}", path.display()))
+                .map_err(|e| format!("Failed to write {}: {e}", path.display()))?;
         }
         #[cfg(not(windows))]
         {
@@ -304,8 +452,8 @@ where
                 .map_err(|e| format!("Failed to write {}: {e}", path.display()))?;
             #[cfg(unix)]
             sync_parent_dir(parent);
-            Ok(())
         }
+        Ok(Displaced::Unknown)
     });
 
     if result.is_err() {

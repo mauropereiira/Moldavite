@@ -911,7 +911,7 @@ mod tests {
             &path,
             None,
             "B",
-            |path, text| {
+            |path, text, _| {
                 child = Some(
                     std::process::Command::new(std::env::current_exe().unwrap())
                         .args(["--exact", "commands::locking::tests::safety_process_lock_waits_for_mcp_publication"])
@@ -958,7 +958,7 @@ mod tests {
             &original,
             Some(&crate::commands::notes::sha256_hex("A")),
             "B",
-            |path, text| crate::persist::write_atomic(path, text.as_bytes(), Some(0o600)),
+            |path, text, _| crate::persist::write_atomic(path, text.as_bytes(), Some(0o600)),
         )
         .unwrap();
         let result = publish_locked(&original, &locked, &snapshot, "encrypted A");
