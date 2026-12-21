@@ -77,8 +77,15 @@ export function IconRail({ side = 'left' }: { side?: IconRailSide }) {
    * sheet and the click looks like it did nothing (#121).
    */
   const leaveSettings = () => setIsSettingsOpen(false);
-  const { activeOverlay, isSidebarHidden, isRightPanelHidden, toggleIndex, toggleAgenda } =
-    useOverlayStore();
+  const {
+    activeOverlay,
+    isSidebarHidden,
+    isRightPanelHidden,
+    foldedByWidth,
+    toggleIndex,
+    toggleAgenda,
+  } = useOverlayStore();
+  const isFolded = foldedByWidth !== null;
   const quickSwitcherOpen = useQuickSwitcherStore((state) => state.isOpen);
   const toggleQuickSwitcher = useQuickSwitcherStore((state) => state.toggle);
   const graphOpen = useGraphStore((state) => state.isOpen);
@@ -100,7 +107,7 @@ export function IconRail({ side = 'left' }: { side?: IconRailSide }) {
   const handleIndex = (event: MouseEvent<HTMLButtonElement>) => {
     if (indexMode === 'off') return;
     leaveSettings();
-    if (indexMode === 'overlay' && activeOverlay !== 'index') {
+    if ((indexMode === 'overlay' || isFolded) && activeOverlay !== 'index') {
       captureImpactOrigin(event.currentTarget);
     }
     toggleIndex(indexMode === 'pinned');
@@ -118,7 +125,7 @@ export function IconRail({ side = 'left' }: { side?: IconRailSide }) {
   const handleAgenda = (event: MouseEvent<HTMLButtonElement>) => {
     if (agendaMode === 'off') return;
     leaveSettings();
-    if (agendaMode === 'overlay' && activeOverlay !== 'agenda') {
+    if ((agendaMode === 'overlay' || isFolded) && activeOverlay !== 'agenda') {
       captureImpactOrigin(event.currentTarget);
     }
     toggleAgenda(agendaMode === 'pinned');

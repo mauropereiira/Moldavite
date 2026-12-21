@@ -43,7 +43,7 @@ export const useToastStore = create<ToastState>((set) => ({
 
   addToast: (type, message, duration, actions) => {
     const id = generateId();
-    const defaultDuration = type === 'success' ? 3000 : type === 'warning' ? 5000 : 4000;
+    const defaultDuration = type === 'success' ? 3000 : type === 'warning' ? 5000 : 8000;
 
     const toast: Toast = {
       id,

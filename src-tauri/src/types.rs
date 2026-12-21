@@ -173,9 +173,12 @@ pub(crate) struct ForgeInfo {
     pub(crate) is_active: bool,
 }
 
-#[derive(Debug, Serialize, Deserialize)]
+#[derive(Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct ImportResult {
+    pub(crate) weekly_notes: u32,
+    pub(crate) skipped: u32,
+    pub(crate) bytes: u64,
     pub(crate) daily_notes: u32,
     pub(crate) standalone_notes: u32,
     pub(crate) templates: u32,

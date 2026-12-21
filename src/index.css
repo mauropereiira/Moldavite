@@ -82,9 +82,10 @@
 
   /* TEXT - Ink on cream */
   --text-primary: #0e0d0a;
-  --text-secondary: rgba(14, 13, 10, 0.62);
-  --text-tertiary: rgba(14, 13, 10, 0.45);
-  --text-muted: rgba(14, 13, 10, 0.34);
+  --text-secondary: rgba(14, 13, 10, 0.71);
+  --text-tertiary: rgba(14, 13, 10, 0.64);
+  --text-muted: rgba(14, 13, 10, 0.59);
+  --text-faint: rgba(14, 13, 10, 0.34);
 
   /* ACCENT - rationed Moldavite green */
   --accent-primary: #2e5b3c;
@@ -118,11 +119,11 @@
   --syntax-highlight: rgba(176, 138, 42, 0.22);
 
   /* SEMANTIC */
-  --success: #3d7a52;
+  --success: #35704a;
   --success-muted: #e0f0e6;
   --error: #b03a1a;
   --error-muted: #fde8db;
-  --warning: #c9a227;
+  --warning: #806000;
   --warning-muted: #f7f0d8;
   --status-error: #b03a1a;
   --calendar-google: #4285f4;
@@ -251,8 +252,9 @@
 
   --text-primary: #f9f6ed;
   --text-secondary: rgba(249, 246, 237, 0.62);
-  --text-tertiary: rgba(249, 246, 237, 0.45);
-  --text-muted: rgba(249, 246, 237, 0.34);
+  --text-tertiary: rgba(249, 246, 237, 0.52);
+  --text-muted: rgba(249, 246, 237, 0.47);
+  --text-faint: rgba(249, 246, 237, 0.34);
   --welcome-star-opacity: 0.37;
   --welcome-background-star-opacity-min: 0.07;
   --welcome-constellation-star-opacity-min: 0.19;
@@ -278,11 +280,11 @@
   /* Semantic */
   --success: #5a9970;
   --success-muted: #152018;
-  --error: #b03a1a;
+  --error: #e2694a;
   --error-muted: #201510;
   --warning: #c9a227;
   --warning-muted: #201a10;
-  --status-error: #b03a1a;
+  --status-error: #e2694a;
 
   /* Interactive */
   --hover-overlay: rgba(249, 246, 237, 0.08);
@@ -336,9 +338,10 @@
   --border-muted: rgba(14, 23, 11, 0.08);
 
   --text-primary: #0e170b;
-  --text-secondary: rgba(14, 23, 11, 0.62);
-  --text-tertiary: rgba(14, 23, 11, 0.45);
-  --text-muted: rgba(14, 23, 11, 0.34);
+  --text-secondary: rgba(14, 23, 11, 0.74);
+  --text-tertiary: rgba(14, 23, 11, 0.67);
+  --text-muted: rgba(14, 23, 11, 0.62);
+  --text-faint: rgba(14, 23, 11, 0.34);
 
   --accent-primary: #4e591b;
   --accent-hover: #5f6a2d;
@@ -375,9 +378,10 @@
   --border-muted: rgba(227, 237, 224, 0.08);
 
   --text-primary: #e3ede0;
-  --text-secondary: rgba(227, 237, 224, 0.62);
-  --text-tertiary: rgba(227, 237, 224, 0.45);
-  --text-muted: rgba(227, 237, 224, 0.34);
+  --text-secondary: rgba(227, 237, 224, 0.64);
+  --text-tertiary: rgba(227, 237, 224, 0.57);
+  --text-muted: rgba(227, 237, 224, 0.52);
+  --text-faint: rgba(227, 237, 224, 0.34);
 
   --accent-primary: #acb880;
   --accent-hover: #bcc890;
@@ -414,9 +418,10 @@
   --border-muted: rgba(12, 21, 29, 0.08);
 
   --text-primary: #0c151d;
-  --text-secondary: rgba(12, 21, 29, 0.62);
-  --text-tertiary: rgba(12, 21, 29, 0.45);
-  --text-muted: rgba(12, 21, 29, 0.34);
+  --text-secondary: rgba(12, 21, 29, 0.74);
+  --text-tertiary: rgba(12, 21, 29, 0.67);
+  --text-muted: rgba(12, 21, 29, 0.62);
+  --text-faint: rgba(12, 21, 29, 0.34);
 
   --accent-primary: #235585;
   --accent-hover: #356697;
@@ -453,9 +458,10 @@
   --border-muted: rgba(224, 235, 245, 0.08);
 
   --text-primary: #e0ebf5;
-  --text-secondary: rgba(224, 235, 245, 0.62);
-  --text-tertiary: rgba(224, 235, 245, 0.45);
-  --text-muted: rgba(224, 235, 245, 0.34);
+  --text-secondary: rgba(224, 235, 245, 0.65);
+  --text-tertiary: rgba(224, 235, 245, 0.58);
+  --text-muted: rgba(224, 235, 245, 0.53);
+  --text-faint: rgba(224, 235, 245, 0.34);
 
   --accent-primary: #87b6e6;
   --accent-hover: #97c6f7;
@@ -492,9 +498,10 @@
   --border-muted: rgba(29, 16, 9, 0.08);
 
   --text-primary: #1d1009;
-  --text-secondary: rgba(29, 16, 9, 0.62);
-  --text-tertiary: rgba(29, 16, 9, 0.45);
-  --text-muted: rgba(29, 16, 9, 0.34);
+  --text-secondary: rgba(29, 16, 9, 0.74);
+  --text-tertiary: rgba(29, 16, 9, 0.67);
+  --text-muted: rgba(29, 16, 9, 0.62);
+  --text-faint: rgba(29, 16, 9, 0.34);
 
   --accent-primary: #86371d;
   --accent-hover: #99482f;
@@ -531,9 +538,10 @@
   --border-muted: rgba(246, 230, 222, 0.08);
 
   --text-primary: #f6e6de;
-  --text-secondary: rgba(246, 230, 222, 0.62);
-  --text-tertiary: rgba(246, 230, 222, 0.45);
-  --text-muted: rgba(246, 230, 222, 0.34);
+  --text-secondary: rgba(246, 230, 222, 0.64);
+  --text-tertiary: rgba(246, 230, 222, 0.57);
+  --text-muted: rgba(246, 230, 222, 0.52);
+  --text-faint: rgba(246, 230, 222, 0.34);
 
   --accent-primary: #ea9a81;
   --accent-hover: #fbaa90;
@@ -570,9 +578,10 @@
   --border-muted: rgba(26, 16, 24, 0.08);
 
   --text-primary: #1a1018;
-  --text-secondary: rgba(26, 16, 24, 0.62);
-  --text-tertiary: rgba(26, 16, 24, 0.45);
-  --text-muted: rgba(26, 16, 24, 0.34);
+  --text-secondary: rgba(26, 16, 24, 0.74);
+  --text-tertiary: rgba(26, 16, 24, 0.67);
+  --text-muted: rgba(26, 16, 24, 0.62);
+  --text-faint: rgba(26, 16, 24, 0.34);
 
   --accent-primary: #753a66;
   --accent-hover: #874b77;
@@ -609,9 +618,10 @@
   --border-muted: rgba(242, 229, 238, 0.08);
 
   --text-primary: #f2e5ee;
-  --text-secondary: rgba(242, 229, 238, 0.62);
-  --text-tertiary: rgba(242, 229, 238, 0.45);
-  --text-muted: rgba(242, 229, 238, 0.34);
+  --text-secondary: rgba(242, 229, 238, 0.64);
+  --text-tertiary: rgba(242, 229, 238, 0.57);
+  --text-muted: rgba(242, 229, 238, 0.52);
+  --text-faint: rgba(242, 229, 238, 0.34);
 
   --accent-primary: #d79bc5;
   --accent-hover: #e8abd5;
@@ -648,9 +658,10 @@
   --border-muted: rgba(17, 20, 24, 0.08);
 
   --text-primary: #111418;
-  --text-secondary: rgba(17, 20, 24, 0.62);
-  --text-tertiary: rgba(17, 20, 24, 0.45);
-  --text-muted: rgba(17, 20, 24, 0.34);
+  --text-secondary: rgba(17, 20, 24, 0.74);
+  --text-tertiary: rgba(17, 20, 24, 0.67);
+  --text-muted: rgba(17, 20, 24, 0.62);
+  --text-faint: rgba(17, 20, 24, 0.34);
 
   --accent-primary: #23272c;
   --accent-hover: #34383e;
@@ -687,9 +698,10 @@
   --border-muted: rgba(229, 234, 240, 0.08);
 
   --text-primary: #e5eaf0;
-  --text-secondary: rgba(229, 234, 240, 0.62);
-  --text-tertiary: rgba(229, 234, 240, 0.45);
-  --text-muted: rgba(229, 234, 240, 0.34);
+  --text-secondary: rgba(229, 234, 240, 0.64);
+  --text-tertiary: rgba(229, 234, 240, 0.57);
+  --text-muted: rgba(229, 234, 240, 0.52);
+  --text-faint: rgba(229, 234, 240, 0.34);
 
   --accent-primary: #ccd1d8;
   --accent-hover: #d9dee5;
@@ -726,9 +738,10 @@
   --border-muted: rgba(31, 19, 8, 0.08);
 
   --text-primary: #1f1308;
-  --text-secondary: rgba(31, 19, 8, 0.7);
-  --text-tertiary: rgba(31, 19, 8, 0.45);
-  --text-muted: rgba(31, 19, 8, 0.34);
+  --text-secondary: rgba(31, 19, 8, 0.75);
+  --text-tertiary: rgba(31, 19, 8, 0.68);
+  --text-muted: rgba(31, 19, 8, 0.63);
+  --text-faint: rgba(31, 19, 8, 0.34);
 
   --accent-primary: #9a3b10;
   --accent-hover: #ab4c21;
@@ -765,9 +778,10 @@
   --border-muted: rgba(243, 228, 203, 0.08);
 
   --text-primary: #f3e4cb;
-  --text-secondary: rgba(243, 228, 203, 0.62);
-  --text-tertiary: rgba(243, 228, 203, 0.45);
-  --text-muted: rgba(243, 228, 203, 0.34);
+  --text-secondary: rgba(243, 228, 203, 0.64);
+  --text-tertiary: rgba(243, 228, 203, 0.57);
+  --text-muted: rgba(243, 228, 203, 0.52);
+  --text-faint: rgba(243, 228, 203, 0.34);
 
   --accent-primary: #ee9550;
   --accent-hover: #fba562;
@@ -804,9 +818,10 @@
   --border-muted: rgba(26, 35, 30, 0.08);
 
   --text-primary: #1a231e;
-  --text-secondary: rgba(26, 35, 30, 0.7);
-  --text-tertiary: rgba(26, 35, 30, 0.45);
-  --text-muted: rgba(26, 35, 30, 0.34);
+  --text-secondary: rgba(26, 35, 30, 0.77);
+  --text-tertiary: rgba(26, 35, 30, 0.7);
+  --text-muted: rgba(26, 35, 30, 0.65);
+  --text-faint: rgba(26, 35, 30, 0.34);
 
   --accent-primary: #a8293d;
   --accent-hover: #b93a4e;
@@ -843,9 +858,10 @@
   --border-muted: rgba(244, 234, 217, 0.08);
 
   --text-primary: #f4ead9;
-  --text-secondary: rgba(244, 234, 217, 0.62);
-  --text-tertiary: rgba(244, 234, 217, 0.45);
-  --text-muted: rgba(244, 234, 217, 0.34);
+  --text-secondary: rgba(244, 234, 217, 0.63);
+  --text-tertiary: rgba(244, 234, 217, 0.56);
+  --text-muted: rgba(244, 234, 217, 0.51);
+  --text-faint: rgba(244, 234, 217, 0.34);
 
   --accent-primary: #f2b866;
   --accent-hover: #fbc87a;
@@ -913,6 +929,10 @@
 :root[data-theme='autumn'],
 :root[data-theme='winter'] {
   --bg-card: color-mix(in srgb, var(--bg-base) 40%, var(--bg-sidebar));
+  --border-control: color-mix(in srgb, var(--text-primary) 51%, transparent);
+  --scrollbar-thumb: color-mix(in srgb, var(--text-primary) 30%, transparent);
+  --scrollbar-thumb-hover: color-mix(in srgb, var(--text-primary) 51%, transparent);
+  color-scheme: light;
 }
 
 .dark,
@@ -924,6 +944,10 @@
 :root[data-theme='autumn'].dark,
 :root[data-theme='winter'].dark {
   --bg-card: var(--bg-elevated);
+  --border-control: color-mix(in srgb, var(--text-primary) 38%, transparent);
+  --scrollbar-thumb: color-mix(in srgb, var(--text-primary) 26%, transparent);
+  --scrollbar-thumb-hover: color-mix(in srgb, var(--text-primary) 38%, transparent);
+  color-scheme: dark;
 }
 
 /* BASE STYLES */
@@ -963,26 +987,6 @@ time,
 .no-select {
   -webkit-user-select: none;
   user-select: none;
-}
-
-/* SCROLLBAR - Minimal, precise */
-
-::-webkit-scrollbar {
-  width: 6px;
-  height: 6px;
-}
-
-::-webkit-scrollbar-track {
-  background: transparent;
-}
-
-::-webkit-scrollbar-thumb {
-  background-color: var(--border-default);
-  border-radius: var(--radius-sm);
-}
-
-::-webkit-scrollbar-thumb:hover {
-  background-color: var(--border-strong);
 }
 
 /* TYPOGRAPHY SYSTEM */
@@ -1072,7 +1076,7 @@ time,
   width: 5px;
   height: 5px;
   flex: none;
-  border-color: var(--text-muted);
+  border-color: var(--text-faint);
   border-style: solid;
   border-width: 0 1px 1px 0;
   transform: rotate(-45deg);
@@ -1093,6 +1097,11 @@ time,
 :is(h1, h2, h3).text-xl {
   font-family: var(--font-display);
   letter-spacing: -0.015em;
+}
+
+/* Tailwind's bare `rounded` is a literal 0.25rem and never reads the radius tokens. */
+.rounded {
+  border-radius: 0;
 }
 
 /* Letterspaced editorial labels deliberately keep their positive tracking. */
@@ -1140,7 +1149,8 @@ time,
 .btn-primary {
   background: transparent;
   color: var(--text-primary);
-  border-color: var(--border-default);
+  border-color: var(--text-primary);
+  font-weight: 600;
   transition:
     color var(--dur-micro) var(--ease-standard),
     border-color var(--dur-micro) var(--ease-standard),
@@ -1150,7 +1160,7 @@ time,
 
 .btn-primary:hover {
   background: var(--hover-overlay);
-  border-color: var(--border-strong);
+  border-color: var(--text-primary);
   color: var(--text-primary);
 }
 
@@ -1520,20 +1530,16 @@ time,
   font-size: 13px;
   padding: 6px 10px;
   border-radius: var(--radius-sm);
-  border: 1px solid var(--border-default);
+  border: 1px solid var(--border-control);
   background: var(--bg-elevated);
   color: var(--text-primary);
   transition: border-color var(--dur-micro) var(--ease-standard);
   width: 100%;
 }
 
-.input:hover {
-  border-color: var(--border-strong);
-}
-
+.input:hover,
 .input:focus {
-  outline: none;
-  border-color: var(--border-strong);
+  border-color: var(--text-primary);
 }
 
 .input::placeholder {
@@ -1549,7 +1555,7 @@ time,
 .search-input.search-input-polished,
 .tag-filter-input[type='text'] {
   border: 0;
-  border-bottom: 1px solid var(--border-default);
+  border-bottom: 1px solid var(--border-control);
   background: transparent;
   color: var(--text-primary);
   transition: border-color var(--dur-micro) var(--ease-standard);
@@ -2105,7 +2111,7 @@ html:not([data-platform='mobile'])
   height: 20px;
   flex-shrink: 0;
   background: transparent;
-  border: 1px solid var(--border-default);
+  border: 1px solid var(--border-control);
   border-radius: 0;
   transition:
     border-color var(--dur-micro) var(--ease-standard),
@@ -2161,7 +2167,7 @@ html:not([data-platform='mobile'])
   color: var(--text-primary);
   background: transparent !important;
   border: 0 !important;
-  border-bottom: 1px solid var(--border-default) !important;
+  border-bottom: 1px solid var(--border-control) !important;
   border-radius: 0 !important;
   box-shadow: none !important;
   transition: border-color var(--dur-micro) var(--ease-standard);
@@ -2170,6 +2176,11 @@ html:not([data-platform='mobile'])
 .settings-dialog select {
   max-width: 100%;
   padding: 6px 0;
+}
+
+select :is(option, optgroup) {
+  color: var(--text-primary);
+  background-color: var(--bg-elevated);
 }
 
 .settings-dialog :where(input:not([type='range']), select, textarea):focus,
@@ -2470,7 +2481,7 @@ html:not([data-platform='mobile'])
 :is(.tabs-menu-open, .tabs-menu-icon):focus-visible {
   color: var(--text-primary);
   background: var(--hover-overlay);
-  outline: none;
+  outline-offset: -2px;
 }
 
 /* Pin and close in the open note's top-right corner. */
@@ -2577,11 +2588,6 @@ html:not([data-platform='mobile'])
   text-underline-offset: 3px;
 }
 
-.dark .calendar-date-today {
-  background: transparent;
-  color: var(--text-primary);
-}
-
 .calendar-date-selected {
   background: var(--hover-overlay);
   color: var(--text-primary);
@@ -2612,7 +2618,7 @@ html:not([data-platform='mobile'])
 /* FOCUS STATES */
 
 .focus-ring:focus-visible {
-  outline: 1px solid var(--focus-ring);
+  outline: 2px solid var(--focus-ring);
   outline-offset: 2px;
 }
 
@@ -2799,7 +2805,7 @@ html.icon-rail-right {
   color: var(--text-primary);
 }
 
-/* Editor headings are always at least 16px, so the display face stays legible. */
+/* Headings scale with the note's font size and never drop below 16px, so the display face stays legible. */
 .tiptap h1,
 .tiptap h2,
 .tiptap h3,
@@ -2812,21 +2818,21 @@ html.icon-rail-right {
 }
 
 .tiptap h1 {
-  font-size: 28px;
+  font-size: 1.75em;
   letter-spacing: -0.02em;
   margin: 1.6em 0 0.5em;
   color: var(--syntax-h1);
 }
 
 .tiptap h2 {
-  font-size: 21px;
+  font-size: 1.3125em;
   letter-spacing: -0.015em;
   margin: 1.6em 0 0.5em;
   color: var(--syntax-h2);
 }
 
 .tiptap h3 {
-  font-size: 17px;
+  font-size: 1.125em;
   letter-spacing: -0.015em;
   margin: 1.6em 0 0.5em;
   color: var(--syntax-h3);
@@ -2835,7 +2841,7 @@ html.icon-rail-right {
 .tiptap h4,
 .tiptap h5,
 .tiptap h6 {
-  font-size: 16px;
+  font-size: max(16px, 1em);
   letter-spacing: -0.01em;
   margin: 1.4em 0 0.4em;
   color: var(--text-primary);
@@ -2856,7 +2862,7 @@ html.icon-rail-right {
 }
 
 .tiptap ul li::marker {
-  color: var(--text-muted);
+  color: var(--text-faint);
 }
 
 .tiptap ol {
@@ -2946,7 +2952,7 @@ html.icon-rail-right {
   height: 18px !important;
   min-width: 18px !important;
   min-height: 18px !important;
-  border: 1.5px solid var(--border-default) !important;
+  border: 1.5px solid var(--border-control) !important;
   background: transparent !important;
   background-color: transparent !important;
   cursor: pointer !important;
@@ -2957,14 +2963,18 @@ html.icon-rail-right {
   margin: 0 !important;
   padding: 0 !important;
   flex-shrink: 0 !important;
-  outline: none !important;
+}
+
+.tiptap input[type='checkbox']:focus-visible {
+  outline: 2px solid var(--focus-ring);
+  outline-offset: 2px;
 }
 
 .tiptap ul[data-type='taskList'] li[data-type='taskItem'] > label input[type='checkbox']:hover,
 .tiptap ul[data-type='taskList'] input[type='checkbox']:hover,
 .tiptap .task-item input[type='checkbox']:hover,
 .tiptap input[type='checkbox']:hover {
-  border-color: var(--border-strong) !important;
+  border-color: var(--text-primary) !important;
   transform: scale(1.05);
 }
 
@@ -3004,7 +3014,7 @@ html.icon-rail-right {
 .tiptap li[data-checked='true'] > div,
 .tiptap li[data-checked='true'] > div p,
 .tiptap li[data-checked='true'] > div span {
-  opacity: 0.5 !important;
+  color: var(--text-secondary) !important;
   text-decoration: line-through !important;
   text-decoration-color: var(--text-secondary) !important;
 }
@@ -3078,13 +3088,13 @@ html.icon-rail-right {
   padding: 0;
   border: none;
   color: var(--text-primary);
-  font-size: 0.875rem;
+  font-size: 0.875em;
 }
 
 /* Markdown the editor keeps as source: footnote definitions, <details>, comments. */
 .tiptap pre.raw-markdown {
   font-family: var(--font-mono);
-  font-size: 0.875rem;
+  font-size: 0.875em;
   white-space: pre-wrap;
   color: var(--text-secondary);
 }
@@ -3458,8 +3468,8 @@ wiki-link {
 .wn-caret {
   width: 6px;
   height: 6px;
-  border-right: 1px solid var(--text-muted);
-  border-bottom: 1px solid var(--text-muted);
+  border-right: 1px solid var(--text-faint);
+  border-bottom: 1px solid var(--text-faint);
   transform: rotate(45deg) translateY(-2px);
   transition: transform var(--dur-micro) var(--ease-standard);
 }
@@ -4362,7 +4372,7 @@ button[aria-expanded='true'] .wn-caret {
 /* The colour picker is an icon button everywhere else; in here it is a row like
    the others, so it needs the label the footer gives it and the swatch back. */
 .editor-footer-actions-menu .editor-footer-color .toolbar-button::after {
-  content: 'Colour';
+  content: 'Color';
 }
 
 .editor-footer-left {
@@ -4420,7 +4430,7 @@ button[aria-expanded='true'] .wn-caret {
 .tiptap a::after,
 .tiptap wiki-link::after {
   transform: scaleX(1);
-  opacity: 0.4;
+  opacity: 0.7;
   transition:
     opacity var(--dur-base) var(--ease-standard),
     transform var(--dur-base) var(--ease-standard);
@@ -4479,7 +4489,7 @@ button[aria-expanded='true'] .wn-caret {
   width: 14px;
   height: 14px;
   transform: translateX(-50%);
-  background-color: var(--text-muted);
+  background-color: var(--text-faint);
   -webkit-mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='1.5' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M5 19c0-7.5 5.2-12.6 14-14-1.1 8.6-6.4 14-14 14z'/%3E%3Cpath d='M5 19l8.5-8.5'/%3E%3C/svg%3E")
     center / contain no-repeat;
   mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='1.5' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M5 19c0-7.5 5.2-12.6 14-14-1.1 8.6-6.4 14-14 14z'/%3E%3Cpath d='M5 19l8.5-8.5'/%3E%3C/svg%3E")
@@ -4530,7 +4540,7 @@ button[aria-expanded='true'] .wn-caret {
 .welcome-leaf {
   --leaf-sway: 0px;
   position: absolute;
-  color: var(--text-muted);
+  color: var(--text-faint);
   opacity: 0.9;
   pointer-events: none;
   z-index: 0;
@@ -4592,7 +4602,7 @@ button[aria-expanded='true'] .wn-caret {
 .welcome-flake {
   --leaf-sway: 0px;
   position: absolute;
-  color: var(--text-muted);
+  color: var(--text-faint);
   opacity: 0.85;
   pointer-events: none;
   z-index: 0;
@@ -4680,7 +4690,7 @@ button[aria-expanded='true'] .wn-caret {
   width: 18px;
   height: 18px;
   margin: 0 auto 4px;
-  color: var(--text-muted);
+  color: var(--text-faint);
 }
 
 @keyframes welcome-glyph-in {
@@ -5113,8 +5123,8 @@ button[aria-expanded='true'] .wn-caret {
   width: 7px;
   height: 7px;
   margin-top: -4px;
-  border-right: 1px solid var(--text-muted);
-  border-bottom: 1px solid var(--text-muted);
+  border-right: 1px solid var(--text-faint);
+  border-bottom: 1px solid var(--text-faint);
   transform: rotate(45deg);
 }
 
@@ -5170,7 +5180,7 @@ button[aria-expanded='true'] .wn-caret {
 }
 
 .editor-footer-color .toolbar-button::after {
-  content: 'Colour';
+  content: 'Color';
 }
 
 /* A menu opened from the footer is a menu, not footer chrome: it drops the
@@ -5235,6 +5245,55 @@ button[aria-expanded='true'] .wn-caret {
 
   .welcome-constellation-star-twinkle {
     will-change: auto;
+  }
+}
+
+/* CONTRAST PREFERENCES
+   Forced colours replace every background, which erases anything drawn as a
+   masked fill and any state shown only by a fill. */
+
+@media (forced-colors: active) {
+  .mask-art,
+  .icon-rail-monogram,
+  .editor-index-trigger,
+  :root[data-theme='autumn'] .tiptap hr::after,
+  :root[data-theme='winter'] .tiptap hr::after {
+    forced-color-adjust: none;
+    background-color: CanvasText;
+  }
+
+  .tiptap input[type='checkbox']:checked,
+  .settings-toggle[aria-checked='true'] .settings-toggle-marker {
+    forced-color-adjust: none;
+    border-color: Highlight !important;
+    background-color: Highlight !important;
+  }
+
+  .tiptap input[type='checkbox']:checked::after {
+    border-color: HighlightText !important;
+  }
+
+  .note-card-active,
+  .sidebar-item-active,
+  .tab.active,
+  .quick-switcher-item-selected,
+  [role='option'][aria-selected='true'] {
+    outline: 1px solid Highlight;
+    outline-offset: -1px;
+  }
+}
+
+@media (prefers-contrast: more) {
+  /* Tripled so it outranks every preset block, the heaviest being `:root[data-theme].dark`. */
+  :root:root:root {
+    --text-secondary: var(--text-primary);
+    --text-tertiary: color-mix(in srgb, var(--text-primary) 90%, transparent);
+    --text-muted: color-mix(in srgb, var(--text-primary) 85%, transparent);
+    --text-faint: color-mix(in srgb, var(--text-primary) 60%, transparent);
+    --border-default: color-mix(in srgb, var(--text-primary) 45%, transparent);
+    --border-strong: color-mix(in srgb, var(--text-primary) 70%, transparent);
+    --border-muted: color-mix(in srgb, var(--text-primary) 30%, transparent);
+    --border-control: var(--text-primary);
   }
 }
 
@@ -5762,10 +5821,6 @@ button[aria-expanded='true'] .wn-caret {
   text-overflow: ellipsis;
 }
 
-.dark .quick-switcher-item-title {
-  color: var(--text-primary);
-}
-
 .quick-switcher-item-meta {
   font-size: 13px;
   color: var(--text-muted);
@@ -5776,10 +5831,6 @@ button[aria-expanded='true'] .wn-caret {
   color: var(--text-primary);
   font-weight: 600;
   text-decoration: underline;
-}
-
-.dark .quick-switcher-match {
-  color: var(--text-primary);
 }
 
 .quick-switcher-footer {
@@ -5848,6 +5899,7 @@ button[aria-expanded='true'] .wn-caret {
 
 .quick-switcher-item:hover .quick-switcher-pin,
 .quick-switcher-item-selected .quick-switcher-pin,
+.quick-switcher-pin:focus-visible,
 .quick-switcher-pin-active {
   opacity: 1;
 }
@@ -5872,11 +5924,6 @@ button[aria-expanded='true'] .wn-caret {
   color: var(--text-secondary);
 }
 
-.dark .quick-switcher-item-icon-command {
-  background: var(--bg-inset);
-  color: var(--text-secondary);
-}
-
 /* Visual Polish - Premium Micro-interactions */
 
 button,
@@ -5895,7 +5942,7 @@ select,
 
 /* One discoverable focus treatment across native and ARIA controls. */
 :focus-visible {
-  outline: 1px solid var(--focus-ring);
+  outline: 2px solid var(--focus-ring);
   outline-offset: 2px;
 }
 
@@ -5938,6 +5985,19 @@ select,
   pointer-events: none;
 }
 
+/* A destructive control stays red under the pointer. */
+:is(.btn-danger, .btn-danger-gradient, .settings-btn-danger, .toolbar-button-danger):not(
+    :disabled
+  ):not([aria-disabled='true']):hover {
+  color: var(--error) !important;
+  border-color: var(--error);
+}
+
+.settings-dialog
+  button.settings-toggle[aria-checked='true']:not(:disabled):not([aria-disabled='true']):hover {
+  background-color: color-mix(in srgb, var(--accent-primary) 26%, transparent) !important;
+}
+
 /* Enhanced Sidebar Items */
 .sidebar-item {
   position: relative;
@@ -5956,32 +6016,26 @@ select,
 }
 
 /* Input Field Polish */
-input[type='text'],
-input[type='search'],
-input[type='email'],
-input[type='password'],
-textarea {
-  border: 1px solid var(--border-default);
+:where(
+  input[type='text'],
+  input[type='search'],
+  input[type='email'],
+  input[type='password'],
+  textarea
+) {
+  border: 1px solid var(--border-control);
   background: var(--bg-base);
   transition: border-color var(--dur-micro) var(--ease-standard);
 }
 
-input[type='text']:hover,
-input[type='search']:hover,
-input[type='email']:hover,
-input[type='password']:hover,
-textarea:hover {
-  border-color: var(--border-strong);
-}
-
-input[type='text']:focus,
-input[type='search']:focus,
-input[type='email']:focus,
-input[type='password']:focus,
-textarea:focus {
-  border-color: var(--border-strong);
-  outline: 1px solid var(--focus-ring);
-  outline-offset: 2px;
+:where(
+  input[type='text'],
+  input[type='search'],
+  input[type='email'],
+  input[type='password'],
+  textarea
+):is(:hover, :focus) {
+  border-color: var(--text-primary);
 }
 
 button.editor-index-trigger:not(:disabled):hover {
@@ -6019,8 +6073,8 @@ button.editor-index-trigger:not(:disabled):hover {
 
 /* Smooth Scrollbar */
 ::-webkit-scrollbar {
-  width: 8px;
-  height: 8px;
+  width: 10px;
+  height: 10px;
 }
 
 ::-webkit-scrollbar-track {
@@ -6028,13 +6082,13 @@ button.editor-index-trigger:not(:disabled):hover {
 }
 
 ::-webkit-scrollbar-thumb {
-  background: var(--border-default);
+  background: var(--scrollbar-thumb);
   border: 2px solid transparent;
   background-clip: content-box;
 }
 
 ::-webkit-scrollbar-thumb:hover {
-  background: var(--border-strong);
+  background: var(--scrollbar-thumb-hover);
   background-clip: content-box;
 }
 
@@ -6055,7 +6109,7 @@ button.editor-index-trigger:not(:disabled):hover {
 }
 
 .scrollbar-on-hover:hover::-webkit-scrollbar-thumb {
-  background: var(--border-default);
+  background: var(--scrollbar-thumb);
   background-clip: content-box;
 }
 
@@ -6162,7 +6216,7 @@ button.editor-index-trigger:not(:disabled):hover {
 }
 
 [data-tooltip].icon-rail-button:focus-visible {
-  outline: 1px solid var(--focus-ring);
+  outline: 2px solid var(--focus-ring);
   outline-offset: -2px;
 }
 
@@ -6388,18 +6442,10 @@ button.editor-index-trigger:not(:disabled):hover {
   color: var(--text-primary);
 }
 
-.dark .slash-command-title {
-  color: var(--text-primary);
-}
-
 .slash-command-description {
   font-size: 12px;
   color: var(--text-secondary);
   margin-top: 1px;
-}
-
-.dark .slash-command-description {
-  color: var(--text-secondary);
 }
 
 /* Obsidian import wizard (Settings, Data). Theme tokens keep the lazy-loaded UI compact. */
@@ -6488,7 +6534,7 @@ button.editor-index-trigger:not(:disabled):hover {
   color: var(--text-primary);
   background: transparent;
   border: 0;
-  border-bottom: 1px solid var(--border-default);
+  border-bottom: 1px solid var(--border-control);
 }
 
 .obs-import-input.is-error {
@@ -6580,7 +6626,7 @@ button.editor-index-trigger:not(:disabled):hover {
   border-top: 1px solid var(--border-muted);
   color: var(--text-muted);
   font-family: var(--font-display);
-  font-size: 9px;
+  font-size: 10px;
   letter-spacing: 0.14em;
   line-height: 1.6;
   text-transform: uppercase;

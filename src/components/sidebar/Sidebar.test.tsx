@@ -92,7 +92,7 @@ describe('folder modals when the backend refuses', () => {
     const rejections = unhandledRejections();
     render(<Sidebar />);
     fireEvent.contextMenu(screen.getByText('Projects'));
-    fireEvent.click(screen.getByRole('button', { name: /Rename/ }));
+    fireEvent.click(screen.getByRole('menuitem', { name: /Rename/ }));
     fireEvent.change(screen.getByPlaceholderText('Folder name...'), {
       target: { value: 'Archive' },
     });
@@ -107,7 +107,7 @@ describe('folder modals when the backend refuses', () => {
     const rejections = unhandledRejections();
     render(<Sidebar />);
     fireEvent.contextMenu(screen.getByText('Projects'));
-    fireEvent.click(screen.getByRole('button', { name: /Delete/ }));
+    fireEvent.click(screen.getByRole('menuitem', { name: /Delete/ }));
     fireEvent.click(screen.getByRole('button', { name: 'Delete' }));
     await waitFor(() => expect(lastToast()).toMatchObject({ type: 'error' }));
     await settle();
@@ -141,7 +141,7 @@ describe('duplicating a note', () => {
     render(<Sidebar />);
 
     fireEvent.contextMenu(screen.getByText('Plan'));
-    fireEvent.click(screen.getByRole('button', { name: 'Duplicate' }));
+    fireEvent.click(screen.getByRole('menuitem', { name: 'Duplicate' }));
 
     await waitFor(() => expect(lastToast()).toMatchObject({ message: 'Note duplicated' }));
     expect(useNoteColorsStore.getState().colors['notes/Plan (copy).md']).toBe('cosmos');

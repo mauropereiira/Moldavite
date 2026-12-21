@@ -21,6 +21,9 @@ const LEFT_SIDEBAR_MIN = 200;
 const LEFT_SIDEBAR_MAX = 400;
 const RIGHT_PANEL_MIN = 250;
 const RIGHT_PANEL_MAX = 500;
+const LEFT_SIDEBAR_DEFAULT = 280;
+const RIGHT_PANEL_DEFAULT = 288;
+const RESIZE_KEY_STEP = 16;
 
 /**
  * The narrowest the editor may become before the pinned columns fold away.
@@ -46,7 +49,11 @@ export function Layout() {
     setRightPanelWidth,
   } = useSettingsStore();
   const isTimelineOpen = useTimelineStore((s) => s.isOpen);
-  const { activeOverlay, isSidebarHidden, isRightPanelHidden, closeOverlay } = useOverlayStore();
+  const { activeOverlay, isSidebarHidden, isRightPanelHidden, foldedByWidth, closeOverlay } =
+    useOverlayStore();
+  const isFolded = foldedByWidth !== null;
+  const indexSummoned = indexMode === 'overlay' || (indexMode === 'pinned' && isFolded);
+  const agendaSummoned = agendaMode === 'overlay' || (agendaMode === 'pinned' && isFolded);
 
   // On a phone the shell follows the visual viewport, so the software
   // keyboard shrinks it instead of covering the bottom of the editor; there
@@ -118,12 +125,12 @@ export function Layout() {
 
   useEffect(() => {
     if (
-      (activeOverlay === 'index' && indexMode !== 'overlay') ||
-      (activeOverlay === 'agenda' && agendaMode !== 'overlay')
+      (activeOverlay === 'index' && !indexSummoned) ||
+      (activeOverlay === 'agenda' && !agendaSummoned)
     ) {
       closeOverlay();
     }
-  }, [activeOverlay, agendaMode, closeOverlay, indexMode]);
+  }, [activeOverlay, agendaSummoned, closeOverlay, indexSummoned]);
 
   /**
    * Fold the pinned columns away once the window cannot hold them and a usable
@@ -183,9 +190,44 @@ export function Layout() {
     return () => document.documentElement.classList.remove('icon-rail-right');
   }, [railOnRight]);
 
+  const resizeByKey = (target: Exclude<ResizeTarget, null>) => (e: React.KeyboardEvent) => {
+    const [width, min, max, setWidth] =
+      target === 'left'
+        ? ([sidebarWidth, LEFT_SIDEBAR_MIN, LEFT_SIDEBAR_MAX, setSidebarWidth] as const)
+        : ([rightPanelWidth, RIGHT_PANEL_MIN, RIGHT_PANEL_MAX, setRightPanelWidth] as const);
+    // The same directions as a drag: the handle moves with the arrow.
+    const grows = (target === 'left') !== railOnRight ? 'ArrowRight' : 'ArrowLeft';
+    let next: number;
+    if (e.key === 'ArrowLeft' || e.key === 'ArrowRight') {
+      next = width + (e.key === grows ? RESIZE_KEY_STEP : -RESIZE_KEY_STEP);
+    } else if (e.key === 'Home') {
+      next = min;
+    } else if (e.key === 'End') {
+      next = max;
+    } else {
+      return;
+    }
+    e.preventDefault();
+    setWidth(Math.min(max, Math.max(min, next)));
+  };
+
+  const resetWidth = (target: Exclude<ResizeTarget, null>) => () =>
+    target === 'left'
+      ? setSidebarWidth(LEFT_SIDEBAR_DEFAULT)
+      : setRightPanelWidth(RIGHT_PANEL_DEFAULT);
+
   const resizeHandles = (target: Exclude<ResizeTarget, null>, edge: 'left' | 'right') => (
     <>
       <div
+        role="separator"
+        aria-orientation="vertical"
+        aria-label={target === 'left' ? 'Resize Index' : 'Resize Agenda'}
+        aria-valuenow={target === 'left' ? sidebarWidth : rightPanelWidth}
+        aria-valuemin={target === 'left' ? LEFT_SIDEBAR_MIN : RIGHT_PANEL_MIN}
+        aria-valuemax={target === 'left' ? LEFT_SIDEBAR_MAX : RIGHT_PANEL_MAX}
+        tabIndex={0}
+        onKeyDown={resizeByKey(target)}
+        onDoubleClick={resetWidth(target)}
         className={`absolute top-0 ${edge === 'left' ? 'left-0' : 'right-0'} w-1 h-full cursor-col-resize z-10 transition-colors`}
         style={{
           transitionDuration: 'var(--duration-fast)',
@@ -206,6 +248,7 @@ export function Layout() {
         className={`absolute top-0 ${edge === 'left' ? 'left-0' : 'right-0'} w-2 h-full cursor-col-resize z-10`}
         style={{ transform: `translateX(${edge === 'left' ? '-50%' : '50%'})` }}
         onMouseDown={handleMouseDown(target)}
+        onDoubleClick={resetWidth(target)}
         onMouseEnter={() => setIsHovering(target)}
         onMouseLeave={() => setIsHovering(null)}
       />
@@ -291,11 +334,11 @@ export function Layout() {
           {railOnRight ? sidebarColumn : rightPanelColumn}
 
           <IndexOverlay
-            isOpen={activeOverlay === 'index' && indexMode === 'overlay'}
+            isOpen={activeOverlay === 'index' && indexSummoned}
             onClose={closeOverlay}
           />
           <AgendaOverlay
-            isOpen={activeOverlay === 'agenda' && agendaMode === 'overlay'}
+            isOpen={activeOverlay === 'agenda' && agendaSummoned}
             onClose={closeOverlay}
           />
           {isMobile && (

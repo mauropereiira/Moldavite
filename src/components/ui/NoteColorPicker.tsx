@@ -3,34 +3,41 @@ import { Palette, Check } from 'lucide-react';
 import { applyImpactOrigin, captureImpactOrigin } from '@/lib/impactOrigin';
 import { useCloseMenus } from './Dropdown';
 
-// Moldavite-inspired color palette - crystal greens, cosmic golds, earth tones
+/**
+ * Each colour is a hue, not a finished background: the page is that hue washed
+ * into the current theme's paper, so a tinted note belongs to whichever preset
+ * and mode is showing instead of staying a cream page inside a blue app.
+ */
 export const NOTE_COLORS = [
-  { id: 'default', name: 'Default', light: 'transparent', dark: 'transparent' },
-  // Moldavite crystal greens
-  { id: 'crystal', name: 'Crystal', light: '#e8f0ec', dark: '#1a2a22' },
-  { id: 'moss', name: 'Moss', light: '#e6f0e8', dark: '#1c2a1e' },
-  { id: 'fern', name: 'Fern', light: '#e4efe8', dark: '#1e2c20' },
-  { id: 'forest', name: 'Forest', light: '#e2ede6', dark: '#1a2820' },
-  // Cosmic gold/amber tones
-  { id: 'amber', name: 'Amber', light: '#f4f0e4', dark: '#2a2618' },
-  { id: 'gold', name: 'Gold', light: '#f6f2e6', dark: '#2c281a' },
-  { id: 'honey', name: 'Honey', light: '#f5f0e2', dark: '#2e2a1c' },
-  { id: 'bronze', name: 'Bronze', light: '#f2ece2', dark: '#2a2620' },
-  // Earth tones (Bohemian origin)
-  { id: 'earth', name: 'Earth', light: '#f0ebe6', dark: '#2a2622' },
-  { id: 'stone', name: 'Stone', light: '#eeebe8', dark: '#282624' },
-  { id: 'clay', name: 'Clay', light: '#f0e8e4', dark: '#2c2824' },
-  // Cosmic/space tones
-  { id: 'cosmos', name: 'Cosmos', light: '#e8eaf0', dark: '#1e2028' },
-  { id: 'nebula', name: 'Nebula', light: '#eae8f0', dark: '#22202a' },
-  { id: 'midnight', name: 'Midnight', light: '#e6e8ec', dark: '#1a1c22' },
+  { id: 'default', name: 'Default', tint: null },
+  { id: 'crystal', name: 'Crystal', tint: '#459a99' },
+  { id: 'moss', name: 'Moss', tint: '#459a80' },
+  { id: 'fern', name: 'Fern', tint: '#459d87' },
+  { id: 'forest', name: 'Forest', tint: '#328b80' },
+  { id: 'amber', name: 'Amber', tint: '#9c8e61' },
+  { id: 'gold', name: 'Gold', tint: '#a99a6e' },
+  { id: 'honey', name: 'Honey', tint: '#ac9a67' },
+  { id: 'bronze', name: 'Bronze', tint: '#968174' },
+  { id: 'earth', name: 'Earth', tint: '#907e87' },
+  { id: 'stone', name: 'Stone', tint: '#837e93' },
+  { id: 'clay', name: 'Clay', tint: '#967b87' },
+  { id: 'cosmos', name: 'Cosmos', tint: '#5168b9' },
+  { id: 'nebula', name: 'Nebula', tint: '#6462bf' },
+  { id: 'midnight', name: 'Midnight', tint: '#3e5599' },
 ] as const;
+
+const TINT_STRENGTH = 14;
+
+function tinted(tint: string): string {
+  return `color-mix(in srgb, ${tint} ${TINT_STRENGTH}%, var(--bg-editor))`;
+}
 
 export type NoteColorId = (typeof NOTE_COLORS)[number]['id'];
 
 interface NoteColorPickerProps {
   currentColorId: NoteColorId;
   onColorChange: (colorId: NoteColorId) => void;
+  /** Unused: a colour now follows the theme by itself. Kept for existing callers. */
   isDark?: boolean;
   openDirection?: 'up' | 'down';
 }
@@ -38,7 +45,6 @@ interface NoteColorPickerProps {
 export function NoteColorPicker({
   currentColorId,
   onColorChange,
-  isDark = false,
   openDirection = 'down',
 }: NoteColorPickerProps) {
   const [isOpen, setIsOpen] = useState(false);
@@ -83,8 +89,8 @@ export function NoteColorPicker({
           setIsOpen(!isOpen);
         }}
         className="toolbar-button"
-        title="Note background colour"
-        aria-label="Change note background colour"
+        title="Note background color"
+        aria-label="Change note background color"
         aria-expanded={isOpen}
       >
         <Palette className="w-4 h-4" />
@@ -104,9 +110,8 @@ export function NoteColorPicker({
 
           <div className="grid grid-cols-5 gap-1.5">
             {NOTE_COLORS.map((color) => {
-              const bgColor = isDark ? color.dark : color.light;
               const isSelected = currentColorId === color.id;
-              const isDefault = color.id === 'default';
+              const isDefault = color.tint === null;
 
               return (
                 <button
@@ -122,7 +127,7 @@ export function NoteColorPicker({
                     border: isSelected
                       ? '2px solid var(--accent-primary)'
                       : '1px solid var(--border-default)',
-                    backgroundColor: isDefault ? 'var(--bg-inset)' : bgColor,
+                    backgroundColor: isDefault ? 'var(--bg-inset)' : tinted(color.tint),
                   }}
                   title={color.name}
                   aria-label={color.name}
@@ -157,8 +162,10 @@ export function NoteColorPicker({
   );
 }
 
-export function getNoteBackgroundColor(colorId: NoteColorId, isDark: boolean): string | undefined {
+export function getNoteBackgroundColor(
+  colorId: NoteColorId,
+  _isDark?: boolean
+): string | undefined {
   const color = NOTE_COLORS.find((c) => c.id === colorId);
-  if (!color || color.id === 'default') return undefined;
-  return isDark ? color.dark : color.light;
+  return color?.tint ? tinted(color.tint) : undefined;
 }

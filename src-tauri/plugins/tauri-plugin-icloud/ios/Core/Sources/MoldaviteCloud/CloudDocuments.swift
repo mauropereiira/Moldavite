@@ -125,12 +125,25 @@ public final class CloudDocuments {
         return url
     }
 
+    /// `resolvingSymlinksInPath` drops `/private` from `root`, while iOS can
+    /// report the same container as `/private/var/...`.
+    static func withoutPrivatePrefix(_ path: String) -> String {
+        path.hasPrefix("/private/") ? String(path.dropFirst("/private".count)) : path
+    }
+
     public func relativePath(for url: URL) -> String? {
-        let prefix = root.path + "/"
-        guard url.isFileURL, url.path.hasPrefix(prefix) else { return nil }
-        let path = String(url.path.dropFirst(prefix.count))
+        let prefix = Self.withoutPrivatePrefix(root.path) + "/"
+        let full = Self.withoutPrivatePrefix(url.path)
+        guard url.isFileURL, full.hasPrefix(prefix) else { return nil }
+        let path = String(full.dropFirst(prefix.count))
         guard (try? self.url(for: path)) != nil else { return nil }
         return path
+    }
+
+    public func metadataPredicate() -> NSPredicate {
+        let path = Self.withoutPrivatePrefix(root.path) + "/"
+        return NSPredicate(format: "%K BEGINSWITH %@ OR %K BEGINSWITH %@",
+                           NSMetadataItemPathKey, path, NSMetadataItemPathKey, "/private" + path)
     }
 
     public func item(at path: String) throws -> CloudItem {
