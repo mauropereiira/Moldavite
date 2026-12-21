@@ -19,8 +19,9 @@ use base64::{
     engine::general_purpose::{STANDARD as BASE64, STANDARD_NO_PAD as SALT_BASE64},
     Engine,
 };
-use rand::rngs::OsRng;
-use rand::RngCore;
+use rand::rand_core::UnwrapErr;
+use rand::rngs::SysRng;
+use rand::Rng;
 use std::ops::Range;
 use zeroize::{Zeroize, Zeroizing};
 
@@ -80,7 +81,7 @@ fn hardened_argon2_v3() -> Argon2<'static> {
 
 fn generate_salt() -> String {
     let mut salt = [0u8; SALT_LENGTH];
-    OsRng.fill_bytes(&mut salt);
+    UnwrapErr(SysRng).fill_bytes(&mut salt);
     SALT_BASE64.encode(salt)
 }
 
@@ -120,7 +121,7 @@ fn encrypt_payload(
     let cipher = cipher_from_password(password, &decode_salt(&salt)?, argon2)?;
 
     let mut nonce_bytes = [0u8; NONCE_LENGTH];
-    rand::Rng::fill(&mut OsRng, &mut nonce_bytes);
+    UnwrapErr(SysRng).fill_bytes(&mut nonce_bytes);
     let nonce = gcm_nonce(&nonce_bytes)?;
     let ciphertext = cipher
         .encrypt(
@@ -308,7 +309,7 @@ pub fn encrypt_content_in_place(
     let salt = generate_salt();
     let cipher = cipher_from_password(password, &decode_salt(&salt)?, &legacy_argon2())?;
     let mut nonce_bytes = [0u8; NONCE_LENGTH];
-    rand::Rng::fill(&mut OsRng, &mut nonce_bytes);
+    UnwrapErr(SysRng).fill_bytes(&mut nonce_bytes);
     let body = &mut buf[SEALED_PREFIX_LEN..total];
     let tag = cipher
         .encrypt_inout_detached(gcm_nonce(&nonce_bytes)?, &[], (&mut body[..len]).into())

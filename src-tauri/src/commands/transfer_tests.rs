@@ -857,7 +857,7 @@ fn mobile_backup_peak_memory() {
                 break;
             }
             let len = remaining.min(chunk.len());
-            rand::Rng::fill(&mut rand::thread_rng(), &mut chunk[..len]);
+            rand::fill(&mut chunk[..len]);
             fs::write(source.join(format!("images/{index}.png")), &chunk[..len]).unwrap();
             remaining -= len;
         }
@@ -1120,7 +1120,7 @@ fn backup_format_matches_the_original_code_path_both_ways() {
     scaffold(&source);
     fs::write(source.join("notes/one.md"), "one").unwrap();
     let mut image = vec![0u8; 70_001];
-    rand::Rng::fill(&mut rand::thread_rng(), &mut image[..]);
+    rand::fill(&mut image[..]);
     fs::write(source.join("images/noise.png"), &image).unwrap();
     let mut expected_zip = Vec::new();
     write_archive(std::io::Cursor::new(&mut expected_zip), &source).unwrap();

@@ -1103,7 +1103,7 @@ fn create_import_staging_dir(notes_dir: &Path) -> Result<PathBuf, String> {
         .unwrap_or("forge");
 
     for _ in 0..32 {
-        let suffix = rand::RngCore::next_u64(&mut rand::rngs::OsRng);
+        let suffix = rand::Rng::next_u64(&mut rand::rand_core::UnwrapErr(rand::rngs::SysRng));
         let path = parent.join(format!(".{forge_name}.moldavite-import-{suffix:016x}.tmp"));
         // Only the Unix branch mutates this, so on Windows `mut` is unused and
         // `-D warnings` fails the build there. Windows inherits the parent
