@@ -229,6 +229,40 @@ mod tests {
     }
 
     #[test]
+    fn safety_mcp_create_and_append_recheck_after_a_lock() {
+        let root = temp_forge("locked-during-write");
+        let ctx = ToolContext::new(root.clone(), true, false);
+        let held = crate::commands::notes::conflict_copy_lock().lock().unwrap();
+        let create = ctx.clone();
+        let creating = std::thread::spawn(move || {
+            create.call("create_note", &json!({"path":"notes/a.md","content":"new"}))
+        });
+        let appending = std::thread::spawn(move || {
+            ctx.call(
+                "append_to_daily_note",
+                &json!({"date":"2026-07-12","content":"more"}),
+            )
+        });
+        std::thread::sleep(std::time::Duration::from_millis(150));
+        let paths = ["notes/a.md", "daily/2026-07-12.md"];
+        for path in paths {
+            fs::write(root.join(format!("{path}.locked")), "ciphertext").unwrap();
+        }
+        drop(held);
+        let results = [creating.join().unwrap(), appending.join().unwrap()];
+        let plaintext = paths.map(|path| root.join(path).is_file());
+        fs::remove_dir_all(root).unwrap();
+        assert_eq!(plaintext, [false, false]);
+        for response in results {
+            assert_eq!(response["isError"], true, "{response}");
+            assert!(response["content"][0]["text"]
+                .as_str()
+                .unwrap()
+                .contains("locked"));
+        }
+    }
+
+    #[test]
     fn interrupted_lock_plaintext_is_not_returned_by_mcp_backlinks() {
         let root = temp_forge("interrupted-lock");
         fs::write(root.join("notes/target.md"), "# Target").unwrap();

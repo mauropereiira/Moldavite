@@ -21,6 +21,30 @@ use regex::Regex;
 use crate::paths::{ensure_trash_dir, get_config_path, get_trash_metadata_path};
 use crate::types::{AppConfig, TrashMetadata};
 
+/// Take inside file coordination, before the conflict-copy mutex. The app and
+/// MCP must keep locking the same inode, even across a note's atomic replacement.
+pub(crate) fn lock_forge(forge_root: &Path) -> Result<fs::File, String> {
+    #[cfg(not(test))]
+    let dir = dirs::data_dir()
+        .ok_or("Cannot find app data for the Forge lock")?
+        .join("Moldavite")
+        .join("locks");
+    #[cfg(test)]
+    let dir = std::env::temp_dir().join("moldavite-test-locks");
+
+    fs::create_dir_all(&dir).map_err(|e| format!("Cannot create the Forge lock directory: {e}"))?;
+    let file = OpenOptions::new()
+        .read(true)
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .open(dir.join(crate::search_index::forge_id(forge_root)))
+        .map_err(|e| format!("Cannot open the Forge lock: {e}"))?;
+    file.lock()
+        .map_err(|e| format!("Cannot lock the Forge: {e}"))?;
+    Ok(file)
+}
+
 lazy_static! {
     /// Matches a trailing " (N)" counter on a name.
     static ref COUNTER_SUFFIX_RE: Regex = Regex::new(r"^(.+) \((\d+)\)$").unwrap();

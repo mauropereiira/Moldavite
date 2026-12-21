@@ -6,7 +6,7 @@ authors = ["Mauro Pereira"]
 license = "MIT"
 repository = "https://github.com/mauropereiira/Moldavite"
 edition = "2021"
-rust-version = "1.88"
+rust-version = "1.89"
 
 [lib]
 name = "moldavite_lib"

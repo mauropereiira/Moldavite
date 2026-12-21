@@ -188,8 +188,7 @@ pub(crate) fn lock_note_in(
             Access::write(&locked_path),
         ],
         || {
-            // Saves hold this inside their own transaction; Linux and Windows
-            // have no file coordinator to keep a save and a lock apart.
+            let _forge = crate::persist::lock_forge(forge_root)?;
             let _guard = crate::commands::notes::conflict_copy_lock()
                 .lock()
                 .map_err(|_| "Conflict-copy lock poisoned".to_string())?;
@@ -284,6 +283,7 @@ pub(crate) fn unlock_note_in(
     validate_path_within_base(&original_path, &dir).map_err(|_| "Invalid note path".to_string())?;
     let access = [Access::read(&locked_path), Access::deleting(&original_path)];
     let (content, twin) = note_file_access::transaction(&access, || {
+        let _forge = crate::persist::lock_forge(forge_root)?;
         if !locked_path.exists() {
             return Err("Locked note not found".to_string());
         }
@@ -397,6 +397,7 @@ fn permanently_unlock_note_in(
             Access::write(&original_path),
         ],
         || {
+            let _forge = crate::persist::lock_forge(forge_root)?;
             if !locked_path.exists() {
                 return Err("Locked note not found".to_string());
             }
@@ -509,6 +510,72 @@ mod tests {
     use std::time::{SystemTime, UNIX_EPOCH};
 
     #[test]
+    fn safety_process_lock_waits_for_mcp_publication() {
+        use std::time::{Duration, Instant};
+
+        const CHILD: &str = "MOLDAVITE_LOCK_TEST_FORGE";
+        const NOTE: &str = "Projects/notes/plan.md";
+        if let Some(root) = std::env::var_os(CHILD) {
+            let root = PathBuf::from(root);
+            fs::write(root.join("ready"), "").unwrap();
+            lock_note_in(
+                &root,
+                NOTE.into(),
+                PAIR_PASSWORD.into(),
+                false,
+                false,
+                &BacklinksIndex::new(),
+            )
+            .unwrap();
+            return;
+        }
+
+        let root = temp_forge("process");
+        let path = root.join("notes").join(NOTE);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(&path, "A").unwrap();
+        let mut child = None;
+        crate::commands::notes::save_markdown_with_conflict_using(
+            &root,
+            &path,
+            None,
+            "B",
+            |path, text| {
+                child = Some(
+                    std::process::Command::new(std::env::current_exe().unwrap())
+                        .args(["--exact", "commands::locking::tests::safety_process_lock_waits_for_mcp_publication"])
+                        .env(CHILD, &root)
+                        .spawn()
+                        .unwrap(),
+                );
+                let start = Instant::now();
+                while !root.join("ready").is_file() {
+                    if start.elapsed() > Duration::from_secs(20) {
+                        return Err("Lock process did not start".into());
+                    }
+                    std::thread::sleep(Duration::from_millis(10));
+                }
+                let start = Instant::now();
+                while child.as_mut().unwrap().try_wait().unwrap().is_none()
+                    && start.elapsed() < Duration::from_secs(3)
+                {
+                    std::thread::sleep(Duration::from_millis(20));
+                }
+                crate::persist::write_atomic(path, text.as_bytes(), Some(0o600))
+            },
+        )
+        .unwrap();
+        let status = child.unwrap().wait().unwrap();
+        let locked = !path.is_file();
+        let result = status
+            .success()
+            .then(|| unlock_pair(&root, NOTE, false, false));
+        fs::remove_dir_all(root).unwrap();
+        assert!(locked, "the concurrent save left plaintext on disk");
+        assert_eq!(result.unwrap().content, "B");
+    }
+
+    #[test]
     fn safety_lock_keeps_an_edit_saved_during_encryption() {
         let root = temp_forge("edit");
         let original = root.join("notes/plan.md");
@@ -516,6 +583,7 @@ mod tests {
         fs::write(&original, "A").unwrap();
         let snapshot = fs::read_to_string(&original).unwrap();
         crate::commands::notes::save_markdown_with_conflict_using(
+            &root,
             &original,
             Some(&crate::commands::notes::sha256_hex("A")),
             "B",

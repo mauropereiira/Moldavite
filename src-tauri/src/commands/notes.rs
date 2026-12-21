@@ -373,21 +373,6 @@ pub(crate) struct SavedNote {
 ///
 /// `body` is the note body only, as the editor holds it: a leading `---` block
 /// in it is a horizontal rule and text, never frontmatter.
-pub(crate) fn save_note_with_conflict(
-    path: &Path,
-    base_hash: Option<&str>,
-    body: &str,
-    color: Option<&str>,
-) -> Result<SavedNote, String> {
-    let incoming = frontmatter::ParsedNote {
-        body: body.to_string(),
-        ..Default::default()
-    };
-    save_parsed_with_conflict(path, base_hash, incoming, color, |path, serialized| {
-        write_atomic(path, serialized.as_bytes(), Some(0o600))
-    })
-}
-
 fn save_note_with_conflict_in(
     base: &Path,
     path: &Path,
@@ -396,7 +381,19 @@ fn save_note_with_conflict_in(
     color: Option<&str>,
 ) -> Result<SavedNote, String> {
     validate_path_within_base(path, base).map_err(|_| "Invalid note path".to_string())?;
-    save_note_with_conflict(path, base_hash, body, color)
+    let forge_root = base.parent().ok_or("Invalid note directory")?;
+    let incoming = frontmatter::ParsedNote {
+        body: body.to_string(),
+        ..Default::default()
+    };
+    save_parsed_with_conflict(
+        forge_root,
+        path,
+        base_hash,
+        incoming,
+        color,
+        |path, serialized| write_atomic(path, serialized.as_bytes(), Some(0o600)),
+    )
 }
 
 /// Save complete Markdown, as MCP clients send it: a leading frontmatter
@@ -404,6 +401,7 @@ fn save_note_with_conflict_in(
 /// runs exactly once with the final serialized note while the conflict lock is
 /// still held, immediately before the replacing write that it owns.
 pub(crate) fn save_markdown_with_conflict_using<F>(
+    forge_root: &Path,
     path: &Path,
     base_hash: Option<&str>,
     markdown: &str,
@@ -413,10 +411,11 @@ where
     F: FnOnce(&Path, &str) -> Result<(), String> + Send,
 {
     let incoming = frontmatter::parse_note(markdown);
-    save_parsed_with_conflict(path, base_hash, incoming, None, write)
+    save_parsed_with_conflict(forge_root, path, base_hash, incoming, None, write)
 }
 
 fn save_parsed_with_conflict<F>(
+    forge_root: &Path,
     path: &Path,
     base_hash: Option<&str>,
     incoming: frontmatter::ParsedNote,
@@ -426,7 +425,7 @@ fn save_parsed_with_conflict<F>(
 where
     F: FnOnce(&Path, &str) -> Result<(), String> + Send,
 {
-    with_note_write_lock(path, || {
+    with_note_write_lock(forge_root, path, || {
         let stamp = chrono::Local::now().format("%Y-%m-%d %H%M").to_string();
         let conflict = preserve_conflict_copy_unlocked(path, base_hash, &incoming.body, &stamp)?;
         let existing = match fs::read_to_string(path) {
@@ -463,7 +462,22 @@ pub(crate) fn rewrite_note_in_place<F>(path: &Path, rewrite: F) -> Result<Option
 where
     F: FnOnce(&str) -> Option<String> + Send,
 {
-    with_note_write_lock(path, || {
+    #[cfg(not(test))]
+    let root = get_notes_dir()?;
+    #[cfg(test)]
+    let root = path.parent().ok_or("Invalid note path")?.to_owned();
+    rewrite_note_in_forge(&root, path, rewrite)
+}
+
+fn rewrite_note_in_forge<F>(
+    forge_root: &Path,
+    path: &Path,
+    rewrite: F,
+) -> Result<Option<String>, String>
+where
+    F: FnOnce(&str) -> Option<String> + Send,
+{
+    with_note_write_lock(forge_root, path, || {
         let raw = fs::read_to_string(path)
             .map_err(|error| format!("Cannot read the existing note: {error}"))?;
         let Some(updated) = rewrite(&raw).filter(|updated| *updated != raw) else {
@@ -474,16 +488,21 @@ where
     })
 }
 
-fn with_note_write_lock<T, F>(path: &Path, operation: F) -> Result<T, String>
+pub(crate) fn with_note_write_lock<T, F>(
+    forge_root: &Path,
+    path: &Path,
+    operation: F,
+) -> Result<T, String>
 where
     T: Send,
     F: FnOnce() -> Result<T, String> + Send,
 {
     let locked = locked_sibling(path);
     note_file_access::transaction(&[Access::write(path), Access::write(&locked)], || {
-        let base = path.parent().ok_or("Invalid note path")?;
-        validate_path_within_base(path, base).map_err(|_| "Invalid note path".to_string())?;
-        validate_path_within_base(&locked, base).map_err(|_| "Invalid note path".to_string())?;
+        let _forge = crate::persist::lock_forge(forge_root)?;
+        validate_path_within_base(path, forge_root).map_err(|_| "Invalid note path".to_string())?;
+        validate_path_within_base(&locked, forge_root)
+            .map_err(|_| "Invalid note path".to_string())?;
         let _guard = conflict_copy_lock()
             .lock()
             .map_err(|_| "Conflict-copy lock poisoned".to_string())?;
@@ -493,7 +512,7 @@ where
 }
 
 fn ensure_note_is_writable(path: &Path) -> Result<(), String> {
-    if locked_sibling(path).exists() {
+    if has_locked_sibling(path) {
         return Err("Note is locked".to_string());
     }
     Ok(())
@@ -1284,7 +1303,10 @@ fn rewrite_inbound_links_in_roots(
             if !links_to_old {
                 continue;
             }
-            let rewritten = match rewrite_note_in_place(path, |raw| {
+            let Some(forge_root) = root.parent() else {
+                continue;
+            };
+            let rewritten = match rewrite_note_in_forge(forge_root, path, |raw| {
                 crate::wiki::rewrite_links_for_rename(raw, old_stem, new_stem, slug_shared)
             }) {
                 Ok(Some(rewritten)) => rewritten,
@@ -1298,9 +1320,7 @@ fn rewrite_inbound_links_in_roots(
             if let Some(source) = crate::backlinks_index::source_path_under(root, path) {
                 // The rename's own row covers this; the watcher must not log
                 // every linking note as edited.
-                if let Some(forge_root) = root.parent() {
-                    crate::activity_log::quiet_in(forge_root, &source);
-                }
+                crate::activity_log::quiet_in(forge_root, &source);
                 if let Some(resolver) = resolver {
                     index.update_note_with(&source, &body, resolver);
                 } else {
@@ -1684,6 +1704,15 @@ mod tests {
         }
     }
 
+    fn save_note_with_conflict(
+        path: &Path,
+        base_hash: Option<&str>,
+        body: &str,
+        color: Option<&str>,
+    ) -> Result<SavedNote, String> {
+        save_note_with_conflict_in(path.parent().unwrap(), path, base_hash, body, color)
+    }
+
     const STAMP: &str = "2026-07-12 1015";
 
     #[cfg(target_os = "macos")]
@@ -2033,7 +2062,7 @@ mod tests {
         fs::write(&path, "---\nkind: note\n---\nold body").unwrap();
 
         let content = "---\nkind: note\naliases:\n- x\n---\nnew body";
-        save_markdown_with_conflict_using(&path, None, content, |path, serialized| {
+        save_markdown_with_conflict_using(tmp.path(), &path, None, content, |path, serialized| {
             write_atomic(path, serialized.as_bytes(), Some(0o600))
         })
         .unwrap();
