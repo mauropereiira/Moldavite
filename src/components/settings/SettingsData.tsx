@@ -9,6 +9,7 @@ import {
   pickDocument,
   previewForge,
   importForge,
+  plural,
   summary,
   type Counts,
   type Destination,
@@ -72,6 +73,9 @@ export function SettingsData() {
   }, [confirming]);
   const [busy, setBusy] = useState(false);
   const [result, setResult] = useState<Counts | null>(null);
+  useLayoutEffect(() => {
+    if (result) document.getElementById('settings-data-import-title')?.focus();
+  }, [result]);
   const [error, setError] = useState('');
   const preview = pending?.preview;
   const [showEncryptedExport, setShowEncryptedExport] = useState(false);
@@ -411,23 +415,31 @@ export function SettingsData() {
               className="p-5 max-w-sm mx-4 max-h-[85dvh] overflow-auto modal-elevated modal-content-enter space-y-3 text-sm break-words"
               style={{ borderRadius: 'var(--radius-md)', color: 'var(--text-primary)' }}
             >
-              <h3 id="settings-data-import-title" className="text-lg font-semibold">
+              <h3
+                id="settings-data-import-title"
+                tabIndex={-1}
+                className="text-lg font-semibold outline-none"
+              >
                 {result
                   ? 'Import complete'
                   : confirming
                     ? `Replace notes in “${preview.currentName}”?`
                     : 'Import Forge'}
               </h3>
+              <div role="status" className={result ? 'space-y-3' : 'sr-only'}>
+                {result && (
+                  <>
+                    <p>
+                      Imported into {destination === 'new' ? preview.newName : preview.currentName}.
+                    </p>
+                    <p>{summary(result)}</p>
+                  </>
+                )}
+              </div>
               {result ? (
                 <>
-                  <p>
-                    Imported into {destination === 'new' ? preview.newName : preview.currentName}
-                  </p>
-                  <p>{summary(result)}</p>
                   {result.warning && <p role="alert">{result.warning}</p>}
-                  <p>
-                    {result.skipped} {result.skipped === 1 ? 'file' : 'files'} skipped
-                  </p>
+                  {result.skipped > 0 && <p>{plural(result.skipped, 'file')} skipped</p>}
                   <button
                     className="btn btn-primary w-full min-h-11"
                     disabled={busy}
@@ -450,9 +462,10 @@ export function SettingsData() {
                   {preview.legacy && <p>Older ZIP. It may contain only part of a Forge.</p>}
                   {confirming ? (
                     <p role="alert" style={{ color: 'var(--error)' }}>
-                      This removes all {preview.currentNotes} existing note files and{' '}
-                      {preview.currentImages} images, then installs the archive. Matching templates
-                      will be overwritten. You can’t undo this.
+                      This removes {preview.currentNotes === 1 ? 'the' : 'all'}{' '}
+                      {plural(preview.currentNotes, 'existing note file')} and{' '}
+                      {plural(preview.currentImages, 'image')}, then installs the archive. Matching
+                      templates will be overwritten. You can’t undo this.
                     </p>
                   ) : (
                     <fieldset disabled={busy}>
@@ -479,9 +492,8 @@ export function SettingsData() {
                         </label>
                       ))}
                       <p style={{ color: 'var(--text-secondary)' }}>
-                        {preview.conflicts} {preview.conflicts === 1 ? 'conflict' : 'conflicts'} in{' '}
-                        {preview.currentName}. Merge skips existing files and stops if images
-                        differ.
+                        {plural(preview.conflicts, 'conflict')} in {preview.currentName}. Merge
+                        skips existing files and stops if images differ.
                       </p>
                       {!preview.canReplace && <p>Replace requires a Forge archive with notes.</p>}
                     </fieldset>

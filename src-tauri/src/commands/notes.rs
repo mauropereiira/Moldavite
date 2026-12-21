@@ -311,6 +311,108 @@ fn preserve_conflict_copy_unlocked(
     Ok(Some((conflict_name, disk_body)))
 }
 
+/// What a conflict-copy swap left behind: the note's new body hash and the
+/// body now in the copy.
+#[derive(Debug)]
+pub(crate) struct SwappedCopy {
+    pub(crate) note_hash: String,
+    pub(crate) copy_body: String,
+}
+
+/// Swap a note with its conflict copy, byte for byte, so the version kept in
+/// the copy becomes the note and the note's text moves into that same copy.
+/// Refuses unless the note still holds `note_hash` and `copy` is a conflict
+/// copy in the note's own folder; on any failure both files are left as they
+/// were, or the note's text survives in a hidden staging file beside the copy.
+pub(crate) fn swap_conflict_copy_in(
+    dir: &Path,
+    filename: &str,
+    copy: &str,
+    note_hash: &str,
+) -> Result<SwappedCopy, String> {
+    let folder = |name: &str| name.rsplit_once('/').map(|(folder, _)| folder.to_string());
+    let copy_name = copy.rsplit('/').next().unwrap_or(copy);
+    if folder(copy) != folder(filename)
+        || copy == filename
+        || copy.split('/').any(|part| part == ".." || part.is_empty())
+        || !copy_name.ends_with(".md")
+        || !copy_name.contains(" (conflict ")
+    {
+        return Err("Not a conflict copy of this note".to_string());
+    }
+    let path = dir.join(filename);
+    let copy_path = dir.join(copy);
+    validate_path_within_base(&path, dir).map_err(|_| "Invalid note path".to_string())?;
+    validate_path_within_base(&copy_path, dir).map_err(|_| "Invalid note path".to_string())?;
+    let forge_root = dir.parent().ok_or("Invalid note directory")?;
+    with_note_write_lock(forge_root, &path, || {
+        let read = |path: &Path| {
+            fs::read_to_string(path).map_err(|error| format!("Cannot read the note: {error}"))
+        };
+        let note_raw = read(&path)?;
+        if sha256_hex(&frontmatter::parse_note(&note_raw).body) != note_hash {
+            return Err("The note changed again; nothing was swapped".to_string());
+        }
+        let copy_raw = read(&copy_path)?;
+        let staging = copy_path.with_file_name(format!(".{copy_name}.swap"));
+        write_atomic(&staging, note_raw.as_bytes(), Some(0o600))?;
+        if let Err(error) = write_atomic(&path, copy_raw.as_bytes(), Some(0o600)) {
+            let _ = fs::remove_file(&staging);
+            return Err(error);
+        }
+        fs::rename(&staging, &copy_path)
+            .map_err(|error| format!("Cannot update the conflict copy: {error}"))?;
+        Ok(SwappedCopy {
+            note_hash: sha256_hex(&frontmatter::parse_note(&copy_raw).body),
+            copy_body: frontmatter::parse_note(&note_raw).body,
+        })
+    })
+}
+
+/// "Use disk version" after an autosave already saved the edit over the other
+/// version: the note takes the version kept in `copy`, and the edit moves into
+/// that same copy. Returns the note's new body hash.
+#[tauri::command]
+pub(crate) fn swap_conflict_copy(
+    filename: String,
+    copy: String,
+    is_daily: bool,
+    is_weekly: bool,
+    note_hash: String,
+    index: State<'_, Arc<BacklinksIndex>>,
+    recent: State<'_, Arc<RecentWrites>>,
+) -> Result<String, String> {
+    if !is_valid_existing_note_ref(&filename, is_daily, is_weekly) {
+        return Err("Invalid filename".to_string());
+    }
+    let dir = if is_weekly {
+        get_weekly_dir()?
+    } else if is_daily {
+        get_daily_dir()?
+    } else {
+        get_standalone_dir()?
+    };
+    let swapped = swap_conflict_copy_in(&dir, &filename, &copy, &note_hash)?;
+    recent.record(&dir.join(&filename), &swapped.note_hash);
+    recent.record(&dir.join(&copy), &sha256_hex(&swapped.copy_body));
+    for (rel, body) in [
+        (
+            filename.as_str(),
+            fs::read_to_string(dir.join(&filename)).ok(),
+        ),
+        (copy.as_str(), Some(swapped.copy_body.clone())),
+    ] {
+        let rel = crate::semantic::note_rel_path(rel, is_daily, is_weekly);
+        if let Some(body) = body {
+            index.update_note(&rel, &frontmatter::parse_note(&body).body);
+        }
+        crate::semantic::note_changed(&rel);
+        crate::search_index::note_changed(&rel);
+        crate::activity_log::record(crate::activity_log::Action::Edited, &rel);
+    }
+    Ok(swapped.note_hash)
+}
+
 #[cfg(test)]
 fn preserve_buffer_copy_at(path: &Path, content: &str, stamp: &str) -> Result<String, String> {
     let _guard = conflict_copy_lock()
@@ -833,6 +935,108 @@ pub(crate) fn icloud_download_note(
     crate::cloud_forge::download(&dir.join(&filename))
 }
 
+const MOVED_NOTE_PREFIX: &str = "Note moved to: ";
+
+/// The error `write_note` returns instead of bringing back a note that was
+/// renamed away; the frontend follows the note there and saves again.
+fn moved_note_error(new_filename: &str) -> String {
+    format!("{MOVED_NOTE_PREFIX}{new_filename}")
+}
+
+#[cfg(test)]
+fn moved_note_target(error: &str) -> Option<&str> {
+    error.strip_prefix(MOVED_NOTE_PREFIX)
+}
+
+/// How recently a rename must have touched a file for it to be the one a
+/// vanished note went to. A rename updates the inode change time only.
+const MOVED_NOTE_WINDOW: std::time::Duration = std::time::Duration::from_secs(120);
+
+/// Where a standalone note that vanished since it was last read went: the one
+/// note under `notes_dir`, renamed recently, whose body is exactly the body the
+/// editor last read or wrote (`base_hash`). `None` when no note, or more than
+/// one, matches; the save then recreates the note as before.
+fn find_moved_note(notes_dir: &Path, gone: &Path, base_hash: &str) -> Option<String> {
+    fn walk(dir: &Path, out: &mut Vec<PathBuf>) {
+        let Ok(entries) = fs::read_dir(dir) else {
+            return;
+        };
+        for entry in entries.flatten() {
+            let name = entry.file_name();
+            let name = name.to_string_lossy();
+            if name.starts_with('.') {
+                continue;
+            }
+            let Ok(kind) = entry.file_type() else {
+                continue;
+            };
+            if kind.is_dir() {
+                walk(&entry.path(), out);
+            } else if kind.is_file() && name.ends_with(".md") {
+                out.push(entry.path());
+            }
+        }
+    }
+    fn renamed_recently(path: &Path) -> bool {
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::MetadataExt;
+            let Ok(meta) = fs::metadata(path) else {
+                return false;
+            };
+            let changed =
+                std::time::UNIX_EPOCH + std::time::Duration::from_secs(meta.ctime().max(0) as u64);
+            changed
+                .elapsed()
+                .map_or(true, |age| age <= MOVED_NOTE_WINDOW)
+        }
+        #[cfg(not(unix))]
+        {
+            let _ = path;
+            true
+        }
+    }
+    let mut files = Vec::new();
+    walk(notes_dir, &mut files);
+    let mut matches = files.into_iter().filter(|path| {
+        path != gone
+            && renamed_recently(path)
+            && fs::read_to_string(path)
+                .is_ok_and(|raw| sha256_hex(&frontmatter::parse_note(&raw).body) == base_hash)
+    });
+    let found = matches.next()?;
+    if matches.next().is_some() {
+        return None;
+    }
+    let rel = found.strip_prefix(notes_dir).ok()?;
+    Some(
+        rel.components()
+            .map(|part| part.as_os_str().to_string_lossy())
+            .collect::<Vec<_>>()
+            .join("/"),
+    )
+}
+
+/// Where the standalone note `filename`, now gone, was renamed to: the one note
+/// changed recently whose body hashes to `content_hash`, the body Moldavite
+/// last read or saved. Lets the watcher follow a rename whose new name reached
+/// a later batch than the old name's removal.
+#[tauri::command]
+pub(crate) fn find_renamed_note(
+    filename: String,
+    content_hash: String,
+) -> Result<Option<String>, String> {
+    if !is_valid_existing_note_ref(&filename, false, false) {
+        return Err("Invalid filename".to_string());
+    }
+    let dir = get_standalone_dir()?;
+    let path = note_write_target(&dir, &filename, false, false)?;
+    if note_name_is_taken(&path) {
+        return Ok(None);
+    }
+    Ok(find_moved_note(&dir, &path, &content_hash))
+}
+
 // Tauri command parameters map 1:1 to the IPC payload; grouping them into a
 // struct would change the wire shape for every existing caller.
 /// Atomically save a note, preserving an externally changed disk copy on hash mismatch.
@@ -867,6 +1071,16 @@ pub(crate) fn write_note(
 
     let path = note_write_target(&dir, &filename, is_daily, is_weekly)?;
     let existed = note_name_is_taken(&path);
+    // A note renamed elsewhere while an edit to it was still owed: saving
+    // here would bring the old name back beside the renamed one.
+    if !existed && !is_daily && !is_weekly && !has_locked_sibling(&path) {
+        if let Some(moved) = base_hash
+            .as_deref()
+            .and_then(|base| find_moved_note(&dir, &path, base))
+        {
+            return Err(moved_note_error(&moved));
+        }
+    }
     // External-edit conflict safety: if the disk copy changed since the
     // frontend last read it (and differs from what we're about to write),
     // preserve the disk version as a sibling conflict copy first so the
@@ -1654,6 +1868,132 @@ pub(crate) fn fix_note_permissions() -> Result<u32, String> {
 mod tests {
     use super::*;
     use std::path::PathBuf;
+
+    #[test]
+    fn using_the_other_version_swaps_it_with_the_saved_edit_in_its_copy() {
+        let tmp = TempDir::new("swap-copy");
+        let notes = tmp.path().join("notes");
+        fs::create_dir_all(&notes).unwrap();
+        let mine = "---\ncolor: red\n---\n# Shared\n\nmy edit\n";
+        let theirs = "# Shared\n\ntheir text\n";
+        fs::write(notes.join("Shared.md"), mine).unwrap();
+        fs::write(notes.join("Shared (conflict 2026-12-21 1603).md"), theirs).unwrap();
+        let saved = sha256_hex(&frontmatter::parse_note(mine).body);
+
+        let swapped = swap_conflict_copy_in(
+            &notes,
+            "Shared.md",
+            "Shared (conflict 2026-12-21 1603).md",
+            &saved,
+        )
+        .unwrap();
+
+        assert_eq!(fs::read_to_string(notes.join("Shared.md")).unwrap(), theirs);
+        assert_eq!(
+            fs::read_to_string(notes.join("Shared (conflict 2026-12-21 1603).md")).unwrap(),
+            mine
+        );
+        assert_eq!(
+            swapped.note_hash,
+            sha256_hex(&frontmatter::parse_note(theirs).body)
+        );
+        assert_eq!(swapped.copy_body, frontmatter::parse_note(mine).body);
+        let names: Vec<_> = fs::read_dir(&notes)
+            .unwrap()
+            .flatten()
+            .map(|e| e.file_name())
+            .collect();
+        assert_eq!(
+            names.len(),
+            2,
+            "no staging file or extra copy is left: {names:?}"
+        );
+    }
+
+    #[test]
+    fn using_the_other_version_swaps_nothing_once_the_note_changed_again() {
+        let tmp = TempDir::new("swap-stale");
+        let notes = tmp.path().join("notes");
+        fs::create_dir_all(&notes).unwrap();
+        fs::write(notes.join("Shared.md"), "newer").unwrap();
+        fs::write(notes.join("Shared (conflict 2026-12-21 1603).md"), "theirs").unwrap();
+
+        let result = swap_conflict_copy_in(
+            &notes,
+            "Shared.md",
+            "Shared (conflict 2026-12-21 1603).md",
+            "old-hash",
+        );
+
+        assert!(result.is_err());
+        assert_eq!(
+            fs::read_to_string(notes.join("Shared.md")).unwrap(),
+            "newer"
+        );
+        assert_eq!(
+            fs::read_to_string(notes.join("Shared (conflict 2026-12-21 1603).md")).unwrap(),
+            "theirs"
+        );
+    }
+
+    #[test]
+    fn using_the_other_version_only_swaps_with_a_conflict_copy_beside_the_note() {
+        let tmp = TempDir::new("swap-guard");
+        let notes = tmp.path().join("notes");
+        fs::create_dir_all(notes.join("Other")).unwrap();
+        fs::write(notes.join("Shared.md"), "mine").unwrap();
+        fs::write(notes.join("Plan.md"), "plan").unwrap();
+        fs::write(
+            notes.join("Other/Shared (conflict 2026-12-21 1603).md"),
+            "x",
+        )
+        .unwrap();
+        let saved = sha256_hex("mine");
+        for copy in [
+            "Plan.md",
+            "Other/Shared (conflict 2026-12-21 1603).md",
+            "../Shared (conflict 2026-12-21 1603).md",
+        ] {
+            assert!(
+                swap_conflict_copy_in(&notes, "Shared.md", copy, &saved).is_err(),
+                "{copy}"
+            );
+        }
+        assert_eq!(fs::read_to_string(notes.join("Plan.md")).unwrap(), "plan");
+    }
+
+    #[test]
+    fn a_save_to_a_note_renamed_away_finds_where_it_went() {
+        let tmp = TempDir::new("moved-note");
+        let notes = tmp.path().join("notes");
+        fs::create_dir_all(notes.join("Trips")).unwrap();
+        fs::write(notes.join("Other.md"), "# Other\n\nsomething else").unwrap();
+        fs::write(notes.join("Trips/Lisbon.md"), "# Plan\n\nthe body").unwrap();
+        let base = sha256_hex(&frontmatter::parse_note("# Plan\n\nthe body").body);
+
+        let found = find_moved_note(&notes, &notes.join("Plan.md"), &base);
+
+        assert_eq!(found.as_deref(), Some("Trips/Lisbon.md"));
+    }
+
+    #[test]
+    fn a_save_to_a_vanished_note_finds_nothing_when_the_match_is_ambiguous_or_absent() {
+        let tmp = TempDir::new("moved-none");
+        let notes = tmp.path().join("notes");
+        fs::create_dir_all(&notes).unwrap();
+        let base = sha256_hex("the body");
+        assert_eq!(find_moved_note(&notes, &notes.join("Plan.md"), &base), None);
+        fs::write(notes.join("A.md"), "the body").unwrap();
+        fs::write(notes.join("B.md"), "the body").unwrap();
+        assert_eq!(find_moved_note(&notes, &notes.join("Plan.md"), &base), None);
+    }
+
+    #[test]
+    fn a_moved_note_error_names_the_new_file_and_parses_back() {
+        let error = moved_note_error("Trips/Lisbon.md");
+        assert_eq!(moved_note_target(&error), Some("Trips/Lisbon.md"));
+        assert_eq!(moved_note_target("Invalid filename"), None);
+    }
 
     #[test]
     fn safety_rename_moves_only_rewritten_backlinks() {

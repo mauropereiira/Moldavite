@@ -1,6 +1,6 @@
 import { useState } from 'react';
 import { FolderOpen } from 'lucide-react';
-import { open } from '@tauri-apps/plugin-dialog';
+import { open } from '@/lib/nativeDialog';
 import { ConfirmDialog } from '@/components/ui/ConfirmDialog';
 import { useToast } from '@/hooks/useToast';
 import { safeInvoke } from '@/lib/ipc';

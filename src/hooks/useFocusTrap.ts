@@ -12,6 +12,8 @@ import { isHoldingKeyboard } from '@/lib/noteTitleFocus';
 const FOCUSABLE =
   'a[href], button:not([disabled]), input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])';
 
+const traps: HTMLElement[] = [];
+
 /**
  * Trap keyboard focus inside `ref` while `active`. On activation, focus moves
  * to the first focusable descendant (or the container) unless a descendant
@@ -26,6 +28,7 @@ export function useFocusTrap(ref: React.RefObject<HTMLElement | null>, active: b
     if (!container) return;
 
     const previouslyFocused = document.activeElement as HTMLElement | null;
+    traps.push(container);
 
     const focusFirst = () => {
       // A text field that took focus as the dialog mounted keeps it. On a
@@ -54,25 +57,42 @@ export function useFocusTrap(ref: React.RefObject<HTMLElement | null>, active: b
     };
     const raf = requestAnimationFrame(focusFirst);
 
-    const handleKeyDown = (e: KeyboardEvent) => {
-      if (e.key !== 'Tab') return;
-      const focusables = Array.from(container.querySelectorAll<HTMLElement>(FOCUSABLE));
-      if (focusables.length === 0) return;
-      const first = focusables[0];
-      const last = focusables[focusables.length - 1];
-      const activeEl = document.activeElement;
-      if (e.shiftKey && activeEl === first) {
-        e.preventDefault();
-        last.focus();
-      } else if (!e.shiftKey && activeEl === last) {
-        e.preventDefault();
-        first.focus();
+    const showing = (el: HTMLElement) => {
+      for (
+        let node: HTMLElement | null = el;
+        node && node !== container;
+        node = node.parentElement
+      ) {
+        if (getComputedStyle(node).display === 'none') return false;
       }
+      return getComputedStyle(el).visibility !== 'hidden';
+    };
+
+    // WebKit's own Tab skips buttons unless macOS keyboard navigation is on,
+    // so the trap moves the focus itself rather than only catching the ends.
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if (e.key !== 'Tab' || e.metaKey || e.ctrlKey) return;
+      if (traps[traps.length - 1] !== container) return;
+      const activeEl = document.activeElement;
+      if (activeEl && activeEl !== document.body && !container.contains(activeEl)) return;
+      const focusables = Array.from(container.querySelectorAll<HTMLElement>(FOCUSABLE)).filter(
+        showing
+      );
+      if (focusables.length === 0) return;
+      const at = focusables.indexOf(activeEl as HTMLElement);
+      const next = e.shiftKey
+        ? at <= 0
+          ? focusables.length - 1
+          : at - 1
+        : (at + 1) % focusables.length;
+      e.preventDefault();
+      focusables[next].focus();
     };
     document.addEventListener('keydown', handleKeyDown, true);
 
     return () => {
       cancelAnimationFrame(raf);
+      traps.splice(traps.indexOf(container), 1);
       document.removeEventListener('keydown', handleKeyDown, true);
       // Focus an action has already moved elsewhere stays there: a new note
       // created from the phone's Index hands its title the focus, and taking

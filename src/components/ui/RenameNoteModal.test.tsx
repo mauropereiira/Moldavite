@@ -3,6 +3,7 @@ import userEvent from '@testing-library/user-event';
 import { describe, expect, it, vi } from 'vitest';
 import type { NoteFile } from '@/types';
 import { RenameNoteModal } from './RenameNoteModal';
+import { hasOpenDialog } from './DialogSurface';
 
 const note: NoteFile = {
   name: 'Original title.md',
@@ -30,6 +31,12 @@ describe('RenameNoteModal', () => {
     await user.clear(input);
     await user.type(input, 'New title{Enter}');
     expect(onRename).toHaveBeenCalledWith(note, 'New title');
+  });
+
+  it('claims Escape as the dialog on top, so the Index under it stays open', () => {
+    render(<RenameNoteModal note={note} onRename={vi.fn()} onClose={vi.fn()} />);
+
+    expect(hasOpenDialog()).toBe(true);
   });
 
   it('cancels with Escape', async () => {

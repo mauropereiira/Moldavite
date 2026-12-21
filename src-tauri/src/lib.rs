@@ -111,6 +111,8 @@ fn waits_on_forge_scan(command: &str) -> bool {
             | "fix_note_permissions"
             | "get_backlinks"
             | "rescan_forge"
+            | "reconcile_forge_indexes"
+            | "find_renamed_note"
             | "search_notes_content"
             | "search_index_status"
             | "list_note_activity"
@@ -177,6 +179,7 @@ fn waits_on_save_locks(command: &str) -> bool {
             | "delete_note"
             | "move_note"
             | "preserve_buffer_copy"
+            | "swap_conflict_copy"
             | "lock_note"
             | "unlock_note"
             | "permanently_unlock_note"
@@ -210,12 +213,13 @@ use commands::locking::{is_note_locked, lock_note, permanently_unlock_note, unlo
 use commands::mcp_settings::{get_app_binary_path, get_mcp_writes_enabled, set_mcp_writes_enabled};
 use commands::misc::{
     ensure_directories, get_all_note_colors, get_note_color, get_notes_directory,
-    open_forge_in_finder, rescan_forge, save_image, set_note_color, write_binary_file,
+    open_forge_in_finder, reconcile_forge_indexes, rescan_forge, save_image, set_note_color,
+    write_binary_file,
 };
 use commands::notes::{
     clear_all_notes, create_note, delete_note, duplicate_note, export_single_note,
-    fix_note_permissions, list_notes, move_note, preserve_buffer_copy, read_note, rename_note,
-    write_note,
+    find_renamed_note, fix_note_permissions, list_notes, move_note, preserve_buffer_copy,
+    read_note, rename_note, swap_conflict_copy, write_note,
 };
 #[cfg(desktop)]
 use commands::plugin_package::read_plugin_package;
@@ -594,8 +598,10 @@ pub fn run() {
             semantic_reindex,
             read_note,
             write_note,
+            find_renamed_note,
             delete_note,
             preserve_buffer_copy,
+            swap_conflict_copy,
             create_note,
             duplicate_note,
             export_single_note,
@@ -669,6 +675,7 @@ pub fn run() {
             // Directory management commands
             get_notes_directory,
             rescan_forge,
+            reconcile_forge_indexes,
             open_forge_in_finder,
             // Forge-root whitelisted files (AGENTS.md, .gitignore)
             write_forge_root_file,
@@ -750,8 +757,10 @@ mod tests {
             "export_notes",
             "export_encrypted_backup",
             "write_note",
+            "find_renamed_note",
             "delete_note",
             "preserve_buffer_copy",
+            "swap_conflict_copy",
             "lock_note",
             "unlock_note",
             "permanently_unlock_note",

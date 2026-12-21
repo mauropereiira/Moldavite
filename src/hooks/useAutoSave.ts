@@ -23,6 +23,7 @@ import {
   parseTaskStatus,
   notifyConflictCopy,
   LockedNoteWriteError,
+  MovedNoteWriteError,
 } from '@/lib';
 import {
   registerAutosaveBaselineReset,
@@ -32,6 +33,7 @@ import {
 } from '@/lib/autosaveFlush';
 import { discardLeaveSave, saveNoteOnLeave } from '@/lib/leaveSave';
 import { isLooseNote, isLooseViewOnly } from '@/lib/looseId';
+import { followRenamedNote } from '@/lib/renamedNote';
 import { reportLooseSaveFailure, writeLooseNote } from '@/lib/looseFiles';
 import type { Note, NoteFile } from '@/types';
 
@@ -220,6 +222,18 @@ export function useAutoSave() {
           if (pendingRef.current === note) pendingRef.current = null;
           return;
         }
+        if (error instanceof MovedNoteWriteError && note.id.startsWith('notes/')) {
+          // Renamed elsewhere before this edit landed: take the edit, or a
+          // newer one still owed, to the new name instead of recreating the old.
+          const newId = `notes/${error.filename}`;
+          if (pendingRef.current?.id !== note.id) heldPathChangeNoteRef.current = note;
+          if (await followRenamedNote(note.id, newId, false)) return;
+          // The tab closed before its last edit landed: save that edit there.
+          if (heldPathChangeNoteRef.current === note) heldPathChangeNoteRef.current = null;
+          if (pendingRef.current === note) pendingRef.current = null;
+          await persistNote({ ...note, id: newId });
+          return;
+        }
         console.error('[useAutoSave] Auto-save failed:', error);
         const msg = error instanceof Error ? error.message : String(error);
         useSaveFailureStore.getState().markSaveFailed(note.id, msg);
@@ -281,6 +295,12 @@ export function useAutoSave() {
     if (timeoutRef.current !== null) {
       clearTimeout(timeoutRef.current);
       timeoutRef.current = null;
+    }
+    // An edit still owed to the old address moves with the note; writing it
+    // there would bring back the file that was just renamed away.
+    if (pendingRef.current?.id === noteId) {
+      heldPathChangeNoteRef.current = pendingRef.current;
+      pendingRef.current = null;
     }
     pathChangeRef.current = { oldId: noteId };
   }, []);
@@ -439,10 +459,11 @@ export function useAutoSave() {
     }
 
     const pathChange = pathChangeRef.current;
-    if (
-      (currentNote.id === pathChange?.oldId || currentNote.id === pathChange?.newId) &&
-      currentNote.content !== lastContentRef.current
-    ) {
+    const movingNote = currentNote.id === pathChange?.oldId || currentNote.id === pathChange?.newId;
+    // The re-addressed tab carrying the text already held for the move owes
+    // nothing new; replacing the held note would save the same text twice.
+    if (movingNote && heldPathChangeNoteRef.current?.content === currentNote.content) return;
+    if (movingNote && currentNote.content !== lastContentRef.current) {
       heldPathChangeNoteRef.current = currentNote;
       return;
     }

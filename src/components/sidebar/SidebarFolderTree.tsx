@@ -68,14 +68,7 @@ export function SidebarFolderTree({
       onToggle={onToggleSection}
       count={folders.length}
       rightAction={
-        <button
-          onClick={onNewFolder}
-          className="transition-colors"
-          style={{ color: 'var(--text-muted)' }}
-          onMouseEnter={(e) => (e.currentTarget.style.color = 'var(--text-primary)')}
-          onMouseLeave={(e) => (e.currentTarget.style.color = 'var(--text-muted)')}
-          title="New folder"
-        >
+        <button onClick={onNewFolder} className="transition-colors" title="New folder">
           New
         </button>
       }

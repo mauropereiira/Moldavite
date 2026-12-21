@@ -10,6 +10,7 @@ import {
   type ShortcutCategory,
 } from '@/lib/shortcuts';
 import { CloseButton } from '@/components/ui/CloseButton';
+import { DialogSurface } from '@/components/ui/DialogSurface';
 
 /** Handled by the webview itself, so these are not in the shortcut registry. */
 const ZOOM_SHORTCUTS = [
@@ -62,15 +63,6 @@ export function openShortcutHelp() {
  * The modal renders shortcuts as discrete key caps for readability.
  */
 export function ShortcutHelpModal({ isOpen, onClose }: ShortcutHelpModalProps) {
-  useEffect(() => {
-    if (!isOpen) return;
-    const handleKeyDown = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') onClose();
-    };
-    window.addEventListener('keydown', handleKeyDown);
-    return () => window.removeEventListener('keydown', handleKeyDown);
-  }, [isOpen, onClose]);
-
   const sections = useMemo(() => {
     const byCategory = new Map<ShortcutCategory, Shortcut[]>();
     for (const s of SHORTCUTS) {
@@ -93,11 +85,10 @@ export function ShortcutHelpModal({ isOpen, onClose }: ShortcutHelpModalProps) {
     <div
       className="fixed inset-0 modal-backdrop-dark flex items-center justify-center z-[9999] modal-backdrop-enter"
       onClick={(e) => e.target === e.currentTarget && onClose()}
-      role="dialog"
-      aria-modal="true"
-      aria-labelledby="shortcut-help-title"
     >
-      <div
+      <DialogSurface
+        aria-labelledby="shortcut-help-title"
+        onEscape={onClose}
         className="w-full max-w-2xl mx-4 max-h-[80vh] flex flex-col modal-elevated modal-content-enter"
         style={{ borderRadius: 'var(--radius-md)' }}
       >
@@ -151,7 +142,7 @@ export function ShortcutHelpModal({ isOpen, onClose }: ShortcutHelpModalProps) {
             );
           })}
         </div>
-      </div>
+      </DialogSurface>
     </div>,
     document.body
   );

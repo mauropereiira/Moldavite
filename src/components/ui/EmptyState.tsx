@@ -113,7 +113,9 @@ export function EmptyState({
         <ul className="text-sm mb-6 space-y-2 text-left" style={{ color: 'var(--text-secondary)' }}>
           {features.map((feature, index) => (
             <li key={index} className="flex items-center gap-2">
-              <span style={{ color: 'var(--success)' }}>✓</span>
+              <span className="empty-state-check" aria-hidden="true">
+                ✓
+              </span>
               {feature}
             </li>
           ))}

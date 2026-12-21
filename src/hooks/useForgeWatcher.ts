@@ -7,6 +7,11 @@
  * dirty one keeps its text, so leaving it saves the note back. A tab waiting for
  * iCloud is never treated as edited or missing: a change to its file loads the
  * downloaded body into it (see `lib/cloudNotes.ts`).
+ *
+ * A note renamed elsewhere reaches us as its file vanishing beside a new one in
+ * the same batch (or, on a phone, a new one in the list on return). When exactly
+ * one new note holds the body we last read or wrote, the tab follows it, edits,
+ * caret and scroll included; otherwise the missing-file handling above applies.
  */
 
 import { useEffect, useRef } from 'react';
@@ -24,6 +29,8 @@ import {
   markdownToHtml,
   noteContentToEditorHtml,
   readNoteSnapshot,
+  findRenamedNote,
+  reconcileForgeIndexes,
   takeAgentWrite,
 } from '@/lib';
 import { getPendingAutosaveNoteId, resetAutosaveBaseline } from '@/lib/autosaveFlush';
@@ -35,6 +42,8 @@ import {
   requestCloudDownload,
 } from '@/lib/cloudNotes';
 import { isLooseNote } from '@/lib/looseId';
+import { isMobilePlatform } from '@/lib/platform';
+import { followRenamedNote } from '@/lib/renamedNote';
 import { isContentEmpty } from '@/lib/validation';
 import {
   markNoteTagsStale,
@@ -56,7 +65,12 @@ import type { Note } from '@/types';
 interface ForgeChangePayload {
   kind: 'modified';
   relPath: string;
+  /** Shared by the changes of one watcher or iCloud batch. */
+  batch?: number;
 }
+
+/** Paths that may be the open note under a new name, fetched only if it vanished. */
+type RenameCandidates = () => string[] | Promise<string[]>;
 
 interface NoteAddress {
   filename: string;
@@ -100,7 +114,8 @@ function matchingOpenTab(relPath: string, address: NoteAddress, tabs: Note[]): N
 async function noteFileIsMissing(relPath: string, incoming: NoteReadResult): Promise<boolean> {
   if (incoming.content !== '') return false;
   const notes = await listNotes();
-  return !notes.some((note) => note.path === relPath);
+  // Locked on another device: the plain file is gone and only the lock remains.
+  return !notes.some((note) => note.path === relPath && !note.isLocked);
 }
 
 function warnNoteMissing(tab: Note): void {
@@ -121,16 +136,63 @@ function activeForgeIsSynced(): boolean {
   return useForgeStore.getState().forges.some((forge) => forge.isActive && forge.isSynced);
 }
 
+/** The one new standalone note holding exactly the body this tab last read or wrote. */
+async function renamedTo(
+  relPath: string,
+  address: NoteAddress,
+  candidates: RenameCandidates | undefined
+): Promise<string | null> {
+  if (!candidates || address.isDaily || address.isWeekly) return null;
+  const open = new Set(useNoteStore.getState().openTabs.map((tab) => tab.id));
+  const paths = [...new Set(await candidates())].filter(
+    (path) =>
+      path !== relPath && path.startsWith('notes/') && path.endsWith('.md') && !open.has(path)
+  );
+  const matches: string[] = [];
+  for (const path of paths) {
+    try {
+      const incoming = await readNoteSnapshot(path.slice('notes/'.length), false, false);
+      if (
+        incoming.content !== '' &&
+        isPersistedNoteHash(address.filename, false, false, incoming.contentHash)
+      ) {
+        matches.push(path);
+      }
+    } catch {
+      // Unreadable or not downloaded: not a match we can prove.
+    }
+  }
+  if (matches.length > 0) return matches.length === 1 ? matches[0] : null;
+  // The new name can reach a later watcher batch than the old name's removal,
+  // as when a save lands just before the rename; look for it on disk instead.
+  const found = await findRenamedNote(address.filename).catch(() => null);
+  return found && !open.has(`notes/${found}`) ? `notes/${found}` : null;
+}
+
+async function followIfRenamed(
+  relPath: string,
+  address: NoteAddress,
+  candidates: RenameCandidates | undefined
+): Promise<boolean> {
+  const target = await renamedTo(relPath, address, candidates);
+  return target !== null && (await followRenamedNote(relPath, target));
+}
+
 function attributedClient(info: AgentWriteInfo | null): string | undefined {
   const client = info?.client?.trim();
   return client || undefined;
 }
 
-export async function reconcileExternalNoteChange(relPath: string): Promise<void> {
+export async function reconcileExternalNoteChange(
+  relPath: string,
+  renameCandidates?: RenameCandidates
+): Promise<void> {
   const address = noteAddress(relPath);
   if (!address) return;
 
-  if (!matchingOpenTab(relPath, address, useNoteStore.getState().openTabs)) return;
+  const opened = matchingOpenTab(relPath, address, useNoteStore.getState().openTabs);
+  // A note unlocked for viewing has no plain file to compare with.
+  if (!opened || useNoteStore.getState().unlockedNotes.has(opened.id)) return;
   // A save of this note still in flight would otherwise read back as an
   // external change: the disk already has it, the baseline does not yet.
   await drainNoteWrites(address.filename, address.isDaily, address.isWeekly).catch(() => {});
@@ -178,6 +240,7 @@ export async function reconcileExternalNoteChange(relPath: string): Promise<void
         return;
       }
       if (await noteFileIsMissing(relPath, incoming)) {
+        if (await followIfRenamed(relPath, address, renameCandidates)) return;
         // Emptying a daily or weekly note deletes its file; that is no outside change.
         const live = matchingOpenTab(relPath, address, useNoteStore.getState().openTabs);
         if (live && !isContentEmpty(live.content)) warnNoteMissing(live);
@@ -223,6 +286,7 @@ export async function reconcileExternalNoteChange(relPath: string): Promise<void
     return;
   }
   const missing = await noteFileIsMissing(relPath, result);
+  if (missing && (await followIfRenamed(relPath, address, renameCandidates))) return;
   const liveState = useNoteStore.getState();
   const liveTab = matchingOpenTab(relPath, address, liveState.openTabs);
   if (!liveTab) return;
@@ -276,6 +340,24 @@ export function useForgeWatcher(): void {
     let forgesRefreshPending = false;
     const colorPaths = new Set<string>();
     let colorsRescanPending = false;
+    // Recent batches: the notes listed when each began, and the paths it changed.
+    const batches = new Map<number, { listed: Set<string>; paths: Set<string> }>();
+    const batchCandidates = (batch: number | undefined, relPath: string) => {
+      if (batch === undefined) return undefined;
+      let entry = batches.get(batch);
+      if (!entry) {
+        const listed = new Set(useNoteStore.getState().notes.map((note) => note.path));
+        entry = { listed, paths: new Set() };
+        batches.set(batch, entry);
+        for (const old of batches.keys()) {
+          if (batches.size <= 16) break;
+          batches.delete(old);
+        }
+      }
+      entry.paths.add(relPath);
+      const { listed, paths } = entry;
+      return () => [...paths].filter((path) => !listed.has(path));
+    };
 
     const scheduleRefresh = () => {
       // Coalesce bursts: a folder rename can fan out to many events.
@@ -331,7 +413,8 @@ export function useForgeWatcher(): void {
           else if (/^(notes|daily|weekly)(\/|$)/.test(changed) && !/\.[^/]+$/.test(changed)) {
             colorsRescanPending = true;
           }
-          void reconcileExternalNoteChange(event.payload.relPath).catch((err) => {
+          const candidates = batchCandidates(event.payload.batch, changed);
+          void reconcileExternalNoteChange(changed, candidates).catch((err) => {
             console.error('[useForgeWatcher] note reconciliation failed:', err);
           });
           notesRefreshPending = true;
@@ -382,13 +465,35 @@ export function useForgeWatcher(): void {
       if (document.visibilityState === 'hidden') return;
       const now = Date.now();
       if (now - lastRecheck < 1000) return;
+      // Phones have no file watcher; a synced Forge gets list changes from iCloud.
+      let candidates: RenameCandidates | undefined;
+      if (isMobilePlatform() && !activeForgeIsSynced()) {
+        lastRecheck = now;
+        notesRefreshPending = true;
+        scheduleRefresh();
+        const listed = new Set(useNoteStore.getState().notes.map((note) => note.path));
+        let added: Promise<string[]> | undefined;
+        candidates = () =>
+          (added ??= listNotes().then((fresh) =>
+            fresh.map((note) => note.path).filter((path) => !listed.has(path))
+          ));
+        void reconcileForgeIndexes()
+          .then((report) => {
+            const changes = report as { reindexed?: number; removed?: number } | null;
+            if (cancelled || !changes || !(changes.reindexed || changes.removed)) return;
+            // Re-read the list so backlinks panels ask the caught-up index again.
+            notesRefreshPending = true;
+            scheduleRefresh();
+          })
+          .catch((err) => console.error('[useForgeWatcher] index reconcile failed:', err));
+      }
       const state = useNoteStore.getState();
       const tab = state.currentNote;
       if (!tab || isLooseNote(tab) || state.unlockedNotes.has(tab.id)) return;
       const relPath = noteRelPath(tab);
       if (!relPath) return;
       lastRecheck = now;
-      void reconcileExternalNoteChange(relPath).catch((err) => {
+      void reconcileExternalNoteChange(relPath, candidates).catch((err) => {
         console.error('[useForgeWatcher] note recheck failed:', err);
       });
     };

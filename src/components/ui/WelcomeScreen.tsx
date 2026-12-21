@@ -681,7 +681,7 @@ export function WelcomeEmptyState({
       {!quietHomeScreen && (
         <p
           className="welcome-reveal welcome-reveal-stats"
-          aria-label={`${targetCounts.notes} notes, ${targetCounts.daily} daily, ${targetCounts.weekly} weekly`}
+          aria-label={`${targetCounts.notes} ${targetCounts.notes === 1 ? 'note' : 'notes'}, ${targetCounts.daily} daily, ${targetCounts.weekly} weekly`}
           style={{
             marginTop: '20px',
             color: 'var(--text-muted)',
@@ -694,7 +694,8 @@ export function WelcomeEmptyState({
             zIndex: 1,
           }}
         >
-          {counts.notes} notes · {counts.daily} daily · {counts.weekly} weekly
+          {counts.notes} {targetCounts.notes === 1 ? 'note' : 'notes'} · {counts.daily} daily ·{' '}
+          {counts.weekly} weekly
         </p>
       )}
 

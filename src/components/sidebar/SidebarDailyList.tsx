@@ -44,9 +44,6 @@ export function SidebarDailyList({
         <button
           onClick={onOpenToday}
           className="p-1 transition-colors text-[10px] font-semibold uppercase tracking-wide"
-          style={{ color: 'var(--text-muted)' }}
-          onMouseEnter={(e) => (e.currentTarget.style.color = 'var(--text-primary)')}
-          onMouseLeave={(e) => (e.currentTarget.style.color = 'var(--text-muted)')}
           title="Open today's daily note"
         >
           Today

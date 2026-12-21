@@ -1,4 +1,4 @@
-import { save } from '@tauri-apps/plugin-dialog';
+import { save } from './nativeDialog';
 import { exportNotes, exportEncryptedBackup } from './fileSystem';
 import { safeInvoke } from './ipc';
 import { settleOwedWritesFor } from './autosaveFlush';

@@ -104,6 +104,66 @@ pub(crate) fn rescan_forge(
     Ok(())
 }
 
+/// What [`reconcile_forge_indexes`] did, for logs and measurements.
+#[derive(serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct IndexReconcile {
+    checked: usize,
+    reindexed: usize,
+    removed: usize,
+    backlinks_ms: u64,
+    search_ms: u64,
+}
+
+/// Catch the backlinks and keyword indexes up with changes nothing watched:
+/// on a phone, a local Forge edited by another app while Moldavite was in the
+/// background. Only notes whose `(mtime, size)` moved are read, and it runs off
+/// the main thread. `None` when the backlinks index was not built yet or a
+/// Forge switch overtook the pass; that switch reconciles the new Forge itself.
+#[tauri::command]
+pub(crate) async fn reconcile_forge_indexes(
+    index: State<'_, std::sync::Arc<crate::backlinks_index::BacklinksIndex>>,
+) -> Result<Option<IndexReconcile>, String> {
+    let index = index.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let started = std::time::Instant::now();
+        let report = index.reconcile_with_disk()?;
+        let backlinks_ms = started.elapsed().as_millis() as u64;
+        let started = std::time::Instant::now();
+        if let Err(error) = crate::search_index::reconcile(&report.root) {
+            log::warn!("[index] keyword reconcile failed: {error}");
+        }
+        let search_ms = started.elapsed().as_millis() as u64;
+        let stale: Vec<String> = report
+            .reindexed
+            .iter()
+            .chain(&report.removed)
+            .cloned()
+            .collect();
+        let result = IndexReconcile {
+            checked: report.checked,
+            reindexed: report.reindexed.len(),
+            removed: report.removed.len(),
+            backlinks_ms,
+            search_ms,
+        };
+        if !stale.is_empty() {
+            crate::semantic::service().notes_changed_in(stale, report.root);
+        }
+        log::info!(
+            "[index] reconciled {} notes ({} re-read, {} removed): backlinks {} ms, search {} ms",
+            result.checked,
+            result.reindexed,
+            result.removed,
+            result.backlinks_ms,
+            result.search_ms
+        );
+        Some(result)
+    })
+    .await
+    .map_err(|error| error.to_string())
+}
+
 /// Open the Forge directory in the system file browser.
 #[tauri::command]
 pub(crate) fn open_forge_in_finder() -> Result<(), String> {

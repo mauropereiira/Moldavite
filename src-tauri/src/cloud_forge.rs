@@ -480,10 +480,11 @@ fn publish(batch: Published) {
     }
     #[cfg(not(target_os = "ios"))]
     let _ = generation;
+    let batch = crate::forge_watcher::next_change_batch();
     for path in external {
         let _ = app.emit(
             "forge:changed",
-            serde_json::json!({ "kind": "modified", "relPath": path }),
+            serde_json::json!({ "kind": "modified", "relPath": path, "batch": batch }),
         );
     }
     if initial || change.kind == ChangeKind::AccountChanged {

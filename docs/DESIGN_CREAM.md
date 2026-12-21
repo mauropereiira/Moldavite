@@ -112,10 +112,15 @@ error is a burnt vermilion, not the old orange.
 | `--error`, `--status-error` | `#AB3819` | `#E78167` |
 | `--warning`                 | `#7A5B00` | `#C9A227` |
 | `--success`                 | `#326A46` | `#74A987` |
+| `--success-text`            | `#2B5D3D` | `#74A987` |
 
 Each one reads at 4.5:1 on the paper, the page, its own muted fill and every
 note colour, in every theme. In a toast the message stays in ink and the colour
 goes to the bar and the icon.
+
+`--success-text` is the darker green for small marks drawn on tinted panels,
+such as the Agenda's checklist, where `--success` falls under 4.5:1 in some
+light themes.
 
 ---
 

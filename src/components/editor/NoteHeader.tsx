@@ -165,6 +165,8 @@ export function NoteHeader({
       style={{
         maxWidth: 'var(--editor-measure)',
         margin: '0 auto',
+        fontFamily: 'var(--editor-font-family)',
+        fontSize: 'var(--editor-font-size)',
         padding: '48px 0 20px',
         borderBottom: '1px solid var(--border-muted)',
       }}
@@ -224,7 +226,12 @@ export function NoteHeader({
         <p
           id="note-title-error"
           role="alert"
-          style={{ marginTop: '6px', fontSize: '12px', color: 'var(--error)' }}
+          style={{
+            marginTop: '6px',
+            fontFamily: 'var(--font-sans)',
+            fontSize: '12px',
+            color: 'var(--error)',
+          }}
         >
           {error}
         </p>
@@ -247,6 +254,7 @@ export function NoteHeader({
         <p
           style={{
             marginTop: '4px',
+            fontFamily: 'var(--font-sans)',
             fontSize: '12px',
             color: 'var(--text-muted)',
             overflowWrap: 'anywhere',

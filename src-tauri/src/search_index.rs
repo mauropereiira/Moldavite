@@ -1429,6 +1429,35 @@ mod tests {
         assert_eq!(index_paths(&forge, "replacement"), vec!["notes/alpha.md"]);
     }
 
+    /// `cargo test --release -- --ignored --nocapture reconcile_cost`
+    #[test]
+    #[ignore]
+    fn reconcile_cost_at_ten_thousand_notes() {
+        let forge = TempForge::new("reconcile-cost");
+        for i in 0..10_000 {
+            forge.write(
+                &format!("notes/n{i:05}.md"),
+                &format!("# Note {i}\n\nLinks to [[n{:05}]].\n", (i + 1) % 10_000),
+            );
+        }
+        reconcile(forge.path()).unwrap();
+        READS.set(0);
+        let started = std::time::Instant::now();
+        assert_eq!(reconcile(forge.path()).unwrap(), 10_000);
+        let unchanged = started.elapsed();
+        assert_eq!(READS.get(), 0, "nothing changed, so nothing is read");
+        for i in 0..50 {
+            forge.write(&format!("notes/n{:05}.md", i * 200), "changed, longer body");
+        }
+        let started = std::time::Instant::now();
+        reconcile(forge.path()).unwrap();
+        let fifty = started.elapsed();
+        assert_eq!(READS.get(), 50);
+        eprintln!(
+            "search reconcile at 10,000 notes: unchanged {unchanged:?}, 50 changed {fifty:?}"
+        );
+    }
+
     thread_local! {
         pub(super) static READS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
     }

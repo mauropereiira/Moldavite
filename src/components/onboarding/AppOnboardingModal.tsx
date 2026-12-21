@@ -23,7 +23,7 @@ import {
 } from 'lucide-react';
 import { isMobilePlatform } from '@/lib/platform';
 import { formatShortcut } from '@/lib/shortcuts';
-import { open as openDirDialog } from '@tauri-apps/plugin-dialog';
+import { open as openDirDialog } from '@/lib/nativeDialog';
 import { useSettingsStore } from '@/stores/settingsStore';
 import { DotLoader } from '@/components/ui/DotLoader';
 import { useNoteStore } from '@/stores/noteStore';

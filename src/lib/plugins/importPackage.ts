@@ -5,7 +5,7 @@
  * bytes installed, disabled, by the shared staged installer.
  */
 
-import { open } from '@tauri-apps/plugin-dialog';
+import { open } from '@/lib/nativeDialog';
 import { safeInvoke } from '@/lib/ipc';
 import { isNewerVersion } from '@/lib/changelog';
 import { validateManifest } from './manifest';

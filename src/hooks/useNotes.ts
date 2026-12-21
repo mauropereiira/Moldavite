@@ -12,18 +12,14 @@ import { useCallback } from 'react';
 import { useShallow } from 'zustand/react/shallow';
 import { safeInvoke as invoke } from '@/lib/ipc';
 import {
-  useNoteColorsStore,
-  useNoteSelectionStore,
   useNoteStore,
   useOverlayStore,
-  useQuickSwitcherStore,
   useSettingsStore,
-  useSidebarOrderStore,
   useTemplateStore,
   useTaskStatusStore,
   useToastStore,
 } from '@/stores';
-import { useWordPressStore } from '@/stores/wordpressStore';
+import { readdressRenamedNote } from '@/lib/renamedNote';
 import {
   ensureDirectories,
   listNotes,
@@ -60,7 +56,6 @@ import {
   isNewNoteUnderGeneratedName,
   hasUnsavedEdits,
   heldLeaveSaveNote,
-  readdressLeaveSave,
   saveNoteOnLeave,
 } from '@/lib/leaveSave';
 import { isNotDownloadedError, openCloudPlaceholder } from '@/lib/cloudNotes';
@@ -640,8 +635,7 @@ export function useNotes() {
         }
         await renameNoteFile(oldFilename, newFilename, false, false);
 
-        useNoteStore.getState().renameNoteReferences(oldPath, newPath, newTitle);
-        readdressLeaveSave(oldPath, newPath, newTitle);
+        readdressRenamedNote(oldPath, newPath, newTitle);
         if (heldAutosavePath) {
           const committingPath = heldAutosavePath;
           heldAutosavePath = null;
@@ -649,11 +643,6 @@ export function useNotes() {
             console.error('[useNotes] Failed to save an edit made during rename:', error);
           });
         }
-        useNoteColorsStore.getState().renameColor(oldPath, newPath);
-        useNoteSelectionStore.getState().rename(oldPath, newPath);
-        useQuickSwitcherStore.getState().renamePinnedNote(oldPath, newPath);
-        useSidebarOrderStore.getState().renameNote(oldPath, newPath);
-        useWordPressStore.getState().notePathChanged(oldPath, newPath);
         if (!firstNaming) {
           useToastStore.getState().addToast('success', 'Renamed — inbound links updated');
         }

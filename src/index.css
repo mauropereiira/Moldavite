@@ -120,6 +120,7 @@
 
   /* SEMANTIC */
   --success: #326a46;
+  --success-text: #2b5d3d;
   --success-muted: #e0f0e6;
   --error: #ab3819;
   --error-muted: #fde8db;
@@ -283,6 +284,7 @@
 
   /* Semantic */
   --success: #74a987;
+  --success-text: #74a987;
   --success-muted: #152018;
   --error: #e78167;
   --error-muted: #201510;
@@ -937,6 +939,7 @@
   --scrollbar-thumb: color-mix(in srgb, var(--text-primary) 30%, transparent);
   --scrollbar-thumb-hover: color-mix(in srgb, var(--text-primary) 51%, transparent);
   color-scheme: light;
+  accent-color: var(--accent-primary);
 }
 
 .dark,
@@ -1064,12 +1067,20 @@ time,
 }
 
 .section-actions button {
-  color: var(--text-muted);
+  color: var(--text-tertiary);
   font-family: var(--font-mono);
   font-size: 10px;
   font-weight: 500;
   letter-spacing: 0.08em;
   text-transform: uppercase;
+}
+
+.section-actions button:hover {
+  color: var(--text-primary);
+}
+
+.empty-state-check {
+  color: var(--success-text);
 }
 
 .section-body {
@@ -1422,7 +1433,7 @@ time,
 }
 
 .note-tag {
-  color: var(--text-muted);
+  color: var(--text-tertiary);
   font-size: 10px;
   font-weight: 400;
 }
@@ -2194,6 +2205,11 @@ select :is(option, optgroup) {
   outline: none;
 }
 
+.settings-dialog select:focus-visible {
+  outline: 2px solid var(--focus-ring);
+  outline-offset: 2px;
+}
+
 .settings-dialog svg {
   color: var(--text-muted) !important;
   stroke-width: 1.25;
@@ -2766,8 +2782,15 @@ html.icon-rail-right {
 .note-view-only {
   max-width: var(--editor-measure);
   margin: 16px auto 0;
+  font-family: var(--editor-font-family);
+  font-size: var(--editor-font-size);
+  line-height: 1;
+}
+
+.note-view-only > * {
   font-family: var(--font-display);
   font-size: 10px;
+  line-height: 1.5;
   letter-spacing: 0.14em;
   text-transform: uppercase;
   color: var(--text-muted);
