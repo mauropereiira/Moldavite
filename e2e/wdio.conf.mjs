@@ -58,6 +58,8 @@ export const config = {
   waitforTimeout: 15000,
   connectionRetryTimeout: 120000,
   connectionRetryCount: 0,
+  // The workflow runs the suite under xvfb-run with D-Bus, which the app needs.
+  displayServerEnabled: false,
   framework: 'mocha',
   reporters: ['spec'],
   mochaOpts: { ui: 'bdd', timeout: 600000 },

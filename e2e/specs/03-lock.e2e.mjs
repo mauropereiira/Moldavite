@@ -44,7 +44,7 @@ describe('3. Lock, unlock and wrong password', () => {
     await setInput('#password', 'not-the-password');
     await clickButton('Unlock', passwordDialog);
     const message = await $(
-      `${passwordDialog}//*[contains(normalize-space(),"Incorrect password.")]`
+      `${passwordDialog}//*[contains(normalize-space(),"Incorrect password.")][not(*[contains(normalize-space(),"Incorrect password.")])]`
     );
     await message.waitForDisplayed({ timeoutMsg: 'No wrong-password message' });
     assert.match(await message.getText(), /Incorrect password\. \d+ attempts? left/);

@@ -40,7 +40,7 @@ describe('8. Line spacing and Compact mode', () => {
     it(`applies ${label} line spacing to the editor`, async () => {
       await openSettings('Appearance');
       const option = await $(
-        `//*[@role="radiogroup"][@aria-label="Line spacing"]//*[normalize-space()=${xq(label)}]`
+        `//*[@role="radiogroup"][@aria-label="Line spacing"]//*[@role="radio"][normalize-space()=${xq(label)}]`
       );
       await option.scrollIntoView();
       await option.click();

@@ -85,20 +85,23 @@ describe('10. A Forge with 2,000 notes', () => {
     recordTiming('open-note-from-sidebar', Date.now() - started);
     await openIndex();
     await waitForNoteCard('Note 0003');
-    const frame = await browser.executeAsync((done) => {
-      const list =
-        document.querySelector('.note-card')?.closest('[class*="overflow"]') ??
-        document.scrollingElement;
-      const begin = performance.now();
-      let frames = 0;
-      const step = () => {
-        list.scrollTop += 400;
-        frames += 1;
-        if (frames < 30) requestAnimationFrame(step);
-        else done({ ms: performance.now() - begin, frames });
-      };
-      requestAnimationFrame(step);
-    });
+    const frame = await browser.execute(
+      () =>
+        new Promise((resolve) => {
+          const list =
+            document.querySelector('.note-card')?.closest('[class*="overflow"]') ??
+            document.scrollingElement;
+          const begin = performance.now();
+          let frames = 0;
+          const step = () => {
+            list.scrollTop += 400;
+            frames += 1;
+            if (frames < 30) requestAnimationFrame(step);
+            else resolve({ ms: performance.now() - begin, frames });
+          };
+          requestAnimationFrame(step);
+        })
+    );
     recordTiming('sidebar-scroll-30-frames', frame.ms, { frames: frame.frames });
     note('sidebar-card-count', (await $$('.note-card')).length);
     await shot('10-large-forge-open');

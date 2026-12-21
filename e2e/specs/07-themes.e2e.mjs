@@ -24,7 +24,7 @@ const PRESETS = [
 
 async function pickMode(mode) {
   const option = await $(
-    `//*[@role="radiogroup"][@aria-label="Theme"]//*[normalize-space()=${xq(mode)}]`
+    `//*[@role="radiogroup"][@aria-label="Theme"]//*[@role="radio"][normalize-space()=${xq(mode)}]`
   );
   await option.click();
 }

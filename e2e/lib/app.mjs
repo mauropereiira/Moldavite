@@ -9,13 +9,12 @@ const artifacts = () => process.env.MOLDAVITE_E2E_ARTIFACTS;
 
 /** Call a backend command through the page's own IPC bridge. */
 export async function invoke(command, args = {}) {
-  const result = await browser.executeAsync(
-    (command, args, done) => {
+  const result = await browser.execute(
+    (command, args) =>
       window.__TAURI_INTERNALS__
         .invoke(command, args)
-        .then((value) => done({ value: value === undefined ? null : value }))
-        .catch((error) => done({ error: String(error) }));
-    },
+        .then((value) => ({ value: value === undefined ? null : value }))
+        .catch((error) => ({ error: String(error) })),
     command,
     args
   );

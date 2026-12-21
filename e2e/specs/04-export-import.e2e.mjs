@@ -40,7 +40,9 @@ async function importArchive(zip, destination) {
   } else {
     await clickButton('Import', importDialog);
   }
-  const done = await $('//*[normalize-space()="Import complete"]');
+  const done = await $(
+    '//*[normalize-space()="Import complete"][not(*[normalize-space()="Import complete"])]'
+  );
   await done.waitForDisplayed({ timeout: 60000, timeoutMsg: 'Import never completed' });
   await shot(`04-done-${destination.split(' ')[0].toLowerCase()}`);
 }
