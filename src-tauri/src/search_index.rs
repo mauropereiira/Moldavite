@@ -171,7 +171,7 @@ pub(crate) fn forge_id(forge_root: &Path) -> String {
     let canonical = fs::canonicalize(forge_root).unwrap_or_else(|_| forge_root.to_path_buf());
     let mut hasher = Sha256::new();
     hasher.update(canonical.to_string_lossy().as_bytes());
-    format!("{:x}", hasher.finalize())
+    crate::hex::lower_hex(&hasher.finalize())
 }
 
 /// `<root>/<forge id>/search.sqlite`.

@@ -199,7 +199,7 @@ pub(crate) fn sha256_hex(content: &str) -> String {
     use sha2::{Digest, Sha256};
     let mut hasher = Sha256::new();
     hasher.update(content.as_bytes());
-    format!("{:x}", hasher.finalize())
+    crate::hex::lower_hex(&hasher.finalize())
 }
 
 /// Classify a notes-tree directory entry as a note file, stripping the

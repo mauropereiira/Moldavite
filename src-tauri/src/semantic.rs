@@ -314,7 +314,7 @@ pub(crate) fn content_hash(body: &str) -> String {
     use sha2::{Digest, Sha256};
     let mut hasher = Sha256::new();
     hasher.update(body.as_bytes());
-    format!("{:x}", hasher.finalize())
+    crate::hex::lower_hex(&hasher.finalize())
 }
 
 /// Split a note body into ~[`CHUNK_WORDS`]-word windows.

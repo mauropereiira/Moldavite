@@ -32,6 +32,9 @@ mod linux_deep_link;
 /// Security utilities (rate limiting)
 mod security;
 
+/// Lowercase hex for stored SHA-256 digests.
+pub(crate) mod hex;
+
 /// Markdown files opened from outside the Forge, edited in place by session id.
 pub(crate) mod loose_files;
 

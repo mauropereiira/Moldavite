@@ -748,7 +748,7 @@ fn preflight_archive<R: IoRead + Seek>(
                 .unwrap_or_default()
                 .to_string_lossy()
                 .into_owned(),
-            fingerprint: format!("{:x}", fingerprint.finalize()),
+            fingerprint: crate::hex::lower_hex(&fingerprint.finalize()),
         },
         live,
     ))

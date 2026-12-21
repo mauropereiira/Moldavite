@@ -219,7 +219,7 @@ fn plugin_content_hash_bytes(manifest: &[u8], code: &[u8]) -> String {
     hasher.update(manifest);
     hasher.update([0u8]); // domain separator between the two files
     hasher.update(code);
-    format!("{:x}", hasher.finalize())
+    crate::hex::lower_hex(&hasher.finalize())
 }
 
 fn read_plugin_snapshot_in(base: &Path, id: &str) -> Result<PluginSnapshot, String> {
@@ -337,7 +337,7 @@ pub(crate) const MAX_PLUGIN_JS_BYTES: u64 = 10 * 1024 * 1024;
 
 pub(crate) fn sha256_hex(bytes: &[u8]) -> String {
     use sha2::{Digest, Sha256};
-    format!("{:x}", Sha256::digest(bytes))
+    crate::hex::lower_hex(&Sha256::digest(bytes))
 }
 
 fn verify_registry_hash(file_name: &str, bytes: &[u8], expected: &str) -> Result<(), String> {
@@ -589,6 +589,16 @@ pub(crate) fn install_plugin_from_data(
 mod tests {
     use super::*;
     use std::cell::RefCell;
+
+    /// Installed plugins are checked against this hash, so its text must
+    /// not change (SHA-256 of `{}`, a zero byte and `x`).
+    #[test]
+    fn plugin_content_hash_keeps_its_text() {
+        assert_eq!(
+            plugin_content_hash_bytes(b"{}", b"x"),
+            "6aab819df86f52c7c3fa656003ece99e49209234deacdd7d8e1cf6f8868be83c"
+        );
+    }
     use std::collections::HashMap;
 
     #[derive(Default)]
