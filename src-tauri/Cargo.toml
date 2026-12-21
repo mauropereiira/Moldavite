@@ -6,7 +6,7 @@ authors = ["Mauro Pereira"]
 license = "MIT"
 repository = "https://github.com/mauropereiira/Moldavite"
 edition = "2021"
-rust-version = "1.90"
+rust-version = "1.94"
 
 [lib]
 name = "moldavite_lib"
@@ -14,7 +14,7 @@ name = "moldavite_lib"
 crate-type = ["lib", "cdylib", "staticlib"]
 
 [build-dependencies]
-tauri-build = { version = "2.7.0", features = [] }
+tauri-build = { version = "2.8.1", features = [] }
 
 [target.'cfg(target_os = "macos")'.build-dependencies]
 swift-rs = { version = "1.0", features = ["build"] }
@@ -23,7 +23,7 @@ swift-rs = { version = "1.0", features = ["build"] }
 serde_json = "1.0"
 serde = { version = "1.0", features = ["derive"] }
 log = "0.4"
-tauri = { version = "2.12.0", features = ["protocol-asset"] }
+tauri = { version = "2.13.1", features = ["protocol-asset"] }
 tauri-plugin-log = "2"
 tauri-plugin-shell = "2"
 dirs = "6.0"
@@ -76,8 +76,7 @@ tauri-plugin-process = "2"
 tauri-plugin-window-state = "2"
 
 [target.'cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))'.dependencies]
-# 2.4.x requires Tauri 2.10; keep this aligned with the app's Tauri 2.9.x line.
-tauri-plugin-single-instance = { version = "=2.3.7", features = ["deep-link"] }
+tauri-plugin-single-instance = { version = "2", features = ["deep-link"] }
 
 [target.'cfg(not(any(all(target_os = "macos", target_arch = "x86_64"), target_os = "ios", target_os = "android")))'.dependencies]
 # Semantic (vector) search — fully local ONNX inference. ort-sys does not
@@ -119,7 +118,7 @@ libc = "0.2"
 # platform finds them by directory.
 winreg = "0.52"
 # The path of a file dropped on the window, from WebView2. Versions match the
-# ones Tauri 2.12's wry links, so `PlatformWebview::controller` is this type.
+# ones Tauri 2.13's wry links, so `PlatformWebview::controller` is this type.
 webview2-com = "0.39"
 windows-core = "0.62"
 
@@ -138,4 +137,4 @@ panic = "abort"
 # (STATUS_ENTRYPOINT_NOT_FOUND), so the scope test is Unix-only. The behaviour
 # under test is platform-independent.
 [target.'cfg(not(windows))'.dev-dependencies]
-tauri = { version = "2.12.0", features = ["protocol-asset", "test"] }
+tauri = { version = "2.13.1", features = ["protocol-asset", "test"] }

@@ -25,8 +25,8 @@ entry points local, and linking needs `llvm-objcopy` to export them again
 the shared SwiftRs runtime). swift-rs 1.0.8 or later does this only for a
 module named like its package, so each local plugin's Swift target keeps its
 package's name (`tauri-plugin-calendar`, not `CalendarPlugin`). The lockfiles
-pin swift-rs 1.0.8 and `@tauri-apps/cli` 2.12.0, the versions that build on
-Xcode 27.
+pin swift-rs 1.0.9 (Tauri 2.13's iOS API needs at least 1.0.9) and
+`@tauri-apps/cli` 2.13.1.
 
 ```bash
 rustup target add aarch64-apple-ios aarch64-apple-ios-sim
