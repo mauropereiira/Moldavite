@@ -1,5 +1,5 @@
 import { safeInvoke } from './ipc';
-import { readNote, stripMarkdown } from './fileSystem';
+import { readNoteSnapshot, stripMarkdown } from './fileSystem';
 import { flushPendingAutosave, getPendingAutosaveNoteId } from './autosaveFlush';
 
 async function flushBeforeExport() {
@@ -19,7 +19,11 @@ export async function exportMobileNote(
   if (!['notes', 'daily', 'weekly'].includes(category) || parts.length === 0) {
     throw new Error('Invalid note path');
   }
-  const markdown = await readNote(parts.join('/'), category === 'daily', category === 'weekly');
+  const { content: markdown } = await readNoteSnapshot(
+    parts.join('/'),
+    category === 'daily',
+    category === 'weekly'
+  );
   const filename =
     parts[parts.length - 1].replace(/\.md$/, '').replace(/[\\/:*?"<>|]/g, '_') + '.txt';
   return safeInvoke('export_mobile_document', {

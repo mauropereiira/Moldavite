@@ -19,6 +19,22 @@ describe('shared note extensions', () => {
     }
   });
 
+  it('leaves the theme chord to the app and keeps the other alignment chords', () => {
+    const editor = new Editor({
+      extensions: createNoteExtensions(),
+      content: '<p style="text-align: center">Centered</p>',
+    });
+    try {
+      editor.commands.setTextSelection(2);
+      editor.commands.keyboardShortcut('Mod-Shift-l');
+      expect(editor.getAttributes('paragraph').textAlign).toBe('center');
+      editor.commands.keyboardShortcut('Mod-Shift-r');
+      expect(editor.getAttributes('paragraph').textAlign).toBe('right');
+    } finally {
+      editor.destroy();
+    }
+  });
+
   it('delivers wiki link and tag clicks to the configured handlers', () => {
     const onLinkClick = vi.fn();
     const onTagClick = vi.fn();

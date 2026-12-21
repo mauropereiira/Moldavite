@@ -19,6 +19,7 @@ import MarkdownIt from 'markdown-it';
 import markdownItTaskLists from 'markdown-it-task-lists';
 import { isBlank, markdownSourcePlugin, type SourceMapEnv } from './markdownSource';
 import { replayCharacters, replayLines } from './markdownMerge';
+import { inlineImageMarkdown, isInlineImage } from './inlineImages';
 import DOMPurify from 'dompurify';
 import {
   getForgeRoot,
@@ -84,7 +85,11 @@ turndownService.addRule('highlight', {
 turndownService.addRule('textAlign', {
   filter: function (node) {
     const element = node as HTMLElement;
-    return node.nodeName === 'P' && element.style && element.style.textAlign !== '';
+    const align = element.style?.textAlign ?? '';
+    return (
+      (node.nodeName === 'P' && align !== '') ||
+      (/^H[1-6]$/.test(node.nodeName) && align !== '' && align !== 'left')
+    );
   },
   replacement: function (content, node) {
     const element = node as HTMLElement;
@@ -96,7 +101,8 @@ turndownService.addRule('textAlign', {
       inner
         .querySelectorAll('wiki-link, [data-wiki-link="true"]')
         .forEach((link) => link.replaceWith(wikiLinkSource(link, link.textContent ?? '')));
-      return `<p style="text-align: ${align}">${inner.innerHTML}</p>\n\n`;
+      const tag = node.nodeName.toLowerCase();
+      return `<${tag} style="text-align: ${align}">${inner.innerHTML}</${tag}>\n\n`;
     }
     return content + '\n\n';
   },
@@ -332,11 +338,17 @@ const fencedCodeBlock = (turndownService.options as { rules: Record<string, Turn
 
 turndownService.addRule('fencedCodeBlock', {
   filter: fencedCodeBlock.filter,
-  replacement: (content, node, options) =>
-    blockMarkdown(
-      node,
-      (fencedCodeBlock.replacement?.(content, node, options) ?? '').replace(/^\n+|\n+$/g, '')
-    ),
+  replacement: (_content, node, options) => {
+    const code = node.firstChild as Element;
+    const language = /language-(\S+)/.exec(code.getAttribute('class') ?? '')?.[1] ?? '';
+    const text = code.textContent ?? '';
+    const fenceChar = (options.fence ?? '```').charAt(0);
+    // A run indented by up to three spaces closes a fence too, so the fence
+    // has to be longer than every such run in the code.
+    const runs = [...text.matchAll(new RegExp(`^ {0,3}(${fenceChar}{3,})`, 'gm'))];
+    const fence = fenceChar.repeat(Math.max(3, ...runs.map((run) => run[1].length + 1)));
+    return blockMarkdown(node, `${fence}${language}\n${text.replace(/\n$/, '')}\n${fence}`);
+  },
 });
 
 turndownService.addRule('rawMarkdown', {
@@ -450,10 +462,14 @@ turndownService.addRule('image', {
     const rawSrc = element.getAttribute('src') || '';
     const src = (forgeImagesEnabled ? toForgeImageSrc(rawSrc) : null) ?? rawSrc;
     const alt = element.getAttribute('alt') || '';
+    const title = element.getAttribute('title');
     const width = element.getAttribute('width');
-    const alignment = element.getAttribute('data-alignment');
+    const inline = isInlineImage(element);
+    if (inline && !width) return inlineImageMarkdown(src, alt, title);
+    const alignment = inline ? null : element.getAttribute('data-alignment');
 
     let attrs = `src="${escapeHtmlAttribute(src)}" alt="${escapeHtmlAttribute(alt)}"`;
+    if (title) attrs += ` title="${escapeHtmlAttribute(title)}"`;
     if (width) attrs += ` width="${escapeHtmlAttribute(width)}"`;
     if (alignment) attrs += ` data-alignment="${escapeHtmlAttribute(alignment)}"`;
 
@@ -1466,7 +1482,7 @@ function renderToBody(markdown: string, lines?: string[], references?: unknown):
   // The editor centres an image that names no alignment; saying so here makes
   // the image save the same before and after it passes through the editor.
   for (const image of Array.from(body.querySelectorAll('img:not([data-alignment])'))) {
-    image.setAttribute('data-alignment', 'center');
+    if (!isInlineImage(image)) image.setAttribute('data-alignment', 'center');
   }
   const blocks = env.sourceBlocks;
   if (lines && blocks)
@@ -1584,6 +1600,14 @@ const MARKDOWN_BLOCK_MARKER = /^(?:#{1,6} |[-*+] |\d+\. |> |```|~~~|---\s*$)/m;
 /** A GFM delimiter row: a note whose table follows an aligned paragraph is still Markdown. */
 const TABLE_DELIMITER_LINE = new RegExp(`^${TABLE_DELIMITER_SOURCE}$`, 'm');
 
+/** A paragraph or heading as the `textAlign` rule writes it. */
+function isAlignedEditorBlock(block: Element): boolean {
+  return (
+    /^(?:P|H[1-6])$/.test(block.nodeName) &&
+    /^text-align: (?:center|right|justify)$/.test(block.getAttribute('style') ?? '')
+  );
+}
+
 /**
  * Detects if content is a legacy HTML-bodied note (pre-Markdown storage).
  *
@@ -1612,6 +1636,21 @@ export function isHtmlContent(content: string): boolean {
   )
     return false;
   const body = new DOMParser().parseFromString(trimmed, 'text/html').body;
+  // A note of only the editor's own aligned blocks and images is Markdown when
+  // one holds a `[[link]]` or text sits between them: markdown-it passes those
+  // blocks through unchanged, and links them.
+  const blocks = Array.from(body.children);
+  const editorBlocksOnly = blocks.every(
+    (block) => isAlignedEditorBlock(block) || block.nodeName === 'IMG'
+  );
+  const looseText = Array.from(body.childNodes).some(
+    (node) => node.nodeType === Node.TEXT_NODE && !!node.textContent?.trim()
+  );
+  const wikiLink = blocks.some(
+    (block) =>
+      isAlignedEditorBlock(block) && new RegExp(WIKI_LINK_SOURCE).test(block.textContent ?? '')
+  );
+  if (editorBlocksOnly && (wikiLink || looseText)) return false;
   return !Array.from(body.childNodes).some((node) => {
     if (node.nodeType !== Node.TEXT_NODE || !node.textContent?.trim()) return false;
     const text = node.textContent;
@@ -1902,6 +1941,9 @@ export async function takeAgentWrite(
  * @param isWeekly - Whether this is a weekly note
  * @param color - Optional color id to stamp into frontmatter. `null`/undefined
  *   leaves the existing color in place; pass `"default"` to clear it.
+ * @param snapshotHash - For a write that is not the editor's (a tag rename): the hash
+ *   of the body it was made from. It is the write's base and the editor's is left as
+ *   it was, so an open tab's next save keeps this write as a conflict copy.
  * @returns The write result with the new content hash and any conflict copy
  */
 export async function writeNote(
@@ -1909,7 +1951,8 @@ export async function writeNote(
   content: string,
   isDaily: boolean,
   isWeekly: boolean = false,
-  color?: string | null
+  color?: string | null,
+  snapshotHash?: string
 ): Promise<NoteWriteResult> {
   const key = noteHashKey(filename, isDaily, isWeekly);
   if (lockedNoteWrites.has(key)) {
@@ -1917,7 +1960,7 @@ export async function writeNote(
   }
   if (isCloudPlaceholder(filename, isDaily, isWeekly)) throw new CloudPlaceholderWriteError();
 
-  const generation = (noteWriteGenerations.get(key) ?? 0) + 1;
+  const generation = (noteWriteGenerations.get(key) ?? 0) + (snapshotHash === undefined ? 1 : 0);
   noteWriteGenerations.set(key, generation);
   const previous = noteWriteTails.get(key) ?? Promise.resolve();
   const write = previous.then(async () => {
@@ -1927,8 +1970,9 @@ export async function writeNote(
       isDaily,
       isWeekly,
       color: color ?? null,
-      baseHash: noteWriteChainHashes.get(key) ?? noteBaseHashes.get(key) ?? null,
+      baseHash: snapshotHash ?? noteWriteChainHashes.get(key) ?? noteBaseHashes.get(key) ?? null,
     });
+    if (snapshotHash !== undefined) return result;
     // Every completed generation feeds the next queued write, but only the
     // newest requested generation may become the public editor baseline.
     noteWriteChainHashes.set(key, result.contentHash);
@@ -2431,7 +2475,7 @@ export async function exportNoteAsPlaintext(
   isDaily: boolean,
   isWeekly: boolean = false
 ): Promise<string> {
-  const markdown = await readNote(filename, isDaily, isWeekly);
+  const { content: markdown } = await readNoteSnapshot(filename, isDaily, isWeekly);
   const plain = stripMarkdown(markdown);
 
   // Reuse the existing write_binary_file IPC so we don't need a new backend
@@ -2633,11 +2677,15 @@ export async function restoreNoteFromFolder(trashId: string, noteFilename: strin
  * Renames a tag across all notes in the system.
  * @param oldTag - The tag to rename (without #)
  * @param newTag - The new tag name (without #)
- * @returns Number of notes that were updated
+ * @returns How many notes were updated, and their paths: an open tab of one has to
+ *   be reconciled like an outside change, because the app's own writes raise no watcher event
  */
-export async function renameTagGlobally(oldTag: string, newTag: string): Promise<number> {
+export async function renameTagGlobally(
+  oldTag: string,
+  newTag: string
+): Promise<{ count: number; paths: string[] }> {
   const notes = await listNotes();
-  let updatedCount = 0;
+  const paths: string[] = [];
 
   for (const note of notes) {
     // Folder-relative address: `note.name` alone resolves to notes/<name>.md,
@@ -2645,7 +2693,8 @@ export async function renameTagGlobally(oldTag: string, newTag: string): Promise
     // that happens to share its basename at the vault root.
     const backendPath = noteFileBackendPath(note);
     try {
-      const content = await readNote(backendPath, note.isDaily, note.isWeekly);
+      const snapshot = await readNoteSnapshot(backendPath, note.isDaily, note.isWeekly);
+      const content = snapshot.content;
 
       if (!hasTag(content, oldTag)) {
         continue;
@@ -2654,8 +2703,15 @@ export async function renameTagGlobally(oldTag: string, newTag: string): Promise
       const updatedContent = renameTagInContent(content, oldTag, newTag);
 
       if (updatedContent !== content) {
-        await writeNote(backendPath, updatedContent, note.isDaily, note.isWeekly);
-        updatedCount++;
+        await writeNote(
+          backendPath,
+          updatedContent,
+          note.isDaily,
+          note.isWeekly,
+          null,
+          snapshot.contentHash
+        );
+        paths.push(note.path);
       }
     } catch (err) {
       console.error(`[renameTagGlobally] Failed to process note ${backendPath}:`, err);
@@ -2663,7 +2719,7 @@ export async function renameTagGlobally(oldTag: string, newTag: string): Promise
     }
   }
 
-  return updatedCount;
+  return { count: paths.length, paths };
 }
 
 /**
@@ -2732,12 +2788,12 @@ export async function exportNoteToPdf(
   wrapper.style.cssText = `font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif; padding: ${wrapperPaddingPx}px; max-width: 760px; margin: 0 auto;`;
 
   const heading = document.createElement('h1');
-  heading.style.cssText = 'font-size: 24px; font-weight: 600; margin-bottom: 24px; color: #1a1a1a;';
+  heading.style.cssText = 'font-size: 24px; font-weight: 600; margin-bottom: 24px; color: #000000;';
   heading.textContent = title;
   wrapper.appendChild(heading);
 
   const body = document.createElement('div');
-  body.style.cssText = 'font-size: 14px; line-height: 1.6; color: #333;';
+  body.style.cssText = 'font-size: 14px; line-height: 1.6; color: #0e0d0a;';
   body.innerHTML = DOMPurify.sanitize(htmlContent, DOMPURIFY_CONFIG);
   await loadForgeRoot();
   // Strip remote images from the export DOM to avoid leaking URLs to third parties.
@@ -2753,12 +2809,12 @@ export async function exportNoteToPdf(
   container.appendChild(wrapper);
 
   container.querySelectorAll('a').forEach((link) => {
-    link.style.color = '#2563eb';
+    link.style.color = '#3a4e7a';
     link.style.textDecoration = 'underline';
   });
 
   container.querySelectorAll('code').forEach((code) => {
-    code.style.backgroundColor = '#f3f4f6';
+    code.style.backgroundColor = 'rgba(14, 13, 10, 0.06)';
     code.style.padding = '2px 4px';
     code.style.borderRadius = '4px';
     code.style.fontFamily = 'ui-monospace, SFMono-Regular, Menlo, Monaco, monospace';
@@ -2766,7 +2822,7 @@ export async function exportNoteToPdf(
   });
 
   container.querySelectorAll('pre').forEach((pre) => {
-    pre.style.backgroundColor = '#f3f4f6';
+    pre.style.backgroundColor = 'rgba(14, 13, 10, 0.06)';
     pre.style.padding = '12px';
     pre.style.borderRadius = '8px';
     pre.style.overflow = 'auto';
@@ -2778,16 +2834,16 @@ export async function exportNoteToPdf(
   });
 
   container.querySelectorAll('th, td').forEach((cell) => {
-    (cell as HTMLElement).style.border = '1px solid #d1d5db';
+    (cell as HTMLElement).style.border = '1px solid rgba(14, 13, 10, 0.24)';
     (cell as HTMLElement).style.padding = '6px 10px';
     (cell as HTMLElement).style.verticalAlign = 'top';
   });
 
   container.querySelectorAll('blockquote').forEach((bq) => {
-    bq.style.borderLeft = '3px solid #d1d5db';
+    bq.style.borderLeft = '3px solid rgba(14, 13, 10, 0.24)';
     bq.style.paddingLeft = '16px';
     bq.style.marginLeft = '0';
-    bq.style.color = '#6b7280';
+    bq.style.color = 'rgba(14, 13, 10, 0.52)';
   });
 
   const html2pdfOptions = {

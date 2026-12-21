@@ -66,7 +66,7 @@ describe('renameTagGlobally addressing', () => {
 
     const updated = await renameTagGlobally('old', 'new');
 
-    expect(updated).toBe(1);
+    expect(updated.count).toBe(1);
     const writes = writeCalls();
     expect(writes).toHaveLength(1);
     expect(writes[0].filename).toBe('Projects/roadmap.md');
@@ -81,7 +81,7 @@ describe('renameTagGlobally addressing', () => {
 
     const updated = await renameTagGlobally('old', 'new');
 
-    expect(updated).toBe(1);
+    expect(updated.count).toBe(1);
     expect(writeCalls().map((w) => w.filename)).toEqual(['Projects/roadmap.md']);
   });
 

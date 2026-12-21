@@ -9,7 +9,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { useNoteStore, isCurrentNoteViewOnly } from '@/stores/noteStore';
 import { useQuickSwitcherStore } from '@/stores/quickSwitcherStore';
 import { useToastStore } from '@/stores/toastStore';
-import { flushPendingAutosave } from './autosaveFlush';
+import { flushPendingAutosave, settleOwedWritesFor } from './autosaveFlush';
 import { namespacedKey } from './forgeStorage';
 import type { LooseNoteInfo, Note, NoteFile } from '@/types';
 
@@ -536,6 +536,71 @@ describe('pins and closing', () => {
     expect(useNoteStore.getState().openTabs).toHaveLength(0);
     expect(calls('close_loose_file')).toHaveLength(1);
   });
+
+  it.each(['New', 'a pinned tab'])(
+    'keeps an unsaved loose tab when %s takes the preview slot',
+    async (route) => {
+      const backend = invokeMock.getMockImplementation();
+      if (!backend) throw new Error('No file backend');
+      invokeMock.mockImplementation(async (command: string, payload?: Record<string, unknown>) => {
+        if (command === 'create_note') return 'Untitled.md';
+        return backend(command, payload);
+      });
+      const hook = renderEditing();
+      await openAndEdit('<p>mine</p>');
+      writeError = 'conflict:hash-disk';
+      await act(() => flushPendingAutosave());
+
+      if (route === 'New') {
+        await act(() => hook.result.current.createNote('Untitled'));
+      } else {
+        useQuickSwitcherStore.setState({ pinnedNoteIds: ['notes/Pinned.md'] });
+        await act(() => hook.result.current.loadNote(standalone('Pinned.md')));
+        await act(() => hook.result.current.loadNote(standalone('Other.md')));
+      }
+
+      const loose = useNoteStore.getState().openTabs.find((tab) => tab.id === NOTE_ID);
+      expect(loose?.content).toBe('<p>mine</p>');
+      expect(calls('close_loose_file')).toHaveLength(0);
+    }
+  );
+
+  it.each([false, true])(
+    'closes a moved file once its text is saved as a copy (typed during the copy: %s)',
+    async (typedDuringCopy) => {
+      renderEditing();
+      await openAndEdit('<p>mine</p>');
+      writeError = 'Moved';
+      await act(() => flushPendingAutosave());
+      const backend = invokeMock.getMockImplementation();
+      if (!backend) throw new Error('No IPC mock');
+      invokeMock.mockImplementation(async (command: string, payload?: Record<string, unknown>) => {
+        if (command === 'save_loose_copy_dialog') {
+          if (typedDuringCopy) {
+            useNoteStore.getState().updateNoteContent('<p>mine and more</p>', NOTE_ID);
+          }
+          return 'recovered.md';
+        }
+        return backend(command, payload);
+      });
+      render(<LooseFileBanner />);
+
+      await act(async () => {
+        fireEvent.click(screen.getByRole('button', { name: 'Save a copy and close…' }));
+      });
+      await act(() => new Promise((resolve) => setTimeout(resolve, 0)));
+
+      expect(calls('save_loose_copy_dialog')[0][1]).toMatchObject({ body: 'mine' });
+      if (typedDuringCopy) {
+        expect(activeNote().content).toBe('<p>mine and more</p>');
+        expect(calls('close_loose_file')).toHaveLength(0);
+      } else {
+        expect(useNoteStore.getState().openTabs).toHaveLength(0);
+        expect(calls('close_loose_file')).toHaveLength(1);
+        await expect(settleOwedWritesFor('Forge change')).resolves.toBeUndefined();
+      }
+    }
+  );
 
   it('keeps and activates an inactive unsaved loose tab when closing all tabs', async () => {
     const hook = renderEditing();

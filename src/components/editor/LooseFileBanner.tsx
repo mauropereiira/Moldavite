@@ -8,6 +8,7 @@ import {
   keepMineLooseNote,
   reloadLooseNote,
   saveLooseCopy,
+  saveLooseCopyAndClose,
   useLooseStatusStore,
 } from '@/lib/looseFiles';
 import { useNoteStore } from '@/stores/noteStore';
@@ -66,9 +67,9 @@ export function LooseFileBanner() {
     }
   };
 
-  const saveCopy = () =>
+  const saveCopy = (close: boolean) =>
     run(async () => {
-      const name = await saveLooseCopy(currentNote);
+      const name = await (close ? saveLooseCopyAndClose : saveLooseCopy)(currentNote);
       if (name) toast.success(`Saved a copy as ${name}`);
     });
 
@@ -97,9 +98,14 @@ export function LooseFileBanner() {
           )}
         </>
       )}
-      <BannerAction disabled={busy} onClick={() => void saveCopy()}>
+      <BannerAction disabled={busy} onClick={() => void saveCopy(false)}>
         Save a copy…
       </BannerAction>
+      {status === 'moved' && !isLooseViewOnly(currentNote) && (
+        <BannerAction disabled={busy} onClick={() => void saveCopy(true)}>
+          Save a copy and close…
+        </BannerAction>
+      )}
     </div>
   );
 }

@@ -2,6 +2,7 @@ import { useState, useMemo } from 'react';
 import { CollapsibleSection } from './CollapsibleSection';
 import { renameTagGlobally, isValidTag } from '@/lib';
 import { useToast } from '@/hooks/useToast';
+import { reconcileExternalNoteChange } from '@/hooks/useForgeWatcher';
 import { applyImpactOrigin } from '@/lib/impactOrigin';
 import { SignatureEmptyState } from '@/components/ui/SignatureMark';
 import { DialogSurface } from '@/components/ui/DialogSurface';
@@ -95,7 +96,8 @@ export function TagsSection({
 
     setIsRenaming(true);
     try {
-      const count = await renameTagGlobally(renamingTag, trimmedNew);
+      const { count, paths } = await renameTagGlobally(renamingTag, trimmedNew);
+      await Promise.all(paths.map((path) => reconcileExternalNoteChange(path).catch(() => {})));
       toast.success(
         `Renamed #${renamingTag} to #${trimmedNew} in ${count} note${count !== 1 ? 's' : ''}`
       );
