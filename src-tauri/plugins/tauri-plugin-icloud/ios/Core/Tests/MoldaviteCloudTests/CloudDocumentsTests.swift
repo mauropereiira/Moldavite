@@ -62,6 +62,30 @@ final class CloudDocumentsTests: XCTestCase {
         XCTAssertNil(documents.relativePath(for: URL(fileURLWithPath: root.path + "-other/note.md")))
     }
 
+    func testContainerPathsWithAndWithoutPrivatePrefixMapToTheSameNote() throws {
+        XCTAssertTrue(root.path.hasPrefix("/var/"), root.path)
+        let privateRoot = URL(fileURLWithPath: "/private" + root.path)
+        let cloud = CloudDocuments(root: privateRoot)
+        try FileManager.default.createDirectory(at: root.appendingPathComponent("notes"),
+                                                withIntermediateDirectories: true)
+        try Data("body".utf8).write(to: root.appendingPathComponent("notes/a.md"))
+        for base in [privateRoot, root!] {
+            for docs in [cloud, documents!] {
+                XCTAssertEqual(docs.relativePath(for: base.appendingPathComponent("notes/a.md")), "notes/a.md",
+                               base.path)
+                XCTAssertEqual(docs.relativePath(for: base.appendingPathComponent("notes/gone.md")),
+                               "notes/gone.md", base.path)
+            }
+        }
+        XCTAssertNil(cloud.relativePath(for: URL(fileURLWithPath: "/private" + root.path + "-other/a.md")))
+        XCTAssertNil(cloud.relativePath(for: privateRoot.appendingPathComponent("../outside.md")))
+        let predicate = cloud.metadataPredicate()
+        let item = { (path: String) in [NSMetadataItemPathKey: path] as NSDictionary }
+        XCTAssertTrue(predicate.evaluate(with: item("/private" + root.path + "/notes/a.md")))
+        XCTAssertTrue(predicate.evaluate(with: item(root.path + "/notes/a.md")))
+        XCTAssertFalse(predicate.evaluate(with: item(root.path + "-other/notes/a.md")))
+    }
+
     func testPlaceholderIsPendingAndNeverReadAsContent() throws {
         try Data("placeholder metadata".utf8).write(to: root.appendingPathComponent(".note.md.icloud"))
         let item = try documents.item(at: "note.md")

@@ -98,6 +98,16 @@ fn locked_sibling(path: &Path) -> PathBuf {
     PathBuf::from(name)
 }
 
+pub(crate) fn has_locked_sibling(path: &Path) -> bool {
+    let locked = locked_sibling(path);
+    match fs::symlink_metadata(&locked) {
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            crate::cloud_forge::is_remote_name(&locked)
+        }
+        _ => true,
+    }
+}
+
 /// A name iCloud lists in the synced Forge is taken even before its contents
 /// reach this device.
 fn note_name_is_taken(path: &Path) -> bool {
@@ -1185,18 +1195,14 @@ pub(crate) fn rename_note(
 
     let new_path = rename_note_in(&dir, &old_filename, &new_filename, is_daily, is_weekly)?;
 
-    let content_after_rename = fs::read_to_string(&new_path).unwrap_or_default();
-    index.rename_note(
+    rewrite_inbound_links_in_roots(
+        &[get_daily_dir()?, get_weekly_dir()?, get_standalone_dir()?],
         &crate::semantic::note_rel_path(&old_filename, is_daily, is_weekly),
         &crate::semantic::note_rel_path(&new_filename, is_daily, is_weekly),
-        &content_after_rename,
+        &fs::read_to_string(&new_path).unwrap_or_default(),
+        &index,
+        None,
     );
-
-    // A rename must not break inbound [[links]]: rewrite targets that
-    // resolved to the old name in every other note.
-    let old_stem = note_ref_stem(&old_filename);
-    let new_stem = note_ref_stem(&new_filename);
-    rewrite_inbound_links(old_stem, new_stem, &index)?;
 
     crate::semantic::note_removed(&crate::semantic::note_rel_path(
         &old_filename,
@@ -1228,28 +1234,16 @@ pub(crate) fn rename_note(
 /// watcher event is what reloads, or prompts about, a rewritten note that is
 /// open in the editor. Suppressing it leaves the editor on the old link and
 /// the old base hash, and its next autosave writes a conflict copy.
-fn rewrite_inbound_links(
-    old_stem: &str,
-    new_stem: &str,
-    index: &Arc<BacklinksIndex>,
-) -> Result<(), String> {
-    rewrite_inbound_links_in_roots(
-        &[get_daily_dir()?, get_weekly_dir()?, get_standalone_dir()?],
-        old_stem,
-        new_stem,
-        index,
-        None,
-    );
-    Ok(())
-}
-
 fn rewrite_inbound_links_in_roots(
     roots: &[PathBuf],
-    old_stem: &str,
-    new_stem: &str,
+    old: &str,
+    new: &str,
+    content: &str,
     index: &Arc<BacklinksIndex>,
     resolver: Option<&crate::backlinks_index::Resolver>,
 ) {
+    let old_stem = note_ref_stem(old);
+    let new_stem = note_ref_stem(new);
     let (slug_shared, mut name_owners) = old_name_owners_in_roots(roots, old_stem);
     if crate::wiki::same_note_name(new_stem, old_stem) {
         name_owners = name_owners.saturating_sub(1);
@@ -1257,13 +1251,17 @@ fn rewrite_inbound_links_in_roots(
     // Another note still answers to the old name, so a link naming it may mean
     // that note, and rewriting it would repoint links the rename never owned.
     if name_owners > 0 {
+        index.remove_note(old);
+        index.update_note(new, content);
         return;
     }
+    index.rename_note(old, new, content);
     for root in roots {
         if !root.exists() {
             continue;
         }
         for entry in walkdir::WalkDir::new(root)
+            .follow_root_links(false)
             .into_iter()
             .filter_entry(|e| !e.file_name().to_string_lossy().starts_with('.'))
             .flatten()
@@ -1274,6 +1272,7 @@ fn rewrite_inbound_links_in_roots(
             if !entry.file_type().is_file()
                 || path.extension().and_then(|s| s.to_str()) != Some("md")
                 || crate::cloud_forge::is_evicted(path)
+                || has_locked_sibling(path)
             {
                 continue;
             }
@@ -1324,6 +1323,7 @@ fn old_name_owners_in_roots(roots: &[PathBuf], old_stem: &str) -> (bool, usize) 
     let mut name_owners = 0;
     for root in roots.iter().filter(|root| root.exists()) {
         for entry in walkdir::WalkDir::new(root)
+            .follow_root_links(false)
             .into_iter()
             .filter_entry(|e| !e.file_name().to_string_lossy().starts_with('.'))
             .flatten()
@@ -1347,28 +1347,33 @@ fn old_name_owners_in_roots(roots: &[PathBuf], old_stem: &str) -> (bool, usize) 
 
 #[tauri::command]
 pub(crate) fn clear_all_notes(index: State<'_, Arc<BacklinksIndex>>) -> Result<(), String> {
-    let roots = [get_daily_dir()?, get_weekly_dir()?, get_standalone_dir()?];
-    visit_note_files(&roots, |path| {
+    let forge = get_notes_dir()?;
+    visit_note_files(&forge, |path| {
         fs::remove_file(path).map_err(|e| e.to_string())
     })?;
 
     index.remove_all();
     crate::semantic::all_notes_removed();
-    crate::search_index::all_notes_removed_in(get_notes_dir()?);
+    crate::search_index::all_notes_removed_in(forge);
 
     Ok(())
 }
 
 fn visit_note_files(
-    roots: &[PathBuf],
+    forge: &Path,
     mut operation: impl FnMut(&Path) -> Result<(), String>,
 ) -> Result<u32, String> {
+    let roots = ["daily", "weekly", "notes"].map(|name| forge.join(name));
+    for root in &roots {
+        validate_path_within_base(root, forge)?;
+    }
     let mut count = 0;
     for root in roots {
-        if !root.exists() {
+        if !root.try_exists().map_err(|e| e.to_string())? {
             continue;
         }
         for entry in walkdir::WalkDir::new(root)
+            .follow_root_links(false)
             .follow_links(false)
             .into_iter()
             .filter_entry(|entry| {
@@ -1526,20 +1531,27 @@ fn move_note_in(
     Ok((filename, final_filename, new_relative_path, dest_path))
 }
 
+#[cfg(unix)]
+fn repair_permissions(forge: &Path) -> Result<u32, String> {
+    use std::os::unix::fs::PermissionsExt;
+    let mut fixed = 0;
+    visit_note_files(forge, |path| {
+        let metadata = fs::symlink_metadata(path).map_err(|e| e.to_string())?;
+        if metadata.is_file() && metadata.permissions().mode() & 0o7777 != 0o600 {
+            fs::set_permissions(path, fs::Permissions::from_mode(0o600))
+                .map_err(|e| e.to_string())?;
+            fixed += 1;
+        }
+        Ok(())
+    })?;
+    Ok(fixed)
+}
+
 #[tauri::command]
 pub(crate) fn fix_note_permissions() -> Result<u32, String> {
     #[cfg(unix)]
     {
-        use std::os::unix::fs::PermissionsExt;
-        let mut fixed_count = 0u32;
-
-        let roots = [get_daily_dir()?, get_weekly_dir()?, get_standalone_dir()?];
-        fixed_count += visit_note_files(&roots, |path| {
-            let permissions = fs::Permissions::from_mode(0o600);
-            fs::set_permissions(path, permissions).map_err(|e| e.to_string())
-        })?;
-
-        Ok(fixed_count)
+        repair_permissions(&get_notes_dir()?)
     }
 
     #[cfg(not(unix))]
@@ -1550,6 +1562,63 @@ pub(crate) fn fix_note_permissions() -> Result<u32, String> {
 mod tests {
     use super::*;
     use std::path::PathBuf;
+
+    #[test]
+    fn safety_shared_name_keeps_incoming_backlinks() {
+        let tmp = TempDir::new("rename-shared");
+        let notes = tmp.path().join("notes");
+        fs::create_dir_all(notes.join("Home")).unwrap();
+        fs::write(notes.join("Home/plan.md"), "other").unwrap();
+        let index = Arc::new(BacklinksIndex::new());
+        index.update_note_with(
+            "notes/inbound.md",
+            "[[plan]]",
+            &crate::wiki::note_name_to_filename,
+        );
+        rewrite_inbound_links_in_roots(
+            &[notes],
+            "notes/Work/plan.md",
+            "notes/Work/renamed.md",
+            "body",
+            &index,
+            None,
+        );
+        assert!(index.get("renamed.md", "renamed").is_empty());
+        assert_eq!(index.get("plan.md", "plan").len(), 1);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn safety_bulk_checks_every_root_before_visiting_any_file() {
+        let tmp = TempDir::new("bulk-link");
+        let daily = tmp.path().join("daily");
+        let outside = TempDir::new("outside");
+        fs::create_dir(&daily).unwrap();
+        fs::write(daily.join("today.md"), "inside").unwrap();
+        fs::write(outside.path().join("other.md"), "outside").unwrap();
+        let notes = tmp.path().join("notes");
+        std::os::unix::fs::symlink(outside.path(), &notes).unwrap();
+        let mut visited = Vec::new();
+        let result = visit_note_files(tmp.path(), |path| {
+            visited.push(path.to_owned());
+            Ok(())
+        });
+        assert!(visited.is_empty(), "{visited:?}");
+        assert!(result.is_err());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn safety_permission_repair_counts_only_changes() {
+        use std::os::unix::fs::PermissionsExt;
+        let tmp = TempDir::new("permissions-skip");
+        fs::create_dir(tmp.path().join("notes")).unwrap();
+        let note = tmp.path().join("notes/note.md");
+        fs::write(&note, "note").unwrap();
+        fs::set_permissions(&note, fs::Permissions::from_mode(0o644)).unwrap();
+        assert_eq!(repair_permissions(tmp.path()), Ok(1));
+        assert_eq!(repair_permissions(tmp.path()), Ok(0));
+    }
 
     struct TempDir(PathBuf);
     impl TempDir {
@@ -2358,8 +2427,9 @@ mod tests {
         let index = Arc::new(BacklinksIndex::new());
         rewrite_inbound_links_in_roots(
             std::slice::from_ref(&notes),
-            note_ref_stem("Projects/meeting-notes.md"),
-            note_ref_stem("Projects/q3-planning.md"),
+            "notes/Projects/meeting-notes.md",
+            "notes/Projects/q3-planning.md",
+            "",
             &index,
             Some(&crate::wiki::note_name_to_filename),
         );
@@ -2386,8 +2456,9 @@ mod tests {
         rename_note_in(&notes, "Plan (copy).md", "Roadmap.md", false, false).unwrap();
         rewrite_inbound_links_in_roots(
             std::slice::from_ref(&notes),
-            note_ref_stem("Plan (copy).md"),
-            note_ref_stem("Roadmap.md"),
+            "notes/Plan (copy).md",
+            "notes/Roadmap.md",
+            "",
             &Arc::new(BacklinksIndex::new()),
             Some(&crate::wiki::note_name_to_filename),
         );
@@ -2411,8 +2482,9 @@ mod tests {
         rename_note_in(&notes, "Work/Plan.md", "Work/Roadmap.md", false, false).unwrap();
         rewrite_inbound_links_in_roots(
             std::slice::from_ref(&notes),
-            note_ref_stem("Work/Plan.md"),
-            note_ref_stem("Work/Roadmap.md"),
+            "notes/Work/Plan.md",
+            "notes/Work/Roadmap.md",
+            "",
             &Arc::new(BacklinksIndex::new()),
             Some(&crate::wiki::note_name_to_filename),
         );
@@ -2440,6 +2512,7 @@ mod tests {
             std::slice::from_ref(&notes),
             "old-name",
             "new-name",
+            "",
             &Arc::new(BacklinksIndex::new()),
             Some(&crate::wiki::note_name_to_filename),
         );
@@ -2730,7 +2803,7 @@ mod tests {
         fs::write(notes.join("Projects/Deep/keep.txt"), "keep").unwrap();
         fs::write(notes.join(".hidden/keep.md"), "hidden").unwrap();
 
-        let removed = visit_note_files(&[daily, weekly, notes.clone()], |path| {
+        let removed = visit_note_files(tmp.path(), |path| {
             fs::remove_file(path).map_err(|e| e.to_string())
         })
         .unwrap();
@@ -2762,18 +2835,7 @@ mod tests {
             fs::set_permissions(path, fs::Permissions::from_mode(0o644)).unwrap();
         }
 
-        let fixed = visit_note_files(
-            &[
-                tmp.path().join("daily"),
-                tmp.path().join("weekly"),
-                tmp.path().join("notes"),
-            ],
-            |path| {
-                fs::set_permissions(path, fs::Permissions::from_mode(0o600))
-                    .map_err(|e| e.to_string())
-            },
-        )
-        .unwrap();
+        let fixed = repair_permissions(tmp.path()).unwrap();
         assert_eq!(fixed, files.len() as u32);
         for path in files {
             assert_eq!(
@@ -2897,6 +2959,7 @@ mod tests {
             &[daily, weekly, tmp.path().join("notes")],
             "café",
             "日本語ノート",
+            "",
             &index,
             Some(&crate::wiki::note_name_to_filename),
         );

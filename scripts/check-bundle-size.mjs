@@ -39,7 +39,11 @@ const BUDGETS = [
   // the top bar and the Settings page. Measured 135.2 KB / 24.8 KB gz.
   // 141 / 27: the Winter theme (two palettes, the day and evening field, the
   // falling snow and the snowflake divider). Measured 138.8 KB / 25.5 KB gz.
-  { pattern: /^index-.*\.css$/, rawKb: 141, gzipKb: 27 },
+  // 149 / 28: the 2.13 readability round (darker and brighter text tokens per
+  // theme, visible control edges, thicker focus rings, wider scrollbars, note
+  // tints that follow the theme with a hex fallback, the Forge transfer
+  // dialog). Measured 146.0 KB / 26.4 KB gz.
+  { pattern: /^index-.*\.css$/, rawKb: 149, gzipKb: 28 },
   // Mobile CSS loads only on mobile, before the first render.
   // 22: pinning the onboarding step indicator and footer needs a real flex
   // column rather than an auto-height centred sheet, which is ~0.4 KB raw.
@@ -50,7 +54,10 @@ const BUDGETS = [
   // 30 / 5: the rail, Index, Trash page and Settings round (touch switches and
   // sliders, stuck-hover fixes, the page scrim above the keyboard, calendar
   // targets) adds 2.3 KB raw. Measured 28.3 KB / 4.6 KB gz.
-  { pattern: /^mobile-.*\.css$/, rawKb: 30, gzipKb: 5 },
+  // 36 / 6: the 2.13 iPhone and iPad round (iPad Search palette, two-column
+  // Agenda and two-pane Settings, the scrolling Index, 44pt targets, the
+  // keyboard-aware caret and strips). Measured 34.5 KB / 5.7 KB gz.
+  { pattern: /^mobile-.*\.css$/, rawKb: 36, gzipKb: 6 },
 ];
 
 // Soft cap on combined app (non-vendor) JS — sum of all index-*.js chunks.
@@ -202,7 +209,12 @@ const BUDGETS = [
 // 734 / 223: holding a save while a note changed on disk awaits its answer,
 // queued undo saves, the phone's event details and the Index search shortcut
 // for 5.4 KB raw / 1.8 KB gz. Measured 726.7 KB / 220.8 KB gz locally.
-const APP_JS_BUDGET = { rawKb: 734, gzipKb: 223 };
+// 752 / 231: the 2.13 round (Forge export and import with preview, iCloud
+// live updates and the focus re-check, inline images, keyboard menus and
+// resizing, the iPad layouts and edge swipe), with the release notes now loaded
+// only when shown. Measured 747.5 KB / 228.6 KB gz locally; Linux CI runs
+// about 3 KB higher. No new dependencies.
+const APP_JS_BUDGET = { rawKb: 752, gzipKb: 231 };
 
 async function main() {
   let entries;

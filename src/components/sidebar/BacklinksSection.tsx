@@ -1,8 +1,9 @@
-import { useState, useEffect, useMemo } from 'react';
+import { useMemo } from 'react';
 import { useShallow } from 'zustand/react/shallow';
 import { CollapsibleSection } from './CollapsibleSection';
 import { useNoteStore } from '@/stores';
-import { findBacklinks, readNoteSnapshot, noteFileBackendPath, type BacklinkInfo } from '@/lib';
+import { useBacklinks } from '@/hooks/useBacklinks';
+import { noteNameToFilename, normalizeNoteName } from '@/lib';
 import type { NoteFile } from '@/types';
 import { SignatureEmptyState } from '@/components/ui/SignatureMark';
 import { isLooseId } from '@/lib/looseId';
@@ -32,89 +33,33 @@ export function BacklinksSection({
         state.currentNote && !isLooseId(state.currentNote.id) ? state.currentNote.title : null,
     }))
   );
-  const [noteContents, setNoteContents] = useState<Map<string, string>>(new Map());
-
-  const noteInfo = useMemo(() => {
-    const map = new Map<string, { name: string; isDaily: boolean }>();
-    for (const note of notes) {
-      map.set(note.path, { name: note.name, isDaily: note.isDaily || false });
-    }
-    return map;
-  }, [notes]);
-
-  useEffect(() => {
-    let cancelled = false;
-
-    const loadContents = async () => {
-      const contents = new Map<string, string>();
-
-      for (const note of notes) {
-        if (note.isLocked || note.notDownloaded) continue;
-
-        try {
-          // Snapshot read: scanning for backlinks must not adopt the note's
-          // save baseline, or a later save could overwrite an external edit
-          // without preserving it as a conflict copy.
-          const { content } = await readNoteSnapshot(
-            noteFileBackendPath(note),
-            note.isDaily || false,
-            note.isWeekly || false
-          );
-          contents.set(note.path, content);
-        } catch {
-          // Skip notes we can't read
-        }
-        if (cancelled) return;
-      }
-
-      if (!cancelled) setNoteContents(contents);
-    };
-
-    loadContents();
-    return () => {
-      cancelled = true;
-    };
-  }, [notes]);
-
-  // The result carries the inputs it was computed from, so a result belonging
-  // to an earlier note or an earlier scan is recognised as stale during render
-  // instead of being cleared from an effect.
-  const [computed, setComputed] = useState<{
-    title: string;
-    contents: Map<string, string>;
-    info: typeof noteInfo;
-    links: BacklinkInfo[];
-  } | null>(null);
-  const isFresh =
-    computed !== null &&
-    computed.title === currentNoteTitle &&
-    computed.contents === noteContents &&
-    computed.info === noteInfo;
-  const backlinks = isFresh ? computed.links : [];
-  const isLoading = Boolean(currentNoteTitle) && noteContents.size > 0 && !isFresh;
-
-  useEffect(() => {
-    if (!currentNoteTitle || noteContents.size === 0) return;
-
-    // Use setTimeout to avoid blocking UI
-    const timer = setTimeout(() => {
-      setComputed({
-        title: currentNoteTitle,
-        contents: noteContents,
-        info: noteInfo,
-        links: findBacklinks(currentNoteTitle, noteContents, noteInfo),
+  const filename = currentNoteTitle ? currentNoteId?.split('/').pop() || null : null;
+  const alias = currentNoteTitle ? noteNameToFilename(currentNoteTitle) : null;
+  const indexed = useBacklinks(filename, notes);
+  const aliased = useBacklinks(alias !== filename ? alias : null, notes);
+  const backlinks = useMemo(() => {
+    if (!currentNoteTitle) return [];
+    const paths = new Set<string>();
+    for (const link of indexed.backlinks ?? []) paths.add(link.fromPath);
+    for (const link of aliased.backlinks ?? []) paths.add(link.fromPath);
+    if (!paths.size) return [];
+    const target = normalizeNoteName(currentNoteTitle);
+    return notes
+      .filter(
+        (note) =>
+          paths.has(note.path) &&
+          !note.isLocked &&
+          !note.notDownloaded &&
+          note.path !== currentNoteId &&
+          normalizeNoteName(note.name) !== target
+      )
+      .map((note) => ({ note, name: note.name.replace(/\.md$/i, '') }))
+      .sort((a, b) => {
+        if (a.note.isDaily !== b.note.isDaily) return a.note.isDaily ? -1 : 1;
+        return a.note.isDaily ? b.name.localeCompare(a.name) : a.name.localeCompare(b.name);
       });
-    }, 0);
-
-    return () => clearTimeout(timer);
-  }, [currentNoteTitle, noteContents, noteInfo]);
-
-  const handleBacklinkClick = (backlink: BacklinkInfo) => {
-    const note = notes.find((n) => n.path === backlink.sourcePath);
-    if (note) {
-      onNoteClick(note);
-    }
-  };
+  }, [notes, currentNoteId, currentNoteTitle, indexed.backlinks, aliased.backlinks]);
+  const isLoading = !backlinks.length && (indexed.loading || aliased.loading);
 
   if (!currentNoteId) {
     return null;
@@ -137,13 +82,13 @@ export function BacklinksSection({
             <span>No backlinks yet.</span>
           </SignatureEmptyState>
         ) : (
-          backlinks.map((backlink) => (
+          backlinks.map(({ note, name }) => (
             <button
-              key={backlink.sourcePath}
-              onClick={() => handleBacklinkClick(backlink)}
+              key={note.path}
+              onClick={() => onNoteClick(note)}
               className="sidebar-item sidebar-item-animated w-full px-3 py-1.5 text-sm text-left"
             >
-              <span className="truncate">{backlink.sourceName}</span>
+              <span className="truncate">{name}</span>
             </button>
           ))
         )}

@@ -123,19 +123,20 @@ export function SidebarNotesList({
         onDragLeave={onRootDragLeave}
         onDrop={onRootDrop}
       >
-        {notes.map((note, index) => (
-          <DraggableNoteItem
-            key={note.path}
-            note={note}
-            isActive={isNoteActive(note)}
-            onClick={onNoteClick}
-            onSelectionClick={onNoteSelectionClick}
-            onContextMenu={onNoteContextMenu}
-            tags={getNoteTags ? getNoteTags(note.path) : undefined}
-            index={index}
-            onReorder={onNoteReorder}
-          />
-        ))}
+        {!isCollapsed &&
+          notes.map((note, index) => (
+            <DraggableNoteItem
+              key={note.path}
+              note={note}
+              isActive={isNoteActive(note)}
+              onClick={onNoteClick}
+              onSelectionClick={onNoteSelectionClick}
+              onContextMenu={onNoteContextMenu}
+              tags={getNoteTags ? getNoteTags(note.path) : undefined}
+              index={index}
+              onReorder={onNoteReorder}
+            />
+          ))}
         {showEmptyState && (
           <SignatureEmptyState className="px-3 py-2 text-xs">
             <div>

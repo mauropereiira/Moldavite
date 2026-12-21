@@ -40,8 +40,14 @@ Allow iCloud time to upload and download changes. With Optimize Mac Storage
 on, macOS can keep a note only in iCloud; the note list marks it with a small
 cloud. Opening it shows **This note is in iCloud** with a **Download** button,
 and the note opens for editing as soon as it arrives. Moldavite downloads a
-note only when you ask. If the same note was changed on two devices before
-they synced, the other version is kept beside it as a `(conflict …)` copy.
+note only when you ask, or when a note open in a tab gets a newer version.
+
+A note changed on another device updates in place in an open tab, keeping your
+place, and says **Updated from another device**. Moldavite also checks the open
+note when you come back to the app. If you were editing it at the same time,
+Moldavite asks which version to keep, and keeping yours saves the other one
+beside it as a `(conflict …)` copy. If the same note was changed on two devices
+before they synced, the other version is kept beside it as a `(conflict …)` copy.
 iCloud sync also propagates changes and deletions, so keep a separate backup of
 important notes.
 

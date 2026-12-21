@@ -244,7 +244,7 @@ export function useFolders() {
    * @returns The new note path
    */
   const moveNoteToFolder = useCallback(
-    async (notePath: string, toFolder?: string) => {
+    async (notePath: string, toFolder?: string, options?: { bulk?: boolean }) => {
       let heldAutosavePath: string | null = null;
       const releasePathChange = await acquireAutosavePathChange();
       try {
@@ -285,6 +285,7 @@ export function useFolders() {
             console.error('[useFolders] Failed to migrate secondary note references:', error);
           }
         }
+        if (options?.bulk) return newPath;
         // The move is already committed and renameNoteReferences carries enough
         // metadata to keep the sidebar coherent if this best-effort refresh fails.
         try {
@@ -298,7 +299,7 @@ export function useFolders() {
         if (heldAutosavePath) {
           await abortAutosavePathChange(heldAutosavePath).catch(() => {});
         }
-        toast.error(String(error));
+        if (!options?.bulk) toast.error(String(error));
         throw error;
       } finally {
         releasePathChange();

@@ -10,6 +10,9 @@ import type { CalendarEvent } from '@/types';
 import { eventLayoutForDay } from './timeLayout';
 
 const HOUR_HEIGHT = 60; // pixels per hour
+const TOOLTIP_WIDTH = 280;
+const TOOLTIP_HEIGHT = 240;
+const TOOLTIP_GAP = 8;
 const EVENT_WASH_ALPHA = 0.09;
 const EVENT_WASH_HOVER_ALPHA = 0.14;
 
@@ -21,6 +24,20 @@ async function openEventUrl(url: string) {
   } catch (error) {
     console.error('[EventBlock] Failed to open event link:', error);
   }
+}
+
+function tooltipPosition(anchor: DOMRect): CSSProperties {
+  const width = Math.min(TOOLTIP_WIDTH, window.innerWidth - 2 * TOOLTIP_GAP);
+  const maxHeight = Math.min(TOOLTIP_HEIGHT, window.innerHeight - 2 * TOOLTIP_GAP);
+  const fitsRight = anchor.right + width + 2 * TOOLTIP_GAP <= window.innerWidth;
+  return {
+    width,
+    maxHeight,
+    left: fitsRight
+      ? anchor.right + TOOLTIP_GAP
+      : Math.max(TOOLTIP_GAP, anchor.left - width - TOOLTIP_GAP),
+    top: Math.max(TOOLTIP_GAP, Math.min(anchor.top, window.innerHeight - maxHeight - TOOLTIP_GAP)),
+  };
 }
 
 function sourceColorWash(sourceColor: string, alpha: number, fallback: string): string {
@@ -58,11 +75,11 @@ export function EventBlock({
   dayStart,
   dayEnd,
 }: EventBlockProps) {
-  const [showTooltip, setShowTooltip] = useState(false);
+  const [anchor, setAnchor] = useState<DOMRect | null>(null);
 
   const mobile = isMobilePlatform();
   const [detailsOpen, setDetailsOpen] = useState(false);
-  const handleClick = () => (mobile ? setDetailsOpen(true) : openEventUrl(event.url));
+  const handleClick = () => (mobile || !event.url ? setDetailsOpen(true) : openEventUrl(event.url));
 
   // Position by elapsed instants and clip to the displayed local day. Wall
   // clock fields collide during a fall-back hour and go negative overnight.
@@ -78,13 +95,13 @@ export function EventBlock({
   const sourceColor = event.calendarColor || 'var(--calendar-google)';
   const wash = sourceColorWash(
     sourceColor,
-    showTooltip ? EVENT_WASH_HOVER_ALPHA : EVENT_WASH_ALPHA,
-    showTooltip ? 'var(--active-overlay)' : 'var(--hover-overlay)'
+    anchor ? EVENT_WASH_HOVER_ALPHA : EVENT_WASH_ALPHA,
+    anchor ? 'var(--active-overlay)' : 'var(--hover-overlay)'
   );
 
   return (
     <div
-      className={`absolute event-item-enter ${event.url ? 'cursor-pointer' : ''}`}
+      className="absolute event-item-enter cursor-pointer"
       style={
         {
           top: `${topPosition}px`,
@@ -98,20 +115,16 @@ export function EventBlock({
         } as CSSProperties
       }
       onClick={handleClick}
-      role={mobile || event.url ? 'button' : undefined}
-      tabIndex={mobile || event.url ? 0 : undefined}
+      role="button"
+      tabIndex={0}
       onKeyDown={(e) => {
-        if (
-          e.target === e.currentTarget &&
-          (mobile || event.url) &&
-          (e.key === 'Enter' || e.key === ' ')
-        ) {
+        if (e.target === e.currentTarget && (e.key === 'Enter' || e.key === ' ')) {
           e.preventDefault();
           void handleClick();
         }
       }}
-      onMouseEnter={() => setShowTooltip(true)}
-      onMouseLeave={() => setShowTooltip(false)}
+      onMouseEnter={(e) => setAnchor(e.currentTarget.getBoundingClientRect())}
+      onMouseLeave={() => setAnchor(null)}
     >
       <span
         className="absolute"
@@ -125,7 +138,7 @@ export function EventBlock({
             <span
               className="event-title min-w-0 flex-1 truncate text-xs leading-tight"
               style={{
-                color: showTooltip ? 'var(--text-primary)' : 'var(--text-secondary)',
+                color: anchor ? 'var(--text-primary)' : 'var(--text-secondary)',
               }}
             >
               {event.title}
@@ -149,56 +162,62 @@ export function EventBlock({
         </div>
       </div>
 
-      {/* Tooltip on hover */}
-      {showTooltip && !mobile && (
-        <div
-          className="absolute left-full top-0 ml-2 z-30 p-3 min-w-[200px] max-w-[280px] modal-content-enter"
-          style={{
-            backgroundColor: 'var(--bg-elevated)',
-            border: '1px solid var(--border-muted)',
-          }}
-        >
-          <div className="flex items-start gap-2">
-            <span
-              className="mt-1.5 h-1.5 w-1.5 flex-shrink-0"
-              style={{ backgroundColor: sourceColor }}
-              aria-hidden="true"
-            />
-            <div className="min-w-0">
-              <div className="text-sm" style={{ color: 'var(--text-secondary)' }}>
-                {event.title}
+      {anchor &&
+        !mobile &&
+        !detailsOpen &&
+        createPortal(
+          <div
+            role="tooltip"
+            className="fixed pointer-events-none z-[var(--z-notice)] p-3 break-words modal-content-enter"
+            style={{
+              ...tooltipPosition(anchor),
+              overflow: 'hidden',
+              backgroundColor: 'var(--bg-elevated)',
+              border: '1px solid var(--border-muted)',
+            }}
+          >
+            <div className="flex items-start gap-2">
+              <span
+                className="mt-1.5 h-1.5 w-1.5 flex-shrink-0"
+                style={{ backgroundColor: sourceColor }}
+                aria-hidden="true"
+              />
+              <div className="min-w-0">
+                <div className="text-sm" style={{ color: 'var(--text-secondary)' }}>
+                  {event.title}
+                </div>
+                <div className="text-[10px]" style={{ color: 'var(--text-muted)' }}>
+                  {timeDisplay}
+                </div>
               </div>
-              <div className="text-[10px]" style={{ color: 'var(--text-muted)' }}>
-                {timeDisplay}
+            </div>
+            {event.location && (
+              <div className="mt-1 text-[10px]" style={{ color: 'var(--text-muted)' }}>
+                Location: {event.location}
               </div>
-            </div>
-          </div>
-          {event.location && (
-            <div className="mt-1 text-[10px]" style={{ color: 'var(--text-muted)' }}>
-              Location: {event.location}
-            </div>
-          )}
-          {event.notes && (
-            <div
-              className="mt-2 pt-2 text-xs line-clamp-3"
-              style={{
-                borderTop: '1px solid var(--border-muted)',
-                color: 'var(--text-secondary)',
-              }}
-            >
-              {event.notes}
-            </div>
-          )}
-          {event.url && (
-            <div
-              className="mt-2 inline-block text-[10px]"
-              style={{ color: 'var(--text-primary)', borderBottom: '1px solid currentColor' }}
-            >
-              Open in calendar
-            </div>
-          )}
-        </div>
-      )}
+            )}
+            {event.notes && (
+              <div
+                className="mt-2 pt-2 text-xs line-clamp-3"
+                style={{
+                  borderTop: '1px solid var(--border-muted)',
+                  color: 'var(--text-secondary)',
+                }}
+              >
+                {event.notes}
+              </div>
+            )}
+            {event.url && (
+              <div
+                className="mt-2 inline-block text-[10px]"
+                style={{ color: 'var(--text-primary)', borderBottom: '1px solid currentColor' }}
+              >
+                Open in calendar
+              </div>
+            )}
+          </div>,
+          document.body
+        )}
       {detailsOpen &&
         createPortal(
           <div

@@ -23,17 +23,17 @@ const notes: NoteFile[] = [
   },
 ];
 
+const indexed = [
+  { fromPath: 'notes/alpha.md', fromNote: 'alpha.md', fromTitle: 'alpha', context: '' },
+  { fromPath: 'weekly/2026-W12.md', fromNote: '2026-W12.md', fromTitle: '2026-W12', context: '' },
+  { fromPath: 'notes/remote.md', fromNote: 'remote.md', fromTitle: 'remote', context: '' },
+];
+
 beforeEach(() => {
   invokeMock.mockReset();
-  invokeMock.mockImplementation(async (command: string, args?: Record<string, unknown>) => {
-    if (command === 'read_note') {
-      const filename = args?.filename as string;
-      return {
-        content: `disk body of ${filename}`,
-        color: null,
-        contentHash: `hash-${filename}`,
-      };
-    }
+  invokeMock.mockImplementation(async (command: string) => {
+    if (command === 'get_backlinks') return indexed;
+    if (command === 'read_note') throw new Error('the Index must not read note bodies');
     return undefined;
   });
   useNoteStore.setState({
@@ -47,66 +47,35 @@ beforeEach(() => {
   });
 });
 
-function renderSection() {
+function renderSection(list: NoteFile[] = notes) {
   return render(
-    <BacklinksSection
-      notes={notes}
-      isCollapsed={false}
-      onToggle={() => {}}
-      onNoteClick={() => {}}
-    />
+    <BacklinksSection notes={list} isCollapsed={false} onToggle={() => {}} onNoteClick={() => {}} />
   );
 }
 
-describe('BacklinksSection note scanning', () => {
-  it('does not adopt a save baseline for the notes it scans', async () => {
-    renderSection();
+describe('BacklinksSection', () => {
+  it('lists backlinks from the index without reading or adopting any note body', async () => {
+    const view = renderSection();
 
-    await waitFor(() =>
-      expect(invokeMock).toHaveBeenCalledWith(
-        'read_note',
-        expect.objectContaining({ filename: 'alpha.md' })
-      )
-    );
-
-    // A read-only scan must not move the conflict baseline: doing so lets a
-    // later save overwrite an external edit without a conflict copy.
+    await waitFor(() => expect(view.getByText('alpha')).toBeTruthy());
+    expect(invokeMock).toHaveBeenCalledWith('get_backlinks', { filename: 'target.md' });
+    expect(invokeMock).not.toHaveBeenCalledWith('read_note', expect.anything());
     expect(getLastPersistedMarkdown('alpha.md', false)).toBeUndefined();
   });
 
-  it('addresses weekly notes as weekly so they can contribute backlinks', async () => {
-    renderSection();
+  it('includes weekly notes the index reports', async () => {
+    const view = renderSection();
 
-    await waitFor(() =>
-      expect(invokeMock).toHaveBeenCalledWith(
-        'read_note',
-        expect.objectContaining({ filename: '2026-W12.md', isWeekly: true })
-      )
-    );
+    await waitFor(() => expect(view.getByText('2026-W12')).toBeTruthy());
   });
 
-  it('never reads a note that is still in iCloud', async () => {
-    render(
-      <BacklinksSection
-        notes={[
-          ...notes,
-          { ...notes[0], name: 'remote.md', path: 'notes/remote.md', notDownloaded: true },
-        ]}
-        isCollapsed={false}
-        onToggle={() => {}}
-        onNoteClick={() => {}}
-      />
-    );
+  it('never lists a note that is still in iCloud', async () => {
+    const view = renderSection([
+      ...notes,
+      { ...notes[0], name: 'remote.md', path: 'notes/remote.md', notDownloaded: true },
+    ]);
 
-    await waitFor(() =>
-      expect(invokeMock).toHaveBeenCalledWith(
-        'read_note',
-        expect.objectContaining({ filename: '2026-W12.md' })
-      )
-    );
-    expect(invokeMock).not.toHaveBeenCalledWith(
-      'read_note',
-      expect.objectContaining({ filename: 'remote.md' })
-    );
+    await waitFor(() => expect(view.getByText('alpha')).toBeTruthy());
+    expect(view.queryByText('remote')).toBeNull();
   });
 });
