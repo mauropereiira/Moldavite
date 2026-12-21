@@ -92,3 +92,34 @@ describe('note colors cache', () => {
     });
   });
 });
+
+describe('large outside bursts', () => {
+  it('refreshes every changed note in bounded batches', async () => {
+    const paths = Array.from({ length: 450 }, (_, index) => `notes/n${index}.md`);
+    invokeMock.mockImplementation(async (_command: string, args: { paths: string[] }) =>
+      Object.fromEntries(
+        args.paths.map((path) => [path, path === 'notes/n449.md' ? 'honey' : null])
+      )
+    );
+
+    await useNoteColorsStore.getState().refreshColors(paths);
+
+    const batches = calls('get_note_colors').map(([, args]) => args.paths as string[]);
+    expect(batches.every((batch) => batch.length <= 200)).toBe(true);
+    expect(batches.flat()).toEqual(paths);
+    expect(useNoteColorsStore.getState().colors['notes/n449.md']).toBe('honey');
+  });
+
+  it('falls back to one full scan when a burst names more notes than batching is worth', async () => {
+    const paths = Array.from({ length: 1001 }, (_, index) => `notes/n${index}.md`);
+    invokeMock.mockImplementation(async (command: string) =>
+      command === 'get_all_note_colors' ? { 'notes/n1000.md': 'honey' } : {}
+    );
+
+    await useNoteColorsStore.getState().refreshColors(paths);
+
+    expect(calls('get_note_colors')).toHaveLength(0);
+    expect(calls('get_all_note_colors')).toHaveLength(1);
+    expect(useNoteColorsStore.getState().colors).toEqual({ 'notes/n1000.md': 'honey' });
+  });
+});

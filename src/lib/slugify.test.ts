@@ -19,6 +19,11 @@ describe('slugifyNoteName', () => {
     expect(slugifyNoteName('Meeting Notes.md')).toBe('meeting-notes');
   });
 
+  it('strips exactly one extension after trimming a link target', () => {
+    expect(slugifyNoteName(' Target.MD ')).toBe('target');
+    expect(slugifyNoteName('target.md.md')).toBe('targetmd');
+  });
+
   it('preserves unicode letters and normalizes to NFC', () => {
     expect(slugifyNoteName('Café')).toBe('café');
     // Decomposed e + combining acute equals the precomposed form.

@@ -366,6 +366,25 @@ describe('Editor layout settings', () => {
   // and silently discarded — while the welcome screen advertised ⌘N under the
   // wordmark. Asserting the handler exists would have passed against the bug;
   // this asserts it actually creates a note.
+  it('colours the page by class and custom properties, with no color-mix inline', async () => {
+    useNoteColorsStore.setState({ colors: { 'notes/first.md': 'honey' }, isLoading: false });
+    await renderEditor(note('notes/first.md', '<p>First note body</p>'));
+
+    const paper = document.querySelector('.editor-paper') as HTMLElement;
+    expect(paper).toHaveClass('note-tinted');
+    expect(paper.style.getPropertyValue('--note-tint')).toMatch(/^#[0-9a-f]{6}$/);
+    expect(paper.style.getPropertyValue('--note-fallback-dark')).toMatch(/^#[0-9a-f]{6}$/);
+    expect(paper.getAttribute('style')).not.toContain('color-mix');
+  });
+
+  it('leaves an uncoloured page on the plain paper', async () => {
+    await renderEditor(note('notes/first.md', '<p>First note body</p>'));
+
+    const paper = document.querySelector('.editor-paper') as HTMLElement;
+    expect(paper).not.toHaveClass('note-tinted');
+    expect(paper.style.backgroundColor).toBe('var(--bg-editor)');
+  });
+
   it('wires ⌘N to note creation rather than an empty stub', async () => {
     shortcutSpies.createNote.mockClear();
     await renderEditor(note('notes/first.md', '<p>First note body</p>'));

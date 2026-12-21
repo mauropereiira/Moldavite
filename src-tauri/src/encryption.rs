@@ -136,7 +136,7 @@ fn decrypt_payload(
     nonce_b64: &str,
     ciphertext_b64: &str,
     password: &str,
-    aad: &[u8],
+    aads: &[&[u8]],
     argon2: &Argon2,
 ) -> Result<String, String> {
     let mut nonce_bytes = BASE64
@@ -163,15 +163,20 @@ fn decrypt_payload(
         return Err("Invalid nonce length".to_string());
     }
     let nonce = Nonce::from_slice(&nonce_bytes);
-    let mut plaintext = cipher
-        .decrypt(
-            nonce,
-            Payload {
-                msg: ciphertext.as_ref(),
-                aad,
-            },
-        )
-        .map_err(|_| {
+    let mut plaintext = aads
+        .iter()
+        .find_map(|aad| {
+            cipher
+                .decrypt(
+                    nonce,
+                    Payload {
+                        msg: ciphertext.as_ref(),
+                        aad,
+                    },
+                )
+                .ok()
+        })
+        .ok_or_else(|| {
             nonce_bytes.zeroize();
             ciphertext.zeroize();
             "Decryption failed - wrong password or corrupted data".to_string()
@@ -215,14 +220,15 @@ pub fn decrypt_content(encrypted: &str, password: &str) -> Result<String, String
         parts[1],
         parts[2],
         password,
-        &[],
+        &[&[]],
         &legacy_argon2(),
     )
 }
 
 /// Length of the `salt$nonce$` prefix [`encrypt_content_in_place`] writes:
 /// a 16-byte salt and a 12-byte nonce, both base64.
-pub const SEALED_PREFIX_LEN: usize = 22 + 1 + 16 + 1;
+pub const SEALED_PREFIX_LEN: usize = SALT_TEXT_LEN + 1 + 16 + 1;
+const SALT_TEXT_LEN: usize = 22;
 
 /// Total length of the legacy format for a plaintext of `len` bytes.
 pub fn sealed_len(len: usize) -> usize {
@@ -307,35 +313,24 @@ pub fn encrypt_content_in_place(
     Ok(total)
 }
 
-/// Decrypts the legacy `salt$nonce$ciphertext` format held in `buf` over
-/// the same buffer, accepting exactly what [`decrypt_content`] accepts. The
-/// plaintext ends up at `buf[..returned length]`.
+/// Decrypts the backup in place, leaving plaintext in `buf[..returned length]`.
 pub fn decrypt_content_in_place(buf: &mut [u8], password: &str) -> Result<usize, String> {
     let invalid = || "Invalid encrypted format".to_string();
-    let first = buf.iter().position(|&b| b == b'$').ok_or_else(invalid)?;
-    let second = first
-        + 1
-        + buf[first + 1..]
-            .iter()
-            .position(|&b| b == b'$')
-            .ok_or_else(invalid)?;
-    if buf[second + 1..].contains(&b'$') {
+    let prefix = buf.get(..SEALED_PREFIX_LEN).ok_or_else(invalid)?;
+    if prefix[SALT_TEXT_LEN] != b'$' || prefix[SEALED_PREFIX_LEN - 1] != b'$' {
         return Err(invalid());
     }
-    let mut nonce_bytes = BASE64
-        .decode(&buf[first + 1..second])
-        .map_err(|e| format!("Failed to decode nonce: {}", e))?;
-    let salt = std::str::from_utf8(&buf[..first])
-        .map_err(|e| e.to_string())
-        .and_then(|salt| SaltString::from_b64(salt).map_err(|e| e.to_string()))
-        .map_err(|e| format!("Failed to parse salt: {}", e))?;
-    let ciphertext_len = decode_base64_in_place(buf, second + 1..buf.len(), 0)
+    let salt = std::str::from_utf8(&prefix[..SALT_TEXT_LEN]).map_err(|_| invalid())?;
+    let salt = SaltString::from_b64(salt).map_err(|_| invalid())?;
+    salt.decode_b64(&mut [0; 16]).map_err(|_| invalid())?;
+    let mut nonce_bytes = [0; NONCE_LENGTH];
+    let nonce = &prefix[SALT_TEXT_LEN + 1..SEALED_PREFIX_LEN - 1];
+    if BASE64.decode_slice(nonce, &mut nonce_bytes) != Ok(NONCE_LENGTH) {
+        return Err(invalid());
+    }
+    let ciphertext_len = decode_base64_in_place(buf, SEALED_PREFIX_LEN..buf.len(), 0)
         .map_err(|e| format!("Failed to decode ciphertext: {}", e))?;
     let cipher = cipher_from_password(password, &salt, &legacy_argon2())?;
-    if nonce_bytes.len() != NONCE_LENGTH {
-        nonce_bytes.zeroize();
-        return Err("Invalid nonce length".to_string());
-    }
     let failed = || "Decryption failed - wrong password or corrupted data".to_string();
     let plaintext_len = ciphertext_len.checked_sub(TAG_LENGTH).ok_or_else(failed)?;
     let (body, tag) = buf[..ciphertext_len].split_at_mut(plaintext_len);
@@ -377,11 +372,16 @@ pub fn encrypt_note_content(
 /// Decrypt V3 or V2 note ciphertext with identity AAD (64 MiB and 19 MiB
 /// Argon2 parameters respectively, matching how each was written), or fall
 /// back to the pre-versioned legacy format.
+///
+/// Each of `note_ids` is tried as the identity under one key derivation, so
+/// the spellings one note may have been locked under cost no extra Argon2.
 pub fn decrypt_note_content(
     encrypted: &str,
     password: &str,
-    note_id: &str,
+    note_ids: &[&str],
 ) -> Result<String, String> {
+    let aads: Vec<Vec<u8>> = note_ids.iter().map(|id| note_aad(id)).collect();
+    let aads: Vec<&[u8]> = aads.iter().map(Vec::as_slice).collect();
     if let Some(versioned) = encrypted.strip_prefix(&format!("{NOTE_FORMAT_V3}$")) {
         let parts: Vec<&str> = versioned.split('$').collect();
         if parts.len() != 3 {
@@ -392,7 +392,7 @@ pub fn decrypt_note_content(
             parts[1],
             parts[2],
             password,
-            &note_aad(note_id),
+            &aads,
             &hardened_argon2_v3(),
         );
     }
@@ -408,7 +408,7 @@ pub fn decrypt_note_content(
         parts[1],
         parts[2],
         password,
-        &note_aad(note_id),
+        &aads,
         &legacy_argon2(),
     )
 }
@@ -447,14 +447,14 @@ mod tests {
             encrypt_note_content("alpha secret", password, "standalone:alpha.md").unwrap();
 
         assert_eq!(
-            decrypt_note_content(&encrypted, password, "standalone:alpha.md").unwrap(),
+            decrypt_note_content(&encrypted, password, &["standalone:alpha.md"]).unwrap(),
             "alpha secret"
         );
-        assert!(decrypt_note_content(&encrypted, password, "standalone:beta.md").is_err());
+        assert!(decrypt_note_content(&encrypted, password, &["standalone:beta.md"]).is_err());
 
         let legacy = encrypt_content("legacy secret", password).unwrap();
         assert_eq!(
-            decrypt_note_content(&legacy, password, "standalone:any-name.md").unwrap(),
+            decrypt_note_content(&legacy, password, &["standalone:any-name.md"]).unwrap(),
             "legacy secret"
         );
     }
@@ -468,7 +468,7 @@ mod tests {
         let encrypted = encrypt_note_content(content, password, note_id).unwrap();
         assert!(encrypted.starts_with("v3$"));
 
-        let decrypted = decrypt_note_content(&encrypted, password, note_id).unwrap();
+        let decrypted = decrypt_note_content(&encrypted, password, &[note_id]).unwrap();
         assert_eq!(decrypted, content);
     }
 
@@ -491,7 +491,7 @@ mod tests {
         .unwrap();
         assert!(old_encrypted.starts_with("v2$"));
 
-        let decrypted = decrypt_note_content(&old_encrypted, password, note_id).unwrap();
+        let decrypted = decrypt_note_content(&old_encrypted, password, &[note_id]).unwrap();
         assert_eq!(decrypted, content);
     }
 
@@ -501,7 +501,7 @@ mod tests {
         let note_id = "standalone:wrong-password.md";
 
         let v3 = encrypt_note_content(content, "right password", note_id).unwrap();
-        assert!(decrypt_note_content(&v3, "wrong password", note_id).is_err());
+        assert!(decrypt_note_content(&v3, "wrong password", &[note_id]).is_err());
 
         let v2 = encrypt_payload(
             content,
@@ -511,7 +511,7 @@ mod tests {
             &legacy_argon2(),
         )
         .unwrap();
-        assert!(decrypt_note_content(&v2, "wrong password", note_id).is_err());
+        assert!(decrypt_note_content(&v2, "wrong password", &[note_id]).is_err());
     }
 
     #[test]
@@ -524,13 +524,13 @@ mod tests {
         let note_id = "standalone:relock.md";
 
         let legacy = encrypt_content(content, password).unwrap();
-        let unlocked = decrypt_note_content(&legacy, password, note_id).unwrap();
+        let unlocked = decrypt_note_content(&legacy, password, &[note_id]).unwrap();
         assert_eq!(unlocked, content);
 
         let relocked = encrypt_note_content(&unlocked, password, note_id).unwrap();
         assert!(relocked.starts_with("v3$"));
         assert_eq!(
-            decrypt_note_content(&relocked, password, note_id).unwrap(),
+            decrypt_note_content(&relocked, password, &[note_id]).unwrap(),
             content
         );
     }

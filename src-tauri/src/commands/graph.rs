@@ -14,7 +14,7 @@ use std::path::Path;
 use serde::Serialize;
 
 use crate::paths::get_notes_dir;
-use crate::wiki::{note_name_to_filename, parse_wiki_links};
+use crate::wiki::{link_stem, note_name_to_filename, parse_wiki_links};
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -165,12 +165,8 @@ fn resolve_target(
     if trimmed.is_empty() {
         return None;
     }
-    let direct = if trimmed.ends_with(".md") {
-        trimmed.to_string()
-    } else {
-        format!("{trimmed}.md")
-    };
-    let slug = target_filename(trimmed);
+    let direct = format!("{}.md", link_stem(trimmed));
+    let slug = note_name_to_filename(trimmed);
 
     for candidate in [direct, slug] {
         if let Some(matches) = by_filename.get(&candidate) {
@@ -180,15 +176,6 @@ fn resolve_target(
         }
     }
     None
-}
-
-fn target_filename(raw_target: &str) -> String {
-    note_name_to_filename(
-        raw_target
-            .trim()
-            .strip_suffix(".md")
-            .unwrap_or(raw_target.trim()),
-    )
 }
 
 fn build_note_graph(root: &Path) -> NoteGraph {
@@ -215,7 +202,7 @@ fn build_note_graph(root: &Path) -> NoteGraph {
     for file in &files {
         for raw_target in &file.targets {
             let target = resolve_target(raw_target, &by_filename).unwrap_or_else(|| {
-                let filename = target_filename(raw_target);
+                let filename = note_name_to_filename(raw_target);
                 let id = format!("missing:{filename}");
                 missing_nodes
                     .entry(id.clone())
@@ -302,6 +289,26 @@ mod tests {
 
     fn node_ids(graph: &NoteGraph) -> HashSet<&str> {
         graph.nodes.iter().map(|node| node.id.as_str()).collect()
+    }
+
+    #[test]
+    fn resolves_an_explicit_extension_once_and_in_any_case_like_backlinks() {
+        let root = make_vault();
+        fs::write(root.join("notes/source.md"), "[[Plan.MD]] [[draft.md.md]]").unwrap();
+        fs::write(root.join("notes/plan.md"), "# Plan").unwrap();
+        fs::write(root.join("notes/draft.md"), "# Draft").unwrap();
+
+        let graph = build_note_graph(&root);
+        let targets: HashSet<&str> = graph
+            .edges
+            .iter()
+            .filter(|edge| edge.source == "notes/source.md")
+            .map(|edge| edge.target.as_str())
+            .collect();
+        assert_eq!(
+            targets,
+            HashSet::from(["notes/plan.md", "missing:draftmd.md"])
+        );
     }
 
     #[test]

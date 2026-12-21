@@ -274,7 +274,9 @@ impl ToolContext {
             .file_name()
             .and_then(|name| name.to_str())
             .ok_or_else(|| "Invalid note path".to_string())?;
-        let target_stem = target_filename.trim_end_matches(".md");
+        let target_stem = target_filename
+            .strip_suffix(".md")
+            .unwrap_or(target_filename);
         let mut seen = HashSet::new();
         let mut backlinks = Vec::new();
         for entry in WalkDir::new(forge_root)
@@ -304,8 +306,10 @@ impl ToolContext {
             let content = crate::frontmatter::parse_note(&raw).body;
             let links = crate::wiki::parse_wiki_links(&content);
             if let Some(link) = links.iter().find(|link| {
-                crate::wiki::note_name_to_filename(link) == target_filename
-                    || link.as_str() == target_stem
+                let stem = crate::wiki::link_stem(link);
+                !stem.is_empty()
+                    && (crate::wiki::stem_to_filename(stem) == target_filename
+                        || stem == target_stem)
             }) {
                 if seen.insert(source_rel.clone()) {
                     let fallback = source_rel
@@ -339,7 +343,11 @@ impl ToolContext {
                 return Err("Note already exists; use write_note to replace it".to_string());
             }
             self.write_agent_note(forge_root, &rel, content, || {
-                write_atomic(&path, content.as_bytes(), Some(0o600))
+                if crate::persist::write_new(&path, content.as_bytes(), Some(0o600))? {
+                    Ok(())
+                } else {
+                    Err("Note already exists; use write_note to replace it".to_string())
+                }
             })
         })?;
         self.note_changed(forge_root, &rel, Action::Created);
@@ -651,4 +659,27 @@ fn ensure_directory_tree(base: &Path, destination: &Path) -> Result<(), String> 
         }
     }
     Ok(())
+}
+
+#[test]
+fn wiki_mcp_backlinks_match_explicit_markdown_targets() {
+    let root = std::env::temp_dir().join(format!("moldavite-mcp-links-{}", rand::random::<u64>()));
+    let notes = root.join("notes");
+    fs::create_dir_all(&notes).unwrap();
+    fs::write(notes.join("target.md"), "# Target").unwrap();
+    fs::write(notes.join("targetmd.md"), "# Other").unwrap();
+    fs::write(
+        notes.join("source.md"),
+        "[[target.md]] [[Label| target.MD ]]",
+    )
+    .unwrap();
+    let context = ToolContext::new(root.clone(), false, false);
+    let counts = ["notes/target.md", "notes/targetmd.md"].map(|path| {
+        context.call("get_backlinks", &json!({"path": path}))["structuredContent"]["backlinks"]
+            .as_array()
+            .unwrap()
+            .len()
+    });
+    fs::remove_dir_all(root).unwrap();
+    assert_eq!(counts, [1, 0]);
 }

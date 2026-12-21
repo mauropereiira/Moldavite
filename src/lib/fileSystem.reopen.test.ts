@@ -290,3 +290,258 @@ describe('typing next to a link', () => {
     expect(save()).toBe('[text!](https://t.example)');
   });
 });
+
+describe('an image under a list step', () => {
+  const step = (img: string) => `- step one\n\n  ${img}\n- step two`;
+
+  it('opens an aligned, resized image from a 2.12 note as a block image and saves it unchanged', () => {
+    const note = step('<img src="a.png" alt="a" width="300" data-alignment="right">');
+    open(note);
+    expect(nodes('inlineImage')).toHaveLength(0);
+    expect(nodes('image')[0].attrs).toMatchObject({ src: 'a.png', width: 300, alignment: 'right' });
+    expect(save()).toBe(note);
+    appendToLastBlock('!');
+    expect(save()).toBe(`${note}!`);
+  });
+
+  it('keeps the alignment of an image with no width through a save with no edit', () => {
+    const note = step('<img src="a.png" alt="a" data-alignment="left">');
+    open(note);
+    expect(nodes('image')[0].attrs).toMatchObject({ alignment: 'left' });
+    expect(save()).toBe(note);
+  });
+
+  it('keeps a Markdown image under a step as a block image', () => {
+    const note = step('![a](a.png)');
+    open(note);
+    expect(nodes('inlineImage')).toHaveLength(0);
+    expect(nodes('image')).toHaveLength(1);
+    expect(save()).toBe(note);
+  });
+
+  it.each([
+    ['aligned', { alignment: 'right' }, { alignment: 'right' }],
+    ['resized', { width: 240 }, { width: 240, alignment: 'center' }],
+  ])('keeps a newly inserted %s image under the step it follows', (_, attrs, expected) => {
+    open('- step one\n- step two');
+    const firstParagraph = nodes('paragraph')[0];
+    let end = -1;
+    editor.state.doc.descendants((node, pos) => {
+      if (end < 0 && node === firstParagraph) end = pos + node.nodeSize - 1;
+    });
+    editor.commands.setTextSelection(end);
+    editor.commands.setImage({ src: 'a.png', alt: 'shot' });
+    editor.commands.updateAttributes('image', attrs);
+
+    const saved = save();
+    open(saved);
+    expect(nodes('inlineImage')).toHaveLength(0);
+    expect(nodes('image')[0].attrs).toMatchObject({ src: 'a.png', alt: 'shot', ...expected });
+    expect(nodes('listItem')).toHaveLength(2);
+    expect(nodes('listItem')[0].textContent).toBe('step one');
+    expect(save()).toBe(saved);
+  });
+
+  it('still treats an image beside the text of a tight list item as inline', () => {
+    open('- item ![i](i.png) text\n- two');
+    expect(nodes('inlineImage')).toHaveLength(1);
+    expect(save()).toBe('- item ![i](i.png) text\n- two');
+  });
+});
+
+describe('an image alone in a table cell', () => {
+  it('keeps the image through a save', () => {
+    const note = '| a | b |\n| --- | --- |\n| ![a](a.png) | x |';
+    open(note);
+    expect(nodes('inlineImage')[0].attrs).toMatchObject({ src: 'a.png', alt: 'a' });
+    expect(save()).toBe(note);
+    appendToLastBlock('!');
+    expect(save()).toBe('| a | b |\n| --- | --- |\n| ![a](a.png) | x! |');
+  });
+
+  it('keeps a sized image alone in a cell', () => {
+    const note = '| a | b |\n| --- | --- |\n| <img src="a.png" alt="a" width="40"> | x |';
+    open(note);
+    appendToLastBlock('!');
+    expect(save()).toBe('| a | b |\n| --- | --- |\n| <img src="a.png" alt="a" width="40"> | x! |');
+  });
+});
+
+describe('an image on its own line right under a list step, as 2.12 saved it', () => {
+  const lazy = (img: string) => `- step one\n  ${img}\n- step two`;
+
+  it.each([
+    [
+      'an HTML image with a width and alignment',
+      '<img src="a.png" alt="a" width="300" data-alignment="right">',
+      { width: 300, alignment: 'right' },
+    ],
+    [
+      'an HTML image with an alignment and no width',
+      '<img src="a.png" alt="a" data-alignment="right">',
+      { alignment: 'right' },
+    ],
+    ['a Markdown image', '![a](a.png)', { alignment: 'center' }],
+  ])('opens %s as a block image and keeps it through edits', (_, img, attrs) => {
+    const note = lazy(img);
+    open(note);
+    expect(nodes('inlineImage')).toHaveLength(0);
+    expect(nodes('image')[0].attrs).toMatchObject({ src: 'a.png', alt: 'a', ...attrs });
+    expect(nodes('listItem')[0].textContent).toBe('step one');
+    expect(save()).toBe(note);
+
+    appendToLastBlock('!');
+    const saved = save();
+    open(saved);
+    expect(nodes('inlineImage')).toHaveLength(0);
+    expect(nodes('image')[0].attrs).toMatchObject({ src: 'a.png', alt: 'a', ...attrs });
+    expect(nodes('listItem')[1].textContent).toBe('step two!');
+  });
+
+  it.each([
+    ['after the text', '- step one ![a](a.png)\n- step two'],
+    ['before the text', '- ![a](a.png) step one\n- step two'],
+    ['in the second line of the step', '- step one\n  more ![a](a.png) text\n- step two'],
+    ['at the end of the second line', '- step one\n  more ![a](a.png)\n- step two'],
+    ['that starts the step, with text on the next line', '- ![a](a.png)\n  step text\n- next'],
+  ])('still shows an image %s in the step as inline', (_, note) => {
+    open(note);
+    expect(nodes('image')).toHaveLength(0);
+    expect(nodes('inlineImage')).toHaveLength(1);
+    appendToLastBlock('!');
+    expect(save()).toBe(`${note}!`);
+  });
+});
+
+describe('two images on their own lines under a list step', () => {
+  it('saves them as written when nothing changed', () => {
+    const note = '- step one\n  ![a](a.png)\n  ![b](b.png)\n- step two';
+    open(note);
+    expect(nodes('image')).toHaveLength(2);
+    expect(save()).toBe(note);
+  });
+});
+
+describe('an image on its own line under a step in a loose list', () => {
+  const images = [
+    [
+      'an HTML image with a width and alignment',
+      '<img src="a.png" alt="a" width="300" data-alignment="right">',
+      { width: 300, alignment: 'right' },
+    ],
+    [
+      'an HTML image with an alignment and no width',
+      '<img src="a.png" alt="a" data-alignment="right">',
+      { alignment: 'right' },
+    ],
+    ['a Markdown image', '![a](a.png)', { alignment: 'center' }],
+  ] as const;
+  const lists = [
+    [
+      'bulleted',
+      (img: string) => `- step one\n  ${img}\n\n- step two`,
+      (note: string) => `${note}!`,
+    ],
+    [
+      'ordered',
+      (img: string) => `1. step one\n   ${img}\n\n2. step two`,
+      (note: string) => `${note}!`,
+    ],
+    [
+      'last item',
+      (img: string) => `- one\n\n- step one\n  ${img}`,
+      (note: string) => note.replace('- step one\n', '- step one!\n'),
+    ],
+  ] as const;
+  const cases = lists.flatMap(([list, make, edited]) =>
+    images.map(([kind, img, attrs]) => [list, kind, make(img), edited, attrs] as const)
+  );
+
+  it.each(cases)(
+    'opens %s, %s as a block image, saves it as written and keeps it through an edit',
+    (_, __, note, edited, attrs) => {
+      open(note);
+      expect(nodes('inlineImage')).toHaveLength(0);
+      expect(nodes('image')[0].attrs).toMatchObject({ src: 'a.png', alt: 'a', ...attrs });
+      expect(save()).toBe(note);
+
+      let stepEnd = -1;
+      editor.state.doc.descendants((node, pos) => {
+        if (node.type.name === 'paragraph' && node.textContent === 'step one')
+          stepEnd = pos + node.nodeSize - 1;
+      });
+      if (edited(note).endsWith('!')) appendToLastBlock('!');
+      else editor.view.dispatch(editor.state.tr.insertText('!', stepEnd));
+      expect(save()).toBe(edited(note));
+
+      open(save());
+      expect(nodes('inlineImage')).toHaveLength(0);
+      expect(nodes('image')[0].attrs).toMatchObject({ src: 'a.png', alt: 'a', ...attrs });
+      expect(save()).toBe(edited(note));
+    }
+  );
+
+  it('keeps a newly inserted aligned image under its step, and the list loose', () => {
+    open('- step one\n\n- step two');
+    const first = nodes('paragraph')[0];
+    let end = -1;
+    editor.state.doc.descendants((node, pos) => {
+      if (end < 0 && node === first) end = pos + node.nodeSize - 1;
+    });
+    editor.commands.setTextSelection(end);
+    editor.commands.setImage({ src: 'a.png', alt: 'shot' });
+    editor.commands.updateAttributes('image', { alignment: 'right' });
+
+    const written =
+      '- step one\n  <img src="a.png" alt="shot" data-alignment="right">\n\n- step two';
+    expect(save()).toBe(written);
+    open(written);
+    expect(nodes('inlineImage')).toHaveLength(0);
+    expect(nodes('image')[0].attrs).toMatchObject({ alt: 'shot', alignment: 'right' });
+    expect(save()).toBe(written);
+  });
+
+  it.each([
+    ['after the text', '- step one ![a](a.png)\n\n- step two'],
+    ['in the second line', '- step one\n  more ![a](a.png) text\n\n- step two'],
+    ['that starts the step', '- ![a](a.png)\n  step text\n\n- next'],
+  ])('still shows an image %s in a loose step as inline', (_, note) => {
+    open(note);
+    expect(nodes('image')).toHaveLength(0);
+    expect(nodes('inlineImage')).toHaveLength(1);
+    expect(save()).toBe(note);
+    appendToLastBlock('!');
+    expect(save()).toBe(`${note}!`);
+  });
+
+  it('keeps an inline image after a line break in a loose step inline', () => {
+    open('- step one\n\n- step two');
+    const first = nodes('paragraph')[0];
+    let end = -1;
+    editor.state.doc.descendants((node, pos) => {
+      if (end < 0 && node === first) end = pos + node.nodeSize - 1;
+    });
+    editor.commands.setTextSelection(end);
+    editor.commands.setHardBreak();
+    editor.commands.insertContent({ type: 'inlineImage', attrs: { src: 'a.png', alt: 'a' } });
+    const saved = save();
+    open(saved);
+    expect(nodes('image')).toHaveLength(0);
+    expect(nodes('inlineImage')).toHaveLength(1);
+    expect(save()).toBe(saved);
+  });
+});
+
+describe('an image after a hard line break in a step', () => {
+  it.each([
+    ['tight', '- step one\\\n  ![a](a.png)\n- step two'],
+    ['loose', '- step one\\\n  ![a](a.png)\n\n- step two'],
+  ])('stays inline in a %s list and saves as written', (_, note) => {
+    open(note);
+    expect(nodes('inlineImage')).toHaveLength(1);
+    expect(save()).toBe(note);
+    appendToLastBlock('!');
+    open(save());
+    expect(nodes('inlineImage')).toHaveLength(1);
+  });
+});

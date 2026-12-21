@@ -439,12 +439,15 @@ error reaches the frontend; upload progress does not. Because the content date
 can move before the new bytes land, and the update in which they land may change
 none of those fields, each metadata update also compares a listed note's local
 size and modification time (`lstat`, never a download) with the last update that
-listed it, and a difference asks for a read. A note first seen without local
-bytes is remembered that way, so the update in which its bytes arrive also asks
-for a read. A local note iCloud marks stale (`downloaded`) gets
+listed it, and a difference asks for a read. A note or locked copy seen for the
+first time with its bytes also asks for a read. A note first seen without local
+bytes, at launch or later, is remembered that way, so the update in which its
+bytes arrive also asks for a read. A local note iCloud marks stale (`downloaded`) gets
 `startDownloadingUbiquitousItem` for its newest version, both when it turns
-stale and when the initial snapshot already lists it stale, and a download
-request for a stale note with local bytes still goes to iCloud. An open tab
+stale, when the initial snapshot already lists it stale, and when the synced
+Forge becomes active after the app used a local one (which also resolves
+conflicts that arrived meanwhile). A download request for a stale note with
+local bytes still goes to iCloud. An open tab
 whose note was evicted asks for it back the same way, as does a reload that
 finds an open note not downloaded, edited or not. The app re-reads the active
 note when it returns to the foreground or regains focus, at most once a second,
@@ -453,12 +456,15 @@ taken for an outside change. A clean tab reloads in place with "Updated from
 another device"; an edited one gets the usual external-change choice, which
 addresses daily and weekly copies by their own file.
 
-With no file watcher on iOS, the same changes update the keyword search and
-backlinks indexes (`index_cloud_changes` in `cloud_forge.rs`) before they reach
+The metadata callback arrives on the main thread, so it only updates the
+in-memory listing and readiness; file reads, indexing, events, conflicts and
+download requests run in arrival order on one background thread
+(`icloud-changes`). With no file watcher on iOS, the same changes update the
+keyword search and backlinks indexes (`index_cloud_changes` in `cloud_forge.rs`) before they reach
 the frontend, with a rebuild's guards: a symlink, an evicted file or a note
 with a locked copy beside it is removed from both indexes instead. Note colours
-refresh only for the notes that changed (`get_note_colors`), with one full scan
-after a folder event, and a colour picked while a read is in flight keeps the
+refresh only for the notes that changed (`get_note_colors`, in batches of 200,
+with one full scan instead above 1,000 paths and after a folder event), and a colour picked while a read is in flight keeps the
 newer value. Container and metadata paths
 are compared with any leading `/private` removed, since iOS can report the
 container either way. A rename reported as a

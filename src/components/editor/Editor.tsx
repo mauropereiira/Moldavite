@@ -74,7 +74,7 @@ import {
 import { isCurrentNoteViewOnly } from '@/stores/noteStore';
 import { editorHandle } from '@/stores/editorHandleStore';
 import { useAutoSave, useKeyboardShortcuts, useNotes, useTemplates, useTrash } from '@/hooks';
-import { getNoteBackgroundColor } from '@/components/ui/NoteColorPicker';
+import { getNoteTint } from '@/components/ui/NoteColorPicker';
 import { useToast } from '@/hooks/useToast';
 import { markdownToHtml, processAndSaveImage } from '@/lib';
 import { forgeImageSrcForSavedPath } from '@/lib/forgeImages';
@@ -188,13 +188,9 @@ export function Editor() {
     [setSelectedTag]
   );
 
-  const isDark =
-    theme === 'dark' ||
-    (theme === 'system' && window.matchMedia('(prefers-color-scheme: dark)').matches);
-
   const notePath = currentNote?.id ?? '';
   const noteColorId = getColor(notePath);
-  const noteBackgroundColor = getNoteBackgroundColor(noteColorId, isDark);
+  const noteTint = getNoteTint(noteColorId);
   const [showDeleteConfirm, setShowDeleteConfirm] = useState(false);
   const [pendingLinkCreate, setPendingLinkCreate] = useState<{
     target: string;
@@ -1182,8 +1178,8 @@ export function Editor() {
       {/* Editor */}
       <div
         ref={scrollContainerRef}
-        className="flex-1 overflow-y-auto editor-paper relative transition-colors duration-200"
-        style={{ backgroundColor: noteBackgroundColor || 'var(--bg-editor)' }}
+        className={`flex-1 overflow-y-auto editor-paper relative transition-colors duration-200 ${noteTint?.className ?? ''}`}
+        style={noteTint?.style ?? { backgroundColor: 'var(--bg-editor)' }}
         data-template-prompt={showTemplatePrompt ? '' : undefined}
       >
         {/* Pin and close the open note. A zero-height sticky row so they stay

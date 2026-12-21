@@ -2556,6 +2556,31 @@ select :is(option, optgroup) {
   padding-inline: clamp(20px, 4vw, 56px);
 }
 
+/* A coloured note or swatch. Plain hex first: macOS 10.15's WebKit has no
+   color-mix() and would drop the colour. Where it exists, the hue is washed
+   into the current theme's paper. NoteColorPicker.tsx sets the three
+   properties on the element; these are only their resting values. */
+:root {
+  --note-tint: transparent;
+  --note-fallback-light: transparent;
+  --note-fallback-dark: transparent;
+}
+
+.note-tinted {
+  background-color: var(--note-fallback-light);
+}
+
+.dark .note-tinted {
+  background-color: var(--note-fallback-dark);
+}
+
+@supports (color: color-mix(in srgb, red, blue)) {
+  .note-tinted,
+  .dark .note-tinted {
+    background-color: color-mix(in srgb, var(--note-tint) 14%, var(--bg-editor));
+  }
+}
+
 /* An empty note's template layer (z-10) covers the paper so a tap puts the
    caret in the body; the title stays above it so a tap there renames, and the
    sticky Close (z 12, inline) above both so one click closes. An empty note

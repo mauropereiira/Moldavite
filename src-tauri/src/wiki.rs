@@ -43,11 +43,25 @@ pub(crate) fn parse_wiki_links(content: &str) -> Vec<String> {
     links
 }
 
+fn strip_md_extension(name: &str) -> Option<&str> {
+    let (stem, extension) = name.rsplit_once('.')?;
+    extension.eq_ignore_ascii_case("md").then_some(stem)
+}
+
+pub(crate) fn link_stem(raw: &str) -> &str {
+    let target = raw.trim();
+    strip_md_extension(target).unwrap_or(target).trim_end()
+}
+
 /// Apply the shared Rust/TypeScript slug contract and append `.md`.
 ///
 /// Keep this implementation and its tests synchronized with `slugifyNoteName`
 /// in `src/lib/fileSystem.ts` and `src/lib/slugify.test.ts`.
 pub(crate) fn note_name_to_filename(note_name: &str) -> String {
+    stem_to_filename(link_stem(note_name))
+}
+
+pub(crate) fn stem_to_filename(note_name: &str) -> String {
     // Convert "Meeting Notes" -> "meeting-notes.md". Unicode-aware and NFC-
     // normalized so "Café" keeps its accent and resolves identically in the
     // frontend (which applies the same rule in slugifyNoteName).
@@ -83,7 +97,8 @@ fn note_file_exists(dir: &Path, filename: &str) -> bool {
 
 pub(crate) fn note_exists_in(notes_dir: &Path, note_name: &str) -> Result<(bool, String), String> {
     // Try as standalone note first
-    let filename = note_name_to_filename(note_name);
+    let stem = link_stem(note_name);
+    let filename = stem_to_filename(stem);
     if note_file_exists(&notes_dir.join("notes"), &filename) {
         return Ok((true, filename));
     }
@@ -92,11 +107,7 @@ pub(crate) fn note_exists_in(notes_dir: &Path, note_name: &str) -> Result<(bool,
     // comes straight from a `[[wiki link]]`, so it must be validated as a bare
     // filename before it is joined onto either dir, otherwise `[[../../../x]]`
     // could probe for files outside the Forge.
-    let daily_filename = if note_name.ends_with(".md") {
-        note_name.to_string()
-    } else {
-        format!("{}.md", note_name)
-    };
+    let daily_filename = format!("{stem}.md");
     if is_safe_existing_filename(&daily_filename) {
         for dir in ["daily", "weekly"] {
             if note_file_exists(&notes_dir.join(dir), &daily_filename) {
@@ -131,7 +142,8 @@ pub(crate) fn rewrite_links_for_rename(
     if !content.contains("[[") {
         return None;
     }
-    let old_slug = note_name_to_filename(old_stem);
+    let old_slug = stem_to_filename(old_stem);
+    let needs_extension = strip_md_extension(new_stem).is_some();
     let body = crate::frontmatter::parse_note(content).body;
     let mut out = String::new();
     let mut copied = 0;
@@ -142,14 +154,16 @@ pub(crate) fn rewrite_links_for_rename(
                 continue;
             }
             let target = caps.get(2).unwrap_or_else(|| caps.get(1).unwrap());
-            let effective = target.as_str().trim();
-            let names_old =
-                same_note_name(effective.strip_suffix(".md").unwrap_or(effective), old_stem);
+            let effective = link_stem(target.as_str());
             if !effective.is_empty()
-                && (names_old || (!slug_shared && note_name_to_filename(effective) == old_slug))
+                && (same_note_name(effective, old_stem)
+                    || (!slug_shared && stem_to_filename(effective) == old_slug))
             {
                 out.push_str(&content[copied..start + target.start()]);
                 out.push_str(new_stem);
+                if needs_extension {
+                    out.push_str(".md");
+                }
                 copied = start + target.end();
             }
         }
@@ -193,14 +207,19 @@ fn visit_inline(block: &str, offset: usize, visit: &mut impl FnMut(usize, &str))
     visit(offset + start, &block[start..]);
 }
 
-fn indentation(line: &str) -> (usize, &str) {
+fn indentation(line: &str, column: usize) -> (usize, &str) {
     let text = line.trim_start_matches([' ', '\t']);
     let columns = line[..line.len() - text.len()]
         .bytes()
-        .fold(0, |col, byte| {
+        .fold(column, |col, byte| {
             col + if byte == b'\t' { 4 - col % 4 } else { 1 }
         });
-    (columns, text)
+    (columns - column, text)
+}
+
+enum Container {
+    Item(usize),
+    Quote,
 }
 
 fn visit_prose(body: &str, mut visit: impl FnMut(usize, &str)) {
@@ -209,8 +228,7 @@ fn visit_prose(body: &str, mut visit: impl FnMut(usize, &str)) {
         static ref HEADING: Regex = Regex::new(r"^#{1,6}(?:[ \t]|$)").unwrap();
     }
     let mut fence = None;
-    let mut margins = vec![0];
-    let mut quotes = 0;
+    let mut containers = Vec::new();
     let mut paragraph = None;
     let mut flush = |start: &mut Option<usize>, end| {
         if let Some(from) = start.take() {
@@ -221,57 +239,72 @@ fn visit_prose(body: &str, mut visit: impl FnMut(usize, &str)) {
     for line in body.split_inclusive('\n') {
         let begin = offset;
         offset += line.len();
-        let (mut indent, mut text) = indentation(line.trim_end_matches(['\r', '\n']));
+        let (mut indent, mut text) = indentation(line.trim_end_matches(['\r', '\n']), 0);
+        let mut column = indent;
         let mut depth = 0;
-        while indent < 4 && text.starts_with('>') && (fence.is_none() || depth < quotes) {
+        while let Some(container) = containers.get(depth) {
+            match container {
+                Container::Item(width) if indent >= *width => indent -= width,
+                Container::Item(_) if text.is_empty() => (),
+                Container::Quote if indent < 4 && text.starts_with('>') => {
+                    let (spaces, rest) = indentation(&text[1..], column + 1);
+                    column += 1 + spaces;
+                    indent = spaces.saturating_sub(1);
+                    text = rest;
+                }
+                _ => break,
+            }
             depth += 1;
-            let rest = &text[1..];
-            (indent, text) = indentation(rest.strip_prefix(' ').unwrap_or(rest));
         }
-        if depth != quotes {
-            flush(&mut paragraph, begin);
-            margins.truncate(1);
-            quotes = depth;
+        if depth != containers.len() {
+            containers.truncate(depth);
             fence = None;
+        }
+        if let Some((marker, width)) = fence {
+            let rest = text.trim_start_matches(marker);
+            if indent < 4 && text.len() - rest.len() >= width && rest.trim().is_empty() {
+                fence = None;
+            }
+            continue;
+        }
+        while indent < 4 {
+            let quote = text.starts_with('>');
+            let marker = if quote {
+                1
+            } else if let Some(item) = ITEM.find(text) {
+                item.as_str().trim_end().len()
+            } else {
+                break;
+            };
+            flush(&mut paragraph, begin);
+            let (spaces, rest) = indentation(&text[marker..], column + marker);
+            column += marker + spaces;
+            let padding = if !quote && (1..=4).contains(&spaces) && !rest.is_empty() {
+                spaces
+            } else {
+                1
+            };
+            containers.push(if quote {
+                Container::Quote
+            } else {
+                Container::Item(indent + marker + padding)
+            });
+            indent = spaces.saturating_sub(padding);
+            text = rest;
         }
         if text.is_empty() {
             flush(&mut paragraph, begin);
             continue;
         }
-        if let Some((marker, width, margin)) = fence {
-            if indent >= margin {
-                let rest = text.trim_start_matches(marker);
-                if indent < margin + 4 && text.len() - rest.len() >= width && rest.trim().is_empty()
-                {
-                    fence = None;
-                }
-                continue;
-            }
-            fence = None;
-        }
-        while indent < *margins.last().unwrap() {
-            margins.pop();
-        }
-        while indent < margins.last().unwrap() + 4 {
-            let Some(item) = ITEM.find(text) else { break };
-            flush(&mut paragraph, begin);
-            let marker = item.as_str().trim_end().len();
-            let (spaces, rest) = indentation(&text[marker..]);
-            let padding = if (1..=4).contains(&spaces) { spaces } else { 1 };
-            margins.push(indent + marker + padding);
-            indent += marker + spaces.max(1);
-            text = rest;
-        }
-        let margin = *margins.last().unwrap();
-        if indent >= margin + 4 && paragraph.is_none() {
+        if indent >= 4 && paragraph.is_none() {
             continue;
         }
         if let Some(marker @ ('`' | '~')) = text.chars().next() {
             let rest = text.trim_start_matches(marker);
             let width = text.len() - rest.len();
-            if indent < margin + 4 && width >= 3 && (marker == '~' || !rest.contains('`')) {
+            if indent < 4 && width >= 3 && (marker == '~' || !rest.contains('`')) {
                 flush(&mut paragraph, begin);
-                fence = Some((marker, width, margin));
+                fence = Some((marker, width));
                 continue;
             }
         }
@@ -369,6 +402,37 @@ mod tests {
             rewrite_links_for_rename(&format!("{code}[[plan]]"), "plan", "cost", false),
             Some(format!("{code}[[cost]]"))
         );
+    }
+
+    #[test]
+    fn wiki_rename_keeps_inline_code_on_list_continuations() {
+        let raw = "- one `\n[[plan]]`";
+        assert_eq!(rewrite_links_for_rename(raw, "plan", "cost", false), None);
+    }
+
+    #[test]
+    fn wiki_rename_pairs_fences_inside_ordered_containers() {
+        for (code, prose) in [
+            ("- > ~~~\n  > [[plan]]\n  > ~~~\n\n", "[[plan]]"),
+            (
+                "> 1. > ```md\n>    > [[plan]]\n>    > ```\n",
+                ">    > [[plan]]",
+            ),
+            ("- > - ~~~\n  >   [[plan]]\n  >   ~~~\n", "  > - [[plan]]"),
+            ("- > ~~~\n  > [[plan]]\n", "  [[plan]]"),
+            (
+                "- outer\n  > 1. > ~~~\n  >    > [[plan]]\n  >    > ~~~\n",
+                "  >    > [[plan]]",
+            ),
+            ("- > ~~~\n  > > ~~~\n  > [[plan]]\n  > ~~~\n", "- [[plan]]"),
+        ] {
+            let raw = format!("{code}{prose}");
+            assert_eq!(
+                rewrite_links_for_rename(&raw, "plan", "cost", false),
+                Some(format!("{code}{}", prose.replace("plan", "cost"))),
+                "{raw}"
+            );
+        }
     }
 
     #[test]
@@ -488,6 +552,12 @@ mod tests {
         // Special chars stripped; spaces become hyphens.
         assert_eq!(note_name_to_filename("Q1 / Q2 plan!"), "q1--q2-plan.md");
         assert_eq!(note_name_to_filename("Untitled (3)"), "untitled-3.md");
+    }
+
+    #[test]
+    fn wiki_slug_strips_one_markdown_extension() {
+        assert_eq!(note_name_to_filename(" Target.MD "), "target.md");
+        assert_eq!(note_name_to_filename("target.md.md"), "targetmd.md");
     }
 
     #[test]
@@ -669,6 +739,38 @@ mod tests {
         assert_eq!(filename, "2026-01-01.md");
 
         let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn wiki_resolver_strips_one_markdown_extension() {
+        let base = tmp_forge("link-extension");
+        for name in ["target.md", "targetmd.md"] {
+            std::fs::write(base.join("notes").join(name), "").unwrap();
+        }
+        let targets = ["target.md", " Target.MD ", "target.md.md"]
+            .map(|raw| note_exists_in(&base, raw).unwrap());
+        std::fs::remove_dir_all(base).unwrap();
+        assert_eq!(
+            targets,
+            [
+                (true, "target.md".into()),
+                (true, "target.md".into()),
+                (true, "targetmd.md".into())
+            ]
+        );
+    }
+
+    #[test]
+    fn wiki_rename_keeps_literal_md_in_file_stems() {
+        assert_eq!(
+            rewrite_links_for_rename(
+                "[[plan.md]] [[plan.md.md]] [[planmd]]",
+                "plan.md",
+                "cost.md",
+                false
+            ),
+            Some("[[plan.md]] [[cost.md.md]] [[cost.md.md]]".into())
+        );
     }
 
     #[test]

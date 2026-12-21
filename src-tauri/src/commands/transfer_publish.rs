@@ -1,5 +1,5 @@
 use std::fs;
-use std::io::{self, Write};
+use std::io::{self, Read};
 use std::path::Path;
 
 #[cfg(any(target_vendor = "apple", target_os = "linux"))]
@@ -62,7 +62,7 @@ fn create_private(path: &Path) -> io::Result<fs::File> {
     options.open(path)
 }
 
-pub(super) fn install(source: &Path, destination: &Path) -> Result<(), String> {
+fn publish(source: &Path, destination: &Path) -> io::Result<()> {
     #[cfg(test)]
     let no_links = super::tests::transfer::NO_LINKS.get();
     #[cfg(not(test))]
@@ -70,24 +70,66 @@ pub(super) fn install(source: &Path, destination: &Path) -> Result<(), String> {
     if !no_links && fs::hard_link(source, destination).is_ok() {
         return Ok(());
     }
-    #[cfg(any(target_vendor = "apple", target_os = "linux", windows))]
-    match rename_new(source, destination) {
-        Ok(()) => return Ok(()),
-        Err(e) if e.kind() == io::ErrorKind::AlreadyExists => return Err(e.to_string()),
-        Err(_) => {}
+    // Volumes report a missing no-replace rename differently (ENOTSUP,
+    // EINVAL, ENOSYS, or errno 45 on macOS FAT32 and exFAT), so anything but
+    // a taken name falls back. The reservation itself is still exclusive.
+    match exclusive_rename(source, destination) {
+        Err(e) if e.kind() != io::ErrorKind::AlreadyExists => {
+            rename_over_reservation(source, destination)
+        }
+        result => result,
     }
-    copy_new(source, destination)
+}
+
+fn exclusive_rename(source: &Path, destination: &Path) -> io::Result<()> {
+    #[cfg(test)]
+    if super::tests::transfer::NO_EXCLUSIVE_RENAME.get() {
+        // What macOS returns on FAT32 and exFAT (errno 45), which Rust does
+        // not class as Unsupported.
+        #[cfg(unix)]
+        return Err(io::Error::from_raw_os_error(libc::ENOTSUP));
+        #[cfg(not(unix))]
+        return Err(io::ErrorKind::Unsupported.into());
+    }
+    #[cfg(any(target_vendor = "apple", target_os = "linux", windows))]
+    return rename_new(source, destination);
+    #[cfg(not(any(target_vendor = "apple", target_os = "linux", windows)))]
+    Err(io::ErrorKind::Unsupported.into())
+}
+
+/// For volumes with neither hard links nor a no-replace rename (FAT, some
+/// network shares): claim the name with an exclusive create, which every file
+/// system supports, then move the finished file over that empty claim. The
+/// name only ever holds nothing, an empty file or the complete file.
+fn rename_over_reservation(source: &Path, destination: &Path) -> io::Result<()> {
+    drop(create_private(destination)?);
+    fs::rename(source, destination).inspect_err(|_| {
+        // Only our own empty claim: never a file someone wrote meanwhile.
+        if fs::symlink_metadata(destination).is_ok_and(|claim| claim.is_file() && claim.len() == 0)
+        {
+            let _ = fs::remove_file(destination);
+        }
+    })
+}
+
+pub(super) fn install(source: &Path, destination: &Path) -> Result<(), String> {
+    #[cfg(test)]
+    if super::tests::transfer::FAIL_COPY.get() {
+        return copy_new(source, destination);
+    }
+    match publish(source, destination) {
+        Ok(()) => Ok(()),
+        Err(e) if e.kind() == io::ErrorKind::AlreadyExists => Err(e.to_string()),
+        Err(_) => copy_new(source, destination),
+    }
 }
 
 pub(super) fn copy_new(source: &Path, destination: &Path) -> Result<(), String> {
-    let mut input = fs::File::open(source).map_err(|e| e.to_string())?;
-    let mut output = create_private(destination).map_err(|e| e.to_string())?;
-    io::copy(&mut input, &mut output)
-        .and_then(|_| output.sync_all())
-        .map_err(|e| format!("Incomplete copy of {}: {e}", destination.display()))
+    let input = fs::File::open(source).map_err(|e| e.to_string())?;
+    write_new(destination, input)
 }
 
-pub(super) fn write_new(path: &Path, bytes: &[u8]) -> Result<(), String> {
+pub(super) fn write_new(path: &Path, mut input: impl Read) -> Result<(), String> {
     if super::destination_is_taken(path) {
         return Err("A file with this name already exists".into());
     }
@@ -96,11 +138,25 @@ pub(super) fn write_new(path: &Path, bytes: &[u8]) -> Result<(), String> {
         rand::random::<u128>()
     ));
     let mut file = create_private(&temp).map_err(|e| e.to_string())?;
-    let result = file.write_all(bytes).and_then(|_| file.sync_all());
-    drop(file);
-    let result = result
-        .map_err(|e| e.to_string())
-        .and_then(|_| install(&temp, path));
-    let _ = fs::remove_file(temp);
-    result
+    let result = (|| -> io::Result<()> {
+        #[cfg(test)]
+        if super::tests::transfer::FAIL_COPY.get() {
+            io::copy(&mut input.take(1), &mut file)?;
+            return Err(io::ErrorKind::StorageFull.into());
+        }
+        io::copy(&mut input, &mut file)?;
+        file.sync_all()?;
+        drop(file);
+        publish(&temp, path)
+    })();
+    let cleanup = fs::remove_file(&temp);
+    result.map_err(|e| {
+        let mut message = format!("Cannot publish '{}': {e}", path.display());
+        if let Err(cleanup) = cleanup {
+            if cleanup.kind() != io::ErrorKind::NotFound {
+                message.push_str(&format!(". Cannot remove '{}': {cleanup}", temp.display()));
+            }
+        }
+        message
+    })
 }

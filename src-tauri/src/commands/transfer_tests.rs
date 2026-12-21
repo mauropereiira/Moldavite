@@ -84,8 +84,13 @@ fn unreadable_subtree_fails_export() {
     fs::set_permissions(&dir, fs::Permissions::from_mode(0o000)).unwrap();
     let blocked = fs::read_dir(&dir).is_err();
     let result = export_notes_from(&tmp.0, &tmp.0.join("blocked.zip"));
+    let long = dir.join(format!("{}.md", "a".repeat(249)));
+    let sibling = has_locked_twin(&long);
+    let locked = crate::commands::notes::has_locked_sibling(&long);
     fs::set_permissions(&dir, fs::Permissions::from_mode(0o700)).unwrap();
     if blocked {
+        assert!(sibling.is_err());
+        assert!(locked);
         assert!(result.is_err());
     }
 }
@@ -363,9 +368,11 @@ fn nested_calendar_notes_cannot_replace() {
 
 #[test]
 fn staging_rejects_directory_aliases() {
-    for (first, next) in [("work", "Work"), ("Café", "Cafe\u{301}")] {
+    for (first, next) in [("work", "Work"), ("Café", "Cafe\u{301}"), ("ς", "σ")] {
         let tmp = TempDir::new("alias");
         scaffold(&tmp.0);
+        fs::create_dir(tmp.0.join(first)).unwrap();
+        let aliases = tmp.0.join(next).is_dir();
         let path = tmp.0.join("alias.zip");
         write_zip(
             &path,
@@ -374,19 +381,23 @@ fn staging_rejects_directory_aliases() {
                 format!("notes/{next}/secret.md.locked"),
             ],
         );
-        assert!(import_notes_into(&tmp.0, &path, false).is_err());
+        assert_eq!(import_notes_into(&tmp.0, &path, false).is_err(), aliases);
     }
 }
 
 #[test]
 fn merge_rejects_directory_aliases() {
-    for (first, next) in [("Café", "Cafe\u{301}"), ("work", "Work")] {
+    for (first, next) in [("Café", "Cafe\u{301}"), ("work", "Work"), ("ς", "σ")] {
         let tmp = TempDir::new("alias");
         scaffold(&tmp.0);
         fs::create_dir(tmp.0.join("notes").join(first)).unwrap();
         let path = tmp.0.join("alias.zip");
         write_zip(&path, [format!("notes/{next}/secret.md.locked")]);
-        assert!(import_notes_into(&tmp.0, &path, true).is_err());
+        let listed = fs::read_dir(tmp.0.join("notes"))
+            .unwrap()
+            .any(|entry| entry.unwrap().file_name() == next);
+        let aliases = tmp.0.join("notes").join(next).is_dir() && !listed;
+        assert_eq!(import_notes_into(&tmp.0, &path, true).is_err(), aliases);
     }
 }
 
@@ -546,7 +557,9 @@ fn windows_rejects_unsafe_existing_paths() {
 type Hook = fn(&str, &Path, &Path);
 thread_local! {
     pub(crate) static HOOK: std::cell::Cell<Hook> = const { std::cell::Cell::new(|_,_,_| {}) };
+    pub(crate) static FAIL_COPY: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
     pub(crate) static NO_LINKS: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    pub(crate) static NO_EXCLUSIVE_RENAME: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
 fn replacement() -> (TempDir, PathBuf, PathBuf) {
@@ -685,6 +698,27 @@ fn merge_without_hard_links() {
     NO_LINKS.set(true);
     import_notes_into(&live, &path, true).unwrap();
     assert_eq!(fs::read(live.join("notes/new.md")).unwrap(), b"x");
+}
+
+#[test]
+fn merge_without_hard_links_or_exclusive_rename() {
+    let (_tmp, live, path) = replacement();
+    fs::write(live.join("notes/kept.md"), "mine").unwrap();
+    write_zip(&path, ["notes/new.md", "notes/kept.md"].map(String::from));
+    NO_LINKS.set(true);
+    NO_EXCLUSIVE_RENAME.set(true);
+    let result = import_notes_into(&live, &path, true);
+    NO_EXCLUSIVE_RENAME.set(false);
+    result.unwrap();
+    assert_eq!(fs::read(live.join("notes/new.md")).unwrap(), b"x");
+    assert_eq!(fs::read(live.join("notes/kept.md")).unwrap(), b"mine");
+    let leftovers: Vec<_> = fs::read_dir(live.join("notes"))
+        .unwrap()
+        .flatten()
+        .map(|entry| entry.file_name().to_string_lossy().into_owned())
+        .filter(|name| name.starts_with('.'))
+        .collect();
+    assert!(leftovers.is_empty(), "{leftovers:?}");
 }
 
 #[test]
@@ -1074,4 +1108,410 @@ fn an_end_record_hidden_in_the_comment_is_still_ambiguous() {
     let message =
         transfer_file(&tmp.0, &tmp.0, &path, None, Some(Transfer::Preview), false).unwrap_err();
     assert!(message.contains("Ambiguous"), "{message}");
+}
+
+#[test]
+fn replace_waits_for_cross_process_save() {
+    cross_process_save(false);
+}
+
+#[test]
+fn merge_waits_for_cross_process_save() {
+    cross_process_save(true);
+}
+
+fn cross_process_save(merge: bool) {
+    use std::time::{Duration, Instant};
+    const KEY: &str = "MOLDAVITE_TRANSFER_TEST_ROOT";
+    let wait = |path: &Path| {
+        let start = Instant::now();
+        while !path.is_file() {
+            assert!(
+                start.elapsed() < Duration::from_secs(15),
+                "{}",
+                path.display()
+            );
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    };
+    if let Some(dir) = std::env::var_os(KEY) {
+        let dir = PathBuf::from(dir);
+        let live = dir.join("live");
+        let hash = crate::commands::notes::sha256_hex("old");
+        crate::commands::notes::save_markdown_with_conflict_using(
+            &live,
+            &live.join("notes/old.md"),
+            Some(&hash),
+            "agent",
+            |path, text| {
+                fs::write(dir.join("started"), "").unwrap();
+                wait(&dir.join("resume"));
+                crate::persist::write_atomic(path, text.as_bytes(), Some(0o600))
+            },
+        )
+        .unwrap();
+        return;
+    }
+    let (tmp, live, path) = replacement();
+    write_zip(&path, ["notes/old.md", "notes/new.md"].map(String::from));
+    let Outcome::Preview(expected) =
+        transfer_file(&live, &tmp.0, &path, None, Some(Transfer::Preview), false).unwrap()
+    else {
+        panic!()
+    };
+    let mut child = std::process::Command::new(std::env::current_exe().unwrap())
+        .args(["--exact", std::thread::current().name().unwrap()])
+        .env(KEY, &tmp.0)
+        .spawn()
+        .unwrap();
+    wait(&tmp.0.join("started"));
+    let transfer = if merge {
+        Transfer::Merge { expected }
+    } else {
+        Transfer::Replace { expected }
+    };
+    let root = tmp.0.clone();
+    let worker = std::thread::spawn(move || {
+        HOOK.set(|step, live, _| {
+            if step == "extracted" {
+                fs::write(live.parent().unwrap().join("extracted"), "").unwrap();
+            }
+        });
+        transfer_file(
+            &root.join("live"),
+            &root,
+            &path,
+            None,
+            Some(transfer),
+            false,
+        )
+    });
+    wait(&tmp.0.join("extracted"));
+    std::thread::sleep(Duration::from_millis(350));
+    let early = worker.is_finished();
+    fs::write(tmp.0.join("resume"), "").unwrap();
+    assert!(child.wait().unwrap().success());
+    let result = worker.join().unwrap();
+    assert!(
+        !early,
+        "transfer finished while the save held the Forge lock: {result:?}"
+    );
+    assert_eq!(fs::read(live.join("notes/old.md")).unwrap(), b"agent");
+    if merge {
+        result.unwrap();
+        assert_eq!(fs::read(live.join("notes/new.md")).unwrap(), b"x");
+    } else {
+        assert!(result.unwrap_err().contains("changed"));
+        assert!(!live.join("notes/new.md").is_file());
+    }
+}
+
+#[test]
+fn sigma_restore_preserves_locked_identity_or_refuses_before_publication() {
+    let (tmp, live, path) = replacement();
+    fs::create_dir(tmp.0.join("ς")).unwrap();
+    let aliases = tmp.0.join("σ").is_dir();
+    let password = "correct password";
+    let encrypted =
+        crate::encryption::encrypt_note_content("private", password, "standalone:σ/private.md:")
+            .unwrap();
+    let mut zip = zip::ZipWriter::new(fs::File::create(&path).unwrap());
+    for (name, data) in [
+        ("notes/ς/a.md", "first"),
+        ("notes/σ/private.md.locked", encrypted.as_str()),
+    ] {
+        zip.start_file(name, SimpleFileOptions::default()).unwrap();
+        zip.write_all(data.as_bytes()).unwrap();
+    }
+    zip.finish().unwrap();
+    if aliases {
+        assert!(import_notes_into(&live, &path, false).is_err());
+        assert_eq!(fs::read(live.join("notes/old.md")).unwrap(), b"old");
+        let mut zip = zip::ZipWriter::new(fs::File::create(&path).unwrap());
+        zip.start_file("notes/σ/private.md.locked", SimpleFileOptions::default())
+            .unwrap();
+        zip.write_all(encrypted.as_bytes()).unwrap();
+        zip.finish().unwrap();
+    }
+    import_notes_into(&live, &path, false).unwrap();
+    let listed = crate::commands::notes::list_notes_in(&live);
+    let name = listed
+        .iter()
+        .find(|n| n.is_locked)
+        .unwrap()
+        .path
+        .strip_prefix("notes/")
+        .unwrap();
+    let opened = crate::commands::locking::unlock_note_in(
+        &live,
+        name.into(),
+        password.into(),
+        false,
+        false,
+        &BacklinksIndex::new(),
+    )
+    .unwrap();
+    assert_eq!(opened.content, "private");
+}
+
+#[test]
+fn export_inventory_accepts_distinct_folder_spellings() {
+    let mut inventory = Inventory::default();
+    inventory.record("notes/Work/", 0).unwrap();
+    inventory.record("notes/work/", 0).unwrap();
+    let (tmp, live, path) = replacement();
+    fs::create_dir(live.join("notes/Work")).unwrap();
+    if live.join("notes/work").is_dir() {
+        return;
+    }
+    fs::create_dir(live.join("notes/work")).unwrap();
+    for folder in ["Work", "work"] {
+        fs::write(live.join("notes").join(folder).join("a.md"), folder).unwrap();
+    }
+    export_notes_from(&live, &path).unwrap();
+    let dest = tmp.0.join("destination");
+    scaffold(&dest);
+    import_notes_into(&dest, &path, true).unwrap();
+    for folder in ["Work", "work"] {
+        assert_eq!(
+            fs::read_to_string(dest.join("notes").join(folder).join("a.md")).unwrap(),
+            folder
+        );
+    }
+}
+
+#[test]
+fn merge_rechecks_folder_spelling_at_publication() {
+    let (_tmp, live, path) = replacement();
+    fs::create_dir(live.join("notes/ς")).unwrap();
+    if !live.join("notes/σ").is_dir() {
+        return;
+    }
+    fs::remove_dir(live.join("notes/ς")).unwrap();
+    write_zip(
+        &path,
+        ["images/a.png", "notes/σ/private.md.locked"].map(String::from),
+    );
+    HOOK.set(|step, live, _| {
+        if step == "merged" {
+            let folder = live.join("notes/σ");
+            if folder.is_dir() {
+                fs::rename(folder, live.join("notes/ς")).unwrap();
+            } else {
+                fs::create_dir(live.join("notes/ς")).unwrap();
+            }
+        }
+    });
+    assert!(import_notes_into(&live, &path, true).is_err());
+    assert!(!live.join("notes/ς/private.md.locked").is_file());
+}
+
+#[test]
+fn long_note_exports_and_restores() {
+    let (_tmp, live, path) = replacement();
+    let note = live.join("notes").join(format!("{}.md", "a".repeat(249)));
+    fs::write(&note, "legacy").unwrap();
+    export_notes_from(&live, &path).unwrap();
+    import_notes_into(&live, &path, false).unwrap();
+    assert_eq!(fs::read(note).unwrap(), b"legacy");
+}
+
+#[test]
+fn overlong_sibling_is_checked_in_parent() {
+    let (_tmp, live, _) = replacement();
+    let note = live.join("notes").join(format!("{}.md", "a".repeat(249)));
+    fs::write(&note, "legacy").unwrap();
+    assert!(!crate::commands::notes::has_locked_sibling(&note));
+    let _snapshot = crate::cloud_forge::test_snapshot::install(
+        &live,
+        &[&format!("notes/{}.md.locked", "a".repeat(249))],
+    );
+    assert!(crate::commands::notes::has_locked_sibling(&note));
+}
+
+#[test]
+fn malformed_backup_fields_are_rejected_before_payload_decode() {
+    let tmp = TempDir::new("bad-fields");
+    let path = tmp.0.join("bad.moldavite-backup");
+    for (salt, nonce) in [
+        ("A".repeat(22), "A".repeat(1024 * 1024)),
+        ("A".repeat(23), "A".repeat(16)),
+        ("A".repeat(22), "AAAAAAAAAAAAAA==".into()),
+    ] {
+        let fields = format!("{salt}${nonce}$!!!!");
+        fs::write(&path, [BACKUP_HEADER, fields.as_bytes()].concat()).unwrap();
+        assert_eq!(
+            read_backup(&path, "pw").unwrap_err(),
+            "Invalid encrypted format"
+        );
+    }
+}
+
+#[test]
+fn failed_merge_copy_retains_source_without_visible_partial_note() {
+    let (tmp, live, path) = replacement();
+    let source = tmp.0.join("source");
+    scaffold(&source);
+    fs::write(source.join("notes/new.md"), "complete").unwrap();
+    export_notes_from(&source, &path).unwrap();
+    FAIL_COPY.set(true);
+    let err = import_notes_into(&live, &path, true).unwrap_err();
+    assert!(!live.join("notes/new.md").is_file(), "{err}");
+    assert!(err.contains("notes/new.md"), "{err}");
+    let recovery = recovery_path(&tmp.0);
+    assert!(err.contains(recovery.file_name().unwrap().to_str().unwrap()));
+    assert_eq!(
+        fs::read(recovery.join("notes/new.md")).unwrap(),
+        b"complete"
+    );
+    FAIL_COPY.set(false);
+    import_notes_into(&live, &path, true).unwrap();
+    assert_eq!(fs::read(live.join("notes/new.md")).unwrap(), b"complete");
+}
+
+#[test]
+fn failed_bulk_copy_leaves_no_visible_partial_file() {
+    let tmp = ExportTempDir::new("copy");
+    FAIL_COPY.set(true);
+    let err = export_to(&tmp.0, "pdf", true).unwrap_err();
+    assert!(!tmp.0.join("out.pdf").is_file(), "{err}");
+    assert_eq!(fs::read_dir(&tmp.0).unwrap().count(), 0);
+}
+
+#[test]
+fn volume_spelling_accepts_normalization_and_refuses_collapsed_names() {
+    let nfc = "notes/Caf\u{e9}";
+    let nfd = "notes/Cafe\u{301}";
+    let conflict = |archive: &[String], volume: &[String]| {
+        archive_spelling_conflict(
+            archive.iter().map(String::as_str),
+            volume.iter().map(PathBuf::from),
+        )
+        .is_some()
+    };
+    let decomposed = [
+        "notes".into(),
+        nfd.to_string(),
+        format!("{nfd}/a.md"),
+        format!("{nfd}/b.md.locked"),
+    ];
+    assert!(!conflict(
+        &[format!("{nfc}/a.md"), format!("{nfc}/b.md.locked")],
+        &decomposed
+    ));
+    assert!(!conflict(
+        &[format!("{nfc}/"), format!("{nfc}/a.md")],
+        &decomposed[..3]
+    ));
+    assert!(conflict(
+        &[format!("{nfc}/a.md"), format!("{nfd}/b.md.locked")],
+        &decomposed
+    ));
+    assert!(!conflict(
+        &[format!("{nfc}/a.md"), format!("{nfd}/b.md.locked")],
+        &[
+            "notes".into(),
+            nfc.into(),
+            nfd.into(),
+            format!("{nfc}/a.md"),
+            format!("{nfd}/b.md.locked"),
+        ],
+    ));
+    assert!(conflict(
+        &["notes/work/a.md".into(), "notes/Work/b.md".into()],
+        &[
+            "notes".into(),
+            "notes/work".into(),
+            "notes/work/a.md".into(),
+            "notes/work/b.md".into(),
+        ],
+    ));
+    assert!(conflict(&["notes/a.md".into()], &[]));
+}
+
+#[test]
+fn locked_identity_survives_unicode_normalization() {
+    use crate::commands::locking::unlock_note_in;
+    let (nfc, nfd) = ("Caf\u{e9}", "Cafe\u{301}");
+    for (locked_as, listed_as) in [(nfc, nfd), (nfd, nfc), (nfd, nfd), (nfc, nfc)] {
+        let tmp = TempDir::new("nfd-identity");
+        scaffold(&tmp.0);
+        fs::create_dir(tmp.0.join("notes").join(listed_as)).unwrap();
+        let encrypted = crate::encryption::encrypt_note_content(
+            "private",
+            "pw",
+            &format!("standalone:{locked_as}/private.md:"),
+        )
+        .unwrap();
+        fs::write(
+            tmp.0
+                .join("notes")
+                .join(listed_as)
+                .join("private.md.locked"),
+            encrypted,
+        )
+        .unwrap();
+        let note = unlock_note_in(
+            &tmp.0,
+            format!("{listed_as}/private.md"),
+            "pw".into(),
+            false,
+            false,
+            &BacklinksIndex::new(),
+        )
+        .unwrap_or_else(|e| panic!("{locked_as:?} listed as {listed_as:?}: {e}"));
+        assert_eq!(note.content, "private");
+    }
+}
+
+/// Set `MOLDAVITE_TEST_VOLUME` to a directory on another volume, such as a
+/// mounted HFS+ image, to restore there instead of the temp directory.
+#[test]
+fn accented_locked_note_round_trips_across_volumes() {
+    use crate::commands::locking::{lock_note_in, unlock_note_in};
+    let tmp = TempDir::new("accented");
+    let target = std::env::var_os("MOLDAVITE_TEST_VOLUME")
+        .map(|volume| {
+            let path = PathBuf::from(volume).join(tmp.0.file_name().unwrap());
+            fs::create_dir(&path).unwrap();
+            TempDir(path)
+        })
+        .unwrap_or_else(|| TempDir::new("accented-target"));
+    let source = tmp.0.join("source");
+    scaffold(&source);
+    fs::create_dir(source.join("notes/Caf\u{e9}")).unwrap();
+    fs::write(source.join("notes/Caf\u{e9}/private.md"), "private").unwrap();
+    fs::write(source.join("notes/Caf\u{e9}.md"), "plain").unwrap();
+    let index = BacklinksIndex::new();
+    let listed = crate::commands::notes::list_notes_in(&source);
+    let name = listed
+        .iter()
+        .find(|n| n.path.ends_with("private.md"))
+        .unwrap()
+        .path
+        .strip_prefix("notes/")
+        .unwrap();
+    lock_note_in(&source, name.into(), "pw".into(), false, false, &index).unwrap();
+    let zip = tmp.0.join("accented.zip");
+    export_notes_from(&source, &zip).unwrap();
+    for merge in [false, true] {
+        let dest = target.0.join(if merge { "merge" } else { "new" });
+        scaffold(&dest);
+        import_notes_into(&dest, &zip, merge).unwrap();
+        let listed = crate::commands::notes::list_notes_in(&dest);
+        assert_eq!(listed.len(), 2);
+        let locked = listed.iter().find(|n| n.is_locked).unwrap();
+        let note = unlock_note_in(
+            &dest,
+            locked.path.strip_prefix("notes/").unwrap().into(),
+            "pw".into(),
+            false,
+            false,
+            &index,
+        )
+        .unwrap();
+        assert_eq!(note.content, "private");
+        let plain = listed.iter().find(|n| !n.is_locked).unwrap();
+        assert_eq!(fs::read_to_string(dest.join(&plain.path)).unwrap(), "plain");
+    }
 }

@@ -325,6 +325,69 @@ pub(crate) fn write_atomic(path: &Path, contents: &[u8], mode: Option<u32>) -> R
     })
 }
 
+#[cfg(test)]
+thread_local! {
+    pub(crate) static NO_HARD_LINKS: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+pub(crate) fn hard_link(from: &Path, to: &Path) -> std::io::Result<()> {
+    #[cfg(all(test, unix))]
+    if NO_HARD_LINKS.get() {
+        return Err(std::io::Error::from_raw_os_error(libc::ENOTSUP));
+    }
+    fs::hard_link(from, to)
+}
+
+/// Publish a new file at `path` only if nothing is there yet. Returns
+/// `Ok(false)`, leaving the existing file untouched, when the name is taken.
+/// Readers see either nothing or the complete contents.
+pub(crate) fn write_new(path: &Path, contents: &[u8], mode: Option<u32>) -> Result<bool, String> {
+    let parent = path
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .ok_or_else(|| format!("No parent directory for {}", path.display()))?;
+    let file_name = path
+        .file_name()
+        .map(|n| n.to_string_lossy().to_string())
+        .ok_or_else(|| format!("Invalid file name for {}", path.display()))?;
+    let fail = |e: std::io::Error| format!("Failed to write {}: {e}", path.display());
+    let (tmp_path, mut file) = open_atomic_temp(parent, &file_name, mode).map_err(fail)?;
+    let written = file.write_all(contents).and_then(|()| file.sync_all());
+    drop(file);
+    let result = written.and_then(|()| move_new(&tmp_path, path));
+    let _ = fs::remove_file(&tmp_path);
+    #[cfg(unix)]
+    if matches!(result, Ok(true)) {
+        sync_parent_dir(parent);
+    }
+    result.map_err(fail)
+}
+
+/// Move `from` to `to` only if `to` is free; `Ok(false)` leaves both untouched.
+/// Volumes without hard links (FAT, exFAT, some shares) claim the name with an
+/// exclusive create and rename over that empty claim, so `to` only ever holds
+/// nothing, an empty file or the complete file.
+pub(crate) fn move_new(from: &Path, to: &Path) -> std::io::Result<bool> {
+    match hard_link(from, to) {
+        Ok(()) => {
+            let _ = fs::remove_file(from);
+            return Ok(true);
+        }
+        Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => return Ok(false),
+        Err(_) => {}
+    }
+    match OpenOptions::new().write(true).create_new(true).open(to) {
+        Ok(_) => {}
+        Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => return Ok(false),
+        Err(e) => return Err(e),
+    }
+    fs::rename(from, to).map(|()| true).inspect_err(|_| {
+        if fs::metadata(to).is_ok_and(|claim| claim.len() == 0) {
+            let _ = fs::remove_file(to);
+        }
+    })
+}
+
 pub(crate) fn read_config() -> AppConfig {
     let config_path = get_config_path();
     if config_path.exists() {
@@ -598,6 +661,22 @@ mod tests {
             .filter(|e| e.file_name().to_string_lossy().ends_with(".tmp"))
             .collect();
         assert!(leftovers.is_empty());
+    }
+
+    #[test]
+    fn write_new_publishes_once_and_never_replaces() {
+        let tmp = TempDir::new("write-new");
+        let path = tmp.path().join("note.md");
+        assert_eq!(write_new(&path, b"agent", Some(0o600)), Ok(true));
+        assert_eq!(write_new(&path, b"", Some(0o600)), Ok(false));
+        assert_eq!(fs::read_to_string(&path).unwrap(), "agent");
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = fs::metadata(&path).unwrap().permissions().mode() & 0o777;
+            assert_eq!(mode, 0o600);
+        }
+        assert_eq!(fs::read_dir(tmp.path()).unwrap().count(), 1);
     }
 
     #[test]

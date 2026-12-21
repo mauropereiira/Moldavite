@@ -35,6 +35,7 @@ import {
   requestCloudDownload,
 } from '@/lib/cloudNotes';
 import { isLooseNote } from '@/lib/looseId';
+import { isContentEmpty } from '@/lib/validation';
 import {
   markNoteTagsStale,
   useFolderStore,
@@ -177,7 +178,9 @@ export async function reconcileExternalNoteChange(relPath: string): Promise<void
         return;
       }
       if (await noteFileIsMissing(relPath, incoming)) {
-        warnNoteMissing(tab);
+        // Emptying a daily or weekly note deletes its file; that is no outside change.
+        const live = matchingOpenTab(relPath, address, useNoteStore.getState().openTabs);
+        if (live && !isContentEmpty(live.content)) warnNoteMissing(live);
         return;
       }
       client = attributedClient(await takeAgentWrite(relPath, incoming.contentHash));

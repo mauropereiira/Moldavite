@@ -82,3 +82,25 @@ describe('fixes that apply to every iOS window', () => {
     expect(Math.min(...small)).toBeGreaterThanOrEqual(11);
   });
 });
+
+describe('text field focus ring', () => {
+  const start = css.indexOf('textarea):focus-visible {');
+  const ruleStart = css.lastIndexOf('}', start);
+  const selector = css.slice(ruleStart + 1, start + 'textarea):focus-visible'.length);
+
+  it('is dropped only while the software keyboard is up, where the caret already marks the field', () => {
+    expect(start).toBeGreaterThan(-1);
+    expect(selector).toContain("html[data-platform='mobile'][data-keyboard='open']");
+    expect(css.slice(start, css.indexOf('}', start))).toContain('outline: none');
+  });
+
+  it('stays for an iPad with a hardware keyboard and no trackpad, which still reports hover: none', () => {
+    const before = css.slice(0, start);
+    const opened = before.lastIndexOf('@media');
+    const enclosing = before.slice(opened);
+    const depth = enclosing.split('{').length - enclosing.split('}').length;
+    expect(
+      opened > -1 && depth > 0 ? enclosing.slice(0, enclosing.indexOf('{')) : ''
+    ).not.toContain('hover');
+  });
+});

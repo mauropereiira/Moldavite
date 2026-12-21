@@ -29,6 +29,26 @@ function linkTargets(markdown: string): string[] {
 }
 
 describe('wiki links inside code', () => {
+  it('keeps fenced examples inside nested lists and quotes separate from prose', () => {
+    for (const markdown of [
+      '- > ~~~\n  > [[plan]]\n  > ~~~\n\n[[plan]]',
+      '> 1. > ```md\n>    > [[plan]]\n>    > ```\n>    > [[plan]]',
+      '- > - ~~~\n  >   [[plan]]\n  >   ~~~\n  > - [[plan]]',
+      '- > ~~~\n  > [[plan]]\n  [[plan]]',
+      '- outer\n  > 1. > ~~~\n  >    > [[plan]]\n  >    > ~~~\n  >    > [[plan]]',
+      '- > ~~~\n  > > ~~~\n  > [[plan]]\n  > ~~~\n- [[plan]]',
+    ]) {
+      expect(markdownToHtml(markdown)).toContain('[[plan]]\n</code>');
+      expect(linkTargets(markdown)).toEqual(['plan.md']);
+    }
+  });
+
+  it('resolves one optional Markdown extension and preserves the written target', () => {
+    const markdown = '[[target.md]] [[Label| target.MD ]] [[target.md.md]]';
+    expect(linkTargets(markdown)).toEqual(['target.md', 'target.md', 'targetmd.md']);
+    expect(throughEditor(markdown)).toBe(markdown);
+  });
+
   it.each([
     ['a backtick fence', '```bash\nif [[ -f "$file" ]]; then echo ok; fi\n```'],
     ['a tilde fence', '~~~\nwhile [[ $i -lt 3 ]]; do :; done\n~~~'],

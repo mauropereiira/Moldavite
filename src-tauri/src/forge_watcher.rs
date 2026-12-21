@@ -20,7 +20,7 @@ use notify_debouncer_mini::new_debouncer;
 use serde::Serialize;
 use tauri::{AppHandle, Emitter, Manager};
 
-use crate::backlinks_index::BacklinksIndex;
+use crate::backlinks_index::{BacklinksIndex, ForgeBacklinks};
 use crate::commands::notes::sha256_hex;
 use crate::frontmatter;
 use crate::paths::{get_forges_root, get_notes_dir};
@@ -207,7 +207,7 @@ fn is_note_folder(rel: &str) -> bool {
 fn index_external_change(
     root: &Path,
     rel: &str,
-    backlinks: Option<&BacklinksIndex>,
+    backlinks: Option<ForgeBacklinks<'_>>,
 ) -> Vec<String> {
     if is_note_folder(rel) {
         return index_external_folder_change(root, rel, backlinks);
@@ -247,7 +247,7 @@ fn index_external_change(
 fn index_external_folder_change(
     root: &Path,
     rel_dir: &str,
-    backlinks: Option<&BacklinksIndex>,
+    backlinks: Option<ForgeBacklinks<'_>>,
 ) -> Vec<String> {
     if root.join(rel_dir).is_file() {
         return Vec::new();
@@ -278,7 +278,7 @@ fn index_external_folder_change(
 
 /// Applies a rebuild's guards, so an external change never indexes a symlinked
 /// or evicted file a rebuild would skip.
-fn update_backlinks(index: &BacklinksIndex, root: &Path, rel: &str, path: &Path) {
+fn update_backlinks(index: ForgeBacklinks<'_>, root: &Path, rel: &str, path: &Path) {
     if !crate::backlinks_index::is_indexed_path(rel) {
         return;
     }
@@ -327,7 +327,7 @@ fn apply_forge_event(
     root: &Path,
     path: &Path,
     recent: &RecentWrites,
-    backlinks: Option<&BacklinksIndex>,
+    backlinks: Option<ForgeBacklinks<'_>>,
     stale: &mut Vec<String>,
     known: &mut KnownFolders,
 ) -> Option<String> {
@@ -350,7 +350,7 @@ fn apply_forge_batch(
     root: &Path,
     paths: &[PathBuf],
     recent: &RecentWrites,
-    backlinks: Option<&BacklinksIndex>,
+    backlinks: Option<ForgeBacklinks<'_>>,
     known: &mut KnownFolders,
 ) -> (Vec<String>, Vec<String>) {
     let mut stale = Vec::new();
@@ -372,6 +372,9 @@ fn apply_forge_batch(
 pub fn spawn(app: AppHandle, recent: Arc<RecentWrites>) -> Result<WatcherHandle, String> {
     let root = get_notes_dir()?;
     let forges_root = get_forges_root();
+    let generation = app
+        .try_state::<Arc<BacklinksIndex>>()
+        .map(|index| index.generation());
     if !root.exists() {
         // Nothing to watch yet; the caller can re-spawn after dirs are made.
         log::info!("[forge watcher] root {:?} does not exist yet", root);
@@ -451,7 +454,10 @@ pub fn spawn(app: AppHandle, recent: Arc<RecentWrites>) -> Result<WatcherHandle,
                     &root_for_thread,
                     &forge_paths,
                     &recent_for_thread,
-                    backlinks.as_deref().map(Arc::as_ref),
+                    backlinks
+                        .as_deref()
+                        .zip(generation)
+                        .map(|(index, generation)| index.for_generation(generation)),
                     &mut known,
                 );
                 for rel in changed {
@@ -616,12 +622,12 @@ mod tests {
         assert_eq!(backlink_sources(&index), [rel]);
         let locked = format!("{rel}.locked");
         write_note(root, &locked, "ciphertext");
-        index_external_change(root, &locked, Some(&index));
+        index_external_change(root, &locked, Some(index.current()));
         assert!(backlink_sources(&index).is_empty());
-        index_external_change(root, rel, Some(&index));
+        index_external_change(root, rel, Some(index.current()));
         assert!(backlink_sources(&index).is_empty());
         fs::remove_file(root.join(&locked)).unwrap();
-        index_external_change(root, &locked, Some(&index));
+        index_external_change(root, &locked, Some(index.current()));
         assert_eq!(backlink_sources(&index), [rel]);
         crate::search_index::delete_for(root);
     }
@@ -652,7 +658,7 @@ mod tests {
             "---\ncolor: blue\n---\nwritten by an agent about [[Target]]",
         )
         .unwrap();
-        index_external_change(root, "notes/agent.md", Some(&backlinks));
+        index_external_change(root, "notes/agent.md", Some(backlinks.current()));
         assert_eq!(sources(), ["notes/Seeds/seed.md", "notes/agent.md"]);
         wait_for(|| {
             crate::search_index::query(root, root, "agent", 10)
@@ -660,7 +666,7 @@ mod tests {
         });
 
         fs::remove_file(root.join("notes/agent.md")).unwrap();
-        index_external_change(root, "notes/agent.md", Some(&backlinks));
+        index_external_change(root, "notes/agent.md", Some(backlinks.current()));
         assert_eq!(sources(), ["notes/Seeds/seed.md"]);
         wait_for(|| {
             crate::search_index::query(root, root, "agent", 10).is_some_and(|hits| hits.is_empty())
@@ -670,7 +676,11 @@ mod tests {
         // plaintext row it replaced has to go.
         fs::write(root.join("notes/Seeds/seed.md.locked"), "ciphertext").unwrap();
         fs::remove_file(root.join("notes/Seeds/seed.md")).unwrap();
-        index_external_change(root, "notes/Seeds/seed.md.locked", Some(&backlinks));
+        index_external_change(
+            root,
+            "notes/Seeds/seed.md.locked",
+            Some(backlinks.current()),
+        );
         assert!(sources().is_empty());
         wait_for(|| {
             crate::search_index::query(root, root, "seed", 10).is_some_and(|hits| hits.is_empty())
@@ -716,8 +726,8 @@ mod tests {
         backlinks.mark_ready_for_test();
 
         fs::rename(root.join("notes/Projects"), root.join("notes/Plans")).unwrap();
-        index_external_change(root, "notes/Projects", Some(&backlinks));
-        index_external_change(root, "notes/Plans", Some(&backlinks));
+        index_external_change(root, "notes/Projects", Some(backlinks.current()));
+        index_external_change(root, "notes/Plans", Some(backlinks.current()));
 
         let moved = ["notes/Plans/Deep/beta.md", "notes/Plans/alpha.md"];
         assert_eq!(backlink_sources(&backlinks), moved);
@@ -770,13 +780,13 @@ mod tests {
         let outside = TempDir::new("folder-out-in-outside");
 
         fs::rename(root.join("notes/Out"), outside.path().join("Out")).unwrap();
-        index_external_change(root, "notes/Out", Some(&backlinks));
+        index_external_change(root, "notes/Out", Some(backlinks.current()));
         assert_indexed(root, &backlinks, &["daily/2026-01-01.md", "notes/keep.md"]);
 
         write_note(outside.path(), "In/three.md", "seed [[Target]]");
         write_note(outside.path(), "In/Nested/four.md", "seed [[Target]]");
         fs::rename(outside.path().join("In"), root.join("notes/In")).unwrap();
-        index_external_change(root, "notes/In", Some(&backlinks));
+        index_external_change(root, "notes/In", Some(backlinks.current()));
         assert_indexed(
             root,
             &backlinks,
@@ -789,7 +799,7 @@ mod tests {
         );
 
         fs::rename(root.join("daily"), outside.path().join("daily")).unwrap();
-        index_external_change(root, "daily", Some(&backlinks));
+        index_external_change(root, "daily", Some(backlinks.current()));
         assert_indexed(
             root,
             &backlinks,
@@ -815,7 +825,7 @@ mod tests {
         for rel in [
             "notes/D", "notes/B", "notes/A", "notes/C", "notes/D", "notes/A",
         ] {
-            index_external_change(root, rel, Some(&backlinks));
+            index_external_change(root, rel, Some(backlinks.current()));
         }
         assert_indexed(root, &backlinks, &["notes/D/Sub/y.md", "notes/D/x.md"]);
         crate::search_index::delete_for(root);
@@ -832,8 +842,8 @@ mod tests {
 
         fs::rename(root.join("notes/Big"), root.join("notes/Huge")).unwrap();
         let started = Instant::now();
-        index_external_change(root, "notes/Big", Some(&backlinks));
-        index_external_change(root, "notes/Huge", Some(&backlinks));
+        index_external_change(root, "notes/Big", Some(backlinks.current()));
+        index_external_change(root, "notes/Huge", Some(backlinks.current()));
         let moved: Vec<String> = notes
             .iter()
             .map(|rel| rel.replace("/Big/", "/Huge/"))
@@ -845,8 +855,8 @@ mod tests {
         // A folder event with nothing to move, which Windows sends for every
         // save inside the folder, leaves both indexes as they are.
         let started = Instant::now();
-        index_external_change(root, "notes/Huge", Some(&backlinks));
-        index_external_change(root, "notes/Huge/Level3", Some(&backlinks));
+        index_external_change(root, "notes/Huge", Some(backlinks.current()));
+        index_external_change(root, "notes/Huge/Level3", Some(backlinks.current()));
         assert_indexed(root, &backlinks, &moved);
         eprintln!("no-op folder events took {:?}", started.elapsed());
 
@@ -894,11 +904,11 @@ mod tests {
             std::thread::sleep(Duration::from_millis(1));
         }
         renamed.store(true, std::sync::atomic::Ordering::SeqCst);
-        index_external_change(&root, "notes/A", Some(&backlinks));
-        index_external_change(&root, "notes/B", Some(&backlinks));
+        index_external_change(&root, "notes/A", Some(backlinks.current()));
+        index_external_change(&root, "notes/B", Some(backlinks.current()));
         saver.join().unwrap();
-        index_external_change(&root, "notes/A", Some(&backlinks));
-        index_external_change(&root, "notes/B", Some(&backlinks));
+        index_external_change(&root, "notes/A", Some(backlinks.current()));
+        index_external_change(&root, "notes/B", Some(backlinks.current()));
 
         let on_disk: Vec<String> = crate::semantic::scan_note_paths(&root)
             .into_iter()
@@ -927,22 +937,29 @@ mod tests {
 
         write_note(root, "notes/agent.md", "seed [[Target]]");
         assert_eq!(
-            index_external_change(root, "notes/agent.md", Some(&backlinks)),
+            index_external_change(root, "notes/agent.md", Some(backlinks.current())),
             ["notes/agent.md"]
         );
         write_note(root, "notes/agent.md.locked", "ciphertext");
         fs::remove_file(root.join("notes/agent.md")).unwrap();
         assert_eq!(
-            index_external_change(root, "notes/agent.md.locked", Some(&backlinks)),
+            index_external_change(root, "notes/agent.md.locked", Some(backlinks.current())),
             ["notes/agent.md"]
         );
-        assert!(index_external_change(root, "notes/template.json", Some(&backlinks)).is_empty());
+        assert!(
+            index_external_change(root, "notes/template.json", Some(backlinks.current()))
+                .is_empty()
+        );
 
         fs::rename(root.join("notes/A"), root.join("notes/B")).unwrap();
-        let mut stale = index_external_change(root, "notes/A", Some(&backlinks));
-        stale.extend(index_external_change(root, "notes/B", Some(&backlinks)));
+        let mut stale = index_external_change(root, "notes/A", Some(backlinks.current()));
+        stale.extend(index_external_change(
+            root,
+            "notes/B",
+            Some(backlinks.current()),
+        ));
         assert_eq!(stale, ["notes/A/one.md", "notes/B/one.md"]);
-        assert!(index_external_change(root, "notes/B", Some(&backlinks)).is_empty());
+        assert!(index_external_change(root, "notes/B", Some(backlinks.current())).is_empty());
 
         crate::search_index::delete_for(root);
     }
@@ -1004,7 +1021,7 @@ mod tests {
         let root = tmp.path();
         write_note(root, "notes/New/one.md", "seed [[Target]]");
         let backlinks = BacklinksIndex::new();
-        index_external_change(root, "notes/New", Some(&backlinks));
+        index_external_change(root, "notes/New", Some(backlinks.current()));
         assert!(backlink_sources(&backlinks).is_empty());
         crate::search_index::delete_for(root);
     }
@@ -1035,7 +1052,7 @@ mod tests {
         std::os::unix::fs::symlink(outside.path(), root.join("notes/Real/Inner")).unwrap();
 
         for rel in ["notes/Linked", "notes/Real", "notes/Real/Inner"] {
-            index_external_change(root, rel, Some(&backlinks));
+            index_external_change(root, rel, Some(backlinks.current()));
         }
 
         assert_indexed(root, &backlinks, &["notes/keep.md"]);
@@ -1123,7 +1140,7 @@ mod tests {
                             &root,
                             &event.path,
                             &recent,
-                            Some(&backlinks),
+                            Some(backlinks.current()),
                             &mut Vec::new(),
                             &mut KnownFolders::default(),
                         );
@@ -1171,7 +1188,7 @@ mod tests {
         let backlinks = BacklinksIndex::new();
 
         update_backlinks(
-            &backlinks,
+            backlinks.current(),
             root,
             "notes/planted.md",
             &root.join("notes/planted.md"),

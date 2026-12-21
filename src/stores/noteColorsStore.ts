@@ -24,6 +24,10 @@ interface NoteColorsState {
   renameColor: (oldPath: string, newPath: string) => void;
 }
 
+/** Must not exceed `MAX_PATHS` in `note_colors.rs`. */
+const BATCH = 200;
+const FULL_SCAN_ABOVE = 1000;
+
 let sequence = 0;
 const changedAt = new Map<string, number>();
 const saving = new Map<string, number>();
@@ -91,16 +95,18 @@ export const useNoteColorsStore = create<NoteColorsState>((set, get) => {
     },
 
     refreshColors: async (paths: string[]) => {
-      if (paths.length === 0) return;
-      const startedAt = sequence;
-      try {
-        const fresh = await safeInvoke<Record<string, string | null>>('get_note_colors', {
-          paths,
-        });
-        merge(fresh, startedAt, false);
-        touch(...Object.keys(fresh));
-      } catch (error) {
-        console.error('[noteColorsStore] Failed to refresh colors:', error);
+      if (paths.length > FULL_SCAN_ABOVE) return get().loadColors();
+      for (let start = 0; start < paths.length; start += BATCH) {
+        const startedAt = sequence;
+        try {
+          const fresh = await safeInvoke<Record<string, string | null>>('get_note_colors', {
+            paths: paths.slice(start, start + BATCH),
+          });
+          merge(fresh, startedAt, false);
+          touch(...Object.keys(fresh));
+        } catch (error) {
+          console.error('[noteColorsStore] Failed to refresh colors:', error);
+        }
       }
     },
 
