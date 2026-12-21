@@ -460,7 +460,7 @@ impl ToolContext {
 
     fn checked_existing_note(&self, forge_root: &Path, rel: &str) -> Result<PathBuf, String> {
         let path = forge_root.join(rel);
-        if locked_path(&path).exists() {
+        if crate::commands::notes::has_locked_sibling(&path) {
             return Err("This note is locked and cannot be accessed through MCP".to_string());
         }
         if !path.is_file() {
@@ -611,10 +611,6 @@ fn validated_existing_folder(folder: &str) -> Result<String, String> {
         return Err("Invalid folder path".to_string());
     }
     Ok(folder.to_string())
-}
-
-fn locked_path(path: &Path) -> PathBuf {
-    PathBuf::from(format!("{}.locked", path.to_string_lossy()))
 }
 
 fn reject_symlink(path: &Path) -> Result<(), String> {

@@ -530,6 +530,28 @@ fn delete_note_within_base(
     })
 }
 
+/// The error a read of a note's plaintext returns while its `.locked` form
+/// exists too.
+pub(crate) const NOTE_LOCKED_PAIR: &str =
+    "This note is locked. Unlock it to open it, which also settles any unlocked copy an interrupted lock left behind.";
+
+/// Read a note's plaintext unless its locked form exists too. An interrupted
+/// lock or unlock leaves both; the pair is one locked note, so the plaintext
+/// stays unreadable until an unlock, which proves the password, settles it.
+fn read_unlocked_plaintext(path: &Path) -> Result<String, String> {
+    let _guard = conflict_copy_lock()
+        .lock()
+        .map_err(|_| "Conflict-copy lock poisoned".to_string())?;
+    if has_locked_sibling(path) {
+        return Err(NOTE_LOCKED_PAIR.to_string());
+    }
+    let raw = fs::read_to_string(path).map_err(|e| e.to_string())?;
+    if has_locked_sibling(path) {
+        return Err(NOTE_LOCKED_PAIR.to_string());
+    }
+    Ok(raw)
+}
+
 fn read_note_at(path: &Path) -> Result<NoteRead, String> {
     if !path.exists() {
         return Ok(NoteRead {
@@ -539,7 +561,7 @@ fn read_note_at(path: &Path) -> Result<NoteRead, String> {
         });
     }
 
-    let raw = fs::read_to_string(path).map_err(|e| e.to_string())?;
+    let raw = read_unlocked_plaintext(path)?;
     let parsed = frontmatter::parse_note(&raw);
     Ok(NoteRead {
         content_hash: sha256_hex(&parsed.body),
@@ -1514,33 +1536,7 @@ pub(crate) fn duplicate_note(
     } else {
         get_standalone_dir()?
     };
-
-    let source_path = dir.join(&filename);
-    validate_path_within_base(&source_path, &dir).map_err(|_| "Invalid note path".to_string())?;
-
-    if !source_path.exists() {
-        return Err("Note not found".to_string());
-    }
-
-    let content = fs::read_to_string(&source_path).map_err(|e| e.to_string())?;
-
-    let source_parent = source_path
-        .parent()
-        .ok_or_else(|| "Invalid note path".to_string())?;
-    let source_stem = source_path
-        .file_stem()
-        .and_then(|stem| stem.to_str())
-        .ok_or_else(|| "Invalid note path".to_string())?;
-    let new_base = portable_derived_stem(source_stem, " (copy)");
-    let new_leaf = unique_unlocked_filename(source_parent, &new_base);
-    let new_path = source_parent.join(&new_leaf);
-    validate_path_within_base(&new_path, &dir).map_err(|_| "Invalid note path".to_string())?;
-    let new_filename = match filename.rsplit_once('/') {
-        Some((parent, _)) => format!("{parent}/{new_leaf}"),
-        None => new_leaf,
-    };
-
-    write_atomic(&new_path, content.as_bytes(), Some(0o600))?;
+    let (new_filename, content) = duplicate_note_in(&dir, &filename)?;
 
     index.update_note(
         &crate::semantic::note_rel_path(&new_filename, is_daily, is_weekly),
@@ -1563,6 +1559,38 @@ pub(crate) fn duplicate_note(
     );
 
     Ok(new_filename)
+}
+
+/// Copy `filename` to a free `(copy)` name beside it. Returns the copy's
+/// address and contents.
+fn duplicate_note_in(dir: &Path, filename: &str) -> Result<(String, String), String> {
+    let source_path = dir.join(filename);
+    validate_path_within_base(&source_path, dir).map_err(|_| "Invalid note path".to_string())?;
+
+    if !source_path.exists() {
+        return Err("Note not found".to_string());
+    }
+
+    let content = read_unlocked_plaintext(&source_path)?;
+
+    let source_parent = source_path
+        .parent()
+        .ok_or_else(|| "Invalid note path".to_string())?;
+    let source_stem = source_path
+        .file_stem()
+        .and_then(|stem| stem.to_str())
+        .ok_or_else(|| "Invalid note path".to_string())?;
+    let new_base = portable_derived_stem(source_stem, " (copy)");
+    let new_leaf = unique_unlocked_filename(source_parent, &new_base);
+    let new_path = source_parent.join(&new_leaf);
+    validate_path_within_base(&new_path, dir).map_err(|_| "Invalid note path".to_string())?;
+    let new_filename = match filename.rsplit_once('/') {
+        Some((parent, _)) => format!("{parent}/{new_leaf}"),
+        None => new_leaf,
+    };
+
+    write_atomic(&new_path, content.as_bytes(), Some(0o600))?;
+    Ok((new_filename, content))
 }
 
 #[tauri::command]
@@ -3753,6 +3781,54 @@ mod tests {
             assert_eq!(fs::read_to_string(copy).unwrap(), "theirs");
             assert_eq!(files_in(tmp.path()).len(), 2, "no_swap={no_swap}");
         }
+    }
+
+    #[test]
+    fn finding_13_a_locked_pair_never_reads_its_plaintext() {
+        let tmp = TempDir::new("locked-pair-read");
+        let notes = tmp.path().join("notes");
+        fs::create_dir_all(notes.join("Work")).unwrap();
+        for name in ["work.md", "Work/plan.md"] {
+            fs::write(notes.join(name), "old body").unwrap();
+            fs::write(notes.join(format!("{name}.locked")), "ciphertext").unwrap();
+            assert_eq!(
+                read_note_in(&notes, name, false, false).unwrap_err(),
+                NOTE_LOCKED_PAIR
+            );
+            assert_eq!(
+                duplicate_note_in(&notes, name).unwrap_err(),
+                NOTE_LOCKED_PAIR
+            );
+        }
+        assert_eq!(files_in(&notes), ["Work", "work.md", "work.md.locked"]);
+        assert_eq!(files_in(&notes.join("Work")), ["plan.md", "plan.md.locked"]);
+
+        fs::remove_file(notes.join("work.md.locked")).unwrap();
+        assert_eq!(
+            read_note_in(&notes, "work.md", false, false)
+                .unwrap()
+                .content,
+            "old body"
+        );
+        let (copy, body) = duplicate_note_in(&notes, "work.md").unwrap();
+        assert_eq!(
+            (copy.as_str(), body.as_str()),
+            ("work (copy).md", "old body")
+        );
+    }
+
+    #[test]
+    fn finding_13_a_locked_twin_in_another_letter_case_still_guards_the_plaintext() {
+        let tmp = TempDir::new("locked-pair-case");
+        fs::write(tmp.path().join("work.md"), "old body").unwrap();
+        fs::write(tmp.path().join("WORK.md.LOCKED"), "ciphertext").unwrap();
+        if !tmp.path().join("work.md.locked").exists() {
+            return; // A case-sensitive volume: these are two unrelated names.
+        }
+        assert_eq!(
+            read_note_in(tmp.path(), "work.md", false, false).unwrap_err(),
+            NOTE_LOCKED_PAIR
+        );
     }
 
     #[test]
