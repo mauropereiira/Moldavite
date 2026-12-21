@@ -26,18 +26,20 @@ export function SidebarDailyList({
   isNoteActive,
   onOpenToday,
 }: SidebarDailyListProps) {
-  const sorted = [...notes].sort((a, b) => {
-    const ad = a.date ?? a.name;
-    const bd = b.date ?? b.name;
-    return bd.localeCompare(ad);
-  });
+  const sorted = isCollapsed
+    ? []
+    : [...notes].sort((a, b) => {
+        const ad = a.date ?? a.name;
+        const bd = b.date ?? b.name;
+        return bd.localeCompare(ad);
+      });
 
   return (
     <SidebarSection
       title="Daily"
       isCollapsed={isCollapsed}
       onToggle={onToggleSection}
-      count={sorted.length}
+      count={notes.length}
       rightAction={
         <button
           onClick={onOpenToday}
@@ -52,7 +54,7 @@ export function SidebarDailyList({
       }
     >
       <div className="px-3 min-h-[20px]">
-        {sorted.length === 0 ? (
+        {isCollapsed ? null : sorted.length === 0 ? (
           <div className="px-3 py-2 text-xs" style={{ color: 'var(--text-muted)' }}>
             No daily notes yet. Today starts one.
           </div>

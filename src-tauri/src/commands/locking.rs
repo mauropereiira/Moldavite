@@ -84,6 +84,22 @@ where
     Ok(())
 }
 
+fn publish_locked(
+    original: &Path,
+    locked: &Path,
+    expected: &str,
+    encrypted: &str,
+) -> Result<(), String> {
+    publish_replacement(original, locked, encrypted, "locked", |original, _| {
+        if fs::read(original)? != expected.as_bytes() {
+            return Err(std::io::Error::other(
+                "The note changed while locking. Try again.",
+            ));
+        }
+        fs::remove_file(original)
+    })
+}
+
 /// What an unlock found beside the locked file.
 #[derive(Debug, PartialEq)]
 enum Twin {
@@ -192,13 +208,7 @@ pub(crate) fn lock_note_in(
                 .map_err(|_| "Invalid note path".to_string())?;
             validate_path_within_base(&locked_path, &dir)
                 .map_err(|_| "Invalid note path".to_string())?;
-            publish_replacement(
-                &original_path,
-                &locked_path,
-                &encrypted,
-                "locked",
-                |original, _| fs::remove_file(original),
-            )?;
+            publish_locked(&original_path, &locked_path, &content, &encrypted)?;
 
             Ok(())
         },
@@ -492,6 +502,29 @@ pub(crate) fn is_note_locked(
 mod tests {
     use super::*;
     use std::time::{SystemTime, UNIX_EPOCH};
+
+    #[test]
+    fn safety_lock_keeps_an_edit_saved_during_encryption() {
+        let root = temp_forge("edit");
+        let original = root.join("notes/plan.md");
+        let locked = root.join("notes/plan.md.locked");
+        fs::write(&original, "A").unwrap();
+        let snapshot = fs::read_to_string(&original).unwrap();
+        crate::commands::notes::save_markdown_with_conflict_using(
+            &original,
+            Some(&crate::commands::notes::sha256_hex("A")),
+            "B",
+            |path, text| crate::persist::write_atomic(path, text.as_bytes(), Some(0o600)),
+        )
+        .unwrap();
+        let result = publish_locked(&original, &locked, &snapshot, "encrypted A");
+        let kept = fs::read_to_string(original).ok();
+        let rolled_back = !locked.is_file();
+        fs::remove_dir_all(root).unwrap();
+        assert!(result.is_err());
+        assert_eq!(kept.as_deref(), Some("B"));
+        assert!(rolled_back);
+    }
 
     fn temp_forge(tag: &str) -> PathBuf {
         let root = std::env::temp_dir().join(format!(

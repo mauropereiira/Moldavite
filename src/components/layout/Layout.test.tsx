@@ -329,3 +329,131 @@ describe('Layout on a phone', () => {
     );
   });
 });
+
+describe('Layout in a window too narrow for its pinned columns', () => {
+  beforeEach(() => {
+    localStorage.clear();
+    vi.mocked(isMobilePlatform).mockReturnValue(false);
+    useSettingsStore.getState().resetToDefaults();
+    useSettingsStore.setState({
+      indexMode: 'pinned',
+      agendaMode: 'pinned',
+      sidebarWidth: 400,
+      rightPanelWidth: 500,
+    });
+    useOverlayStore.setState({
+      activeOverlay: null,
+      isSidebarHidden: false,
+      isRightPanelHidden: false,
+      foldedByWidth: null,
+    });
+    vi.mocked(useElementWidth).mockReturnValue(900);
+  });
+
+  afterEach(() => {
+    vi.mocked(useElementWidth).mockReturnValue(null);
+    useOverlayStore.setState({ foldedByWidth: null, activeOverlay: null });
+  });
+
+  it('summons a folded Index and Agenda over the note instead of squeezing the editor out', () => {
+    render(<Layout />);
+    expect(screen.queryByTestId('sidebar')).not.toBeInTheDocument();
+    expect(screen.queryByTestId('right-panel')).not.toBeInTheDocument();
+
+    act(() => useOverlayStore.getState().toggleIndex(true));
+    expect(screen.getByTestId('index-overlay')).toBeInTheDocument();
+    expect(screen.queryByTestId('sidebar')).not.toBeInTheDocument();
+
+    act(() => useOverlayStore.getState().toggleAgenda(true));
+    expect(screen.getByTestId('agenda-overlay')).toBeInTheDocument();
+    expect(screen.queryByTestId('index-overlay')).not.toBeInTheDocument();
+    expect(screen.queryByTestId('sidebar')).not.toBeInTheDocument();
+    expect(screen.queryByTestId('right-panel')).not.toBeInTheDocument();
+    expect(screen.getByTestId('editor')).toBeInTheDocument();
+    expect(useSettingsStore.getState().indexMode).toBe('pinned');
+    expect(useSettingsStore.getState().agendaMode).toBe('pinned');
+  });
+
+  it('puts the pinned columns back, and the summoned copy away, once the window widens', () => {
+    const { rerender } = render(<Layout />);
+    act(() => useOverlayStore.getState().toggleIndex(true));
+    expect(screen.getByTestId('index-overlay')).toBeInTheDocument();
+
+    vi.mocked(useElementWidth).mockReturnValue(2560);
+    rerender(<Layout />);
+
+    expect(screen.getByTestId('sidebar')).toBeInTheDocument();
+    expect(screen.getByTestId('right-panel')).toBeInTheDocument();
+    expect(screen.queryByTestId('index-overlay')).not.toBeInTheDocument();
+    expect(useOverlayStore.getState().activeOverlay).toBeNull();
+  });
+});
+
+describe('Layout column resize handles', () => {
+  beforeEach(() => {
+    localStorage.clear();
+    vi.mocked(isMobilePlatform).mockReturnValue(false);
+    useSettingsStore.getState().resetToDefaults();
+    useSettingsStore.setState({ indexMode: 'pinned', agendaMode: 'pinned' });
+    useOverlayStore.setState({
+      activeOverlay: null,
+      isSidebarHidden: false,
+      isRightPanelHidden: false,
+      foldedByWidth: null,
+    });
+  });
+
+  it('are separators the keyboard can reach, announcing their width and limits', () => {
+    render(<Layout />);
+    const index = screen.getByRole('separator', { name: 'Resize Index' });
+
+    expect(index).toHaveAttribute('tabindex', '0');
+    expect(index).toHaveAttribute('aria-valuenow', '280');
+    expect(index).toHaveAttribute('aria-valuemin', '200');
+    expect(index).toHaveAttribute('aria-valuemax', '400');
+    expect(screen.getByRole('separator', { name: 'Resize Agenda' })).toHaveAttribute(
+      'aria-valuenow',
+      '288'
+    );
+  });
+
+  it('move with the arrow keys in the direction a drag would, and stop at the limits', () => {
+    render(<Layout />);
+    const index = screen.getByRole('separator', { name: 'Resize Index' });
+    const agenda = screen.getByRole('separator', { name: 'Resize Agenda' });
+
+    fireEvent.keyDown(index, { key: 'ArrowRight' });
+    expect(useSettingsStore.getState().sidebarWidth).toBe(296);
+    fireEvent.keyDown(index, { key: 'ArrowLeft' });
+    fireEvent.keyDown(index, { key: 'ArrowLeft' });
+    expect(useSettingsStore.getState().sidebarWidth).toBe(264);
+    fireEvent.keyDown(index, { key: 'End' });
+    expect(useSettingsStore.getState().sidebarWidth).toBe(400);
+    fireEvent.keyDown(index, { key: 'ArrowRight' });
+    expect(useSettingsStore.getState().sidebarWidth).toBe(400);
+
+    fireEvent.keyDown(agenda, { key: 'ArrowLeft' });
+    expect(useSettingsStore.getState().rightPanelWidth).toBe(304);
+    fireEvent.keyDown(agenda, { key: 'Home' });
+    expect(useSettingsStore.getState().rightPanelWidth).toBe(250);
+  });
+
+  it('mirror their directions when the rail sits on the right', () => {
+    useSettingsStore.setState({ iconRailSide: 'right' });
+    render(<Layout />);
+
+    fireEvent.keyDown(screen.getByRole('separator', { name: 'Resize Index' }), {
+      key: 'ArrowLeft',
+    });
+    expect(useSettingsStore.getState().sidebarWidth).toBe(296);
+  });
+
+  it('go back to the default width on a double-click', () => {
+    useSettingsStore.setState({ sidebarWidth: 390 });
+    render(<Layout />);
+
+    fireEvent.doubleClick(screen.getByRole('separator', { name: 'Resize Index' }));
+
+    expect(useSettingsStore.getState().sidebarWidth).toBe(280);
+  });
+});

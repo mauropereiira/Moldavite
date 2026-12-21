@@ -10,6 +10,7 @@ import TaskList from '@tiptap/extension-task-list';
 import TaskItem from '@tiptap/extension-task-item';
 import { NoteTables } from './extensions/NoteTables';
 import { ResizableImage } from './extensions/ResizableImage';
+import { InlineImage } from './extensions/InlineImage';
 import { WikiLink, type WikiLinkOptions } from './extensions/WikiLink';
 import { TagMark, type TagMarkOptions } from './extensions/TagMark';
 import {
@@ -21,9 +22,37 @@ import {
 } from './extensions/MarkdownSource';
 
 // The spelling of a bare or `<...>` URL when its text alone cannot give it back.
+// Typing straight after a linked inline image starts plain text; after linked text the link carries on as before.
 const NoteLink = Link.extend({
   addAttributes() {
     return { ...this.parent?.(), 'data-source': { default: null } };
+  },
+
+  addProseMirrorPlugins() {
+    const linkType = this.type;
+    return [
+      ...(this.parent?.() ?? []),
+      new Plugin({
+        key: new PluginKey('linkStopsAtInlineImage'),
+        props: {
+          handleTextInput(view, from, to, text) {
+            const { state } = view;
+            if (state.storedMarks) return false;
+            const $from = state.doc.resolve(from);
+            const before = $from.nodeBefore;
+            if (before?.type.name !== 'inlineImage' || !linkType.isInSet(before.marks))
+              return false;
+            const marks = linkType.removeFromSet(
+              from === to ? $from.marks() : ($from.marksAcross(state.doc.resolve(to)) ?? [])
+            );
+            view.dispatch(
+              state.tr.replaceWith(from, to, state.schema.text(text, marks)).scrollIntoView()
+            );
+            return true;
+          },
+        },
+      }),
+    ];
   },
 });
 
@@ -163,6 +192,7 @@ export function createNoteExtensions(
       inline: false,
       allowBase64: true,
     }),
+    InlineImage,
     NoteLink.configure({
       // Tauri WebViews hand link clicks to the system browser in Editor.
       openOnClick: false,
@@ -175,7 +205,14 @@ export function createNoteExtensions(
       validate: (href) => /^(https?:|mailto:)/i.test(href),
     }),
     Underline,
-    TextAlign.configure({
+    TextAlign.extend({
+      // ⌘⇧L is the app's theme toggle; it must not also left-align the paragraph.
+      addKeyboardShortcuts() {
+        const shortcuts = { ...this.parent?.() };
+        delete shortcuts['Mod-Shift-l'];
+        return shortcuts;
+      },
+    }).configure({
       types: ['heading', 'paragraph'],
     }),
     NoteHighlight,

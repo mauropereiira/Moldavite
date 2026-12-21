@@ -178,6 +178,24 @@ describe('DraggableNoteItem', () => {
     expect(onClick.mock.calls[0][0]).toBe(baseNote);
   });
 
+  it('opens the note with Space as well as Enter, like any button', () => {
+    const onClick = vi.fn();
+    render(
+      <DraggableNoteItem
+        note={baseNote}
+        isActive={false}
+        onClick={onClick}
+        onContextMenu={vi.fn()}
+      />
+    );
+    const row = screen.getByRole('button', { name: /Hello/i });
+
+    fireEvent.keyDown(row, { key: ' ' });
+    fireEvent.keyDown(row, { key: 'Enter' });
+
+    expect(onClick).toHaveBeenCalledTimes(2);
+  });
+
   it('routes shift-click to onSelectionClick instead of onClick', () => {
     const onClick = vi.fn();
     const onSelectionClick = vi.fn();

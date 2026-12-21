@@ -123,11 +123,11 @@ const footnoteReference: InlineRule = (state, silent) => {
 };
 
 /**
- * HTML the editor writes itself: its images and aligned paragraphs. Any other
- * HTML block (a `<div align>` wrapper, a `<table>`, an unknown tag) lost its
- * tags on the way through the editor, or vanished entirely.
+ * HTML the editor writes itself: its images and aligned paragraphs and headings.
+ * Any other HTML block (a `<div align>` wrapper, a `<table>`, an unknown tag)
+ * lost its tags on the way through the editor, or vanished entirely.
  */
-const EDITOR_HTML_BLOCK = /^(?:<img\s|<p style="text-align:)/i;
+const EDITOR_HTML_BLOCK = /^(?:<img\s|<(?:p|h[1-6]) style="text-align:)/i;
 
 /** Inline tags the editor has a mark or node for; any other inline HTML is kept as written. */
 const EDITOR_INLINE_TAG =
@@ -292,7 +292,7 @@ export function markdownSourcePlugin(md: MarkdownIt): void {
   md.renderer.rules.html_block = (tokens, idx) => {
     const id = tokens[idx].attrGet('data-md-id');
     const html = tokens[idx].content;
-    return id ? html.replace(/^<(img|p)\b/gim, `<$1 data-md-id="${escape(id)}"`) : html;
+    return id ? html.replace(/^<(img|p|h[1-6])\b/gim, `<$1 data-md-id="${escape(id)}"`) : html;
   };
   md.renderer.rules.footnote_ref = (tokens, idx) => {
     const label = escape(tokens[idx].meta.label);

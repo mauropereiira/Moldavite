@@ -318,7 +318,23 @@ The account setup, signing, privacy/encryption answers, TestFlight and upload
 handoff are in [IOS_APP_STORE.md](IOS_APP_STORE.md). The guide marks remaining
 release work explicitly; it is not a claim that this branch is ready to upload.
 
-## Native document exports
+## Native document exports and imports
+
+Settings → Data → Export Forge saves a ZIP to Files. Share Forge presents the
+same archive in the share sheet. Import Forge opens Files without extension
+filters. Rust converts the local file URL and checks the cache location,
+extension and file type for ZIP, encrypted backup and JSON imports.
+
+The ZIP comment starts with `moldavite-archive.json` and a newline followed by
+versioned JSON. Older readers ignore comments and reject extra root files.
+Full archives include notes, daily and weekly notes, templates and images.
+Locked notes remain encrypted. Images are visible in a plain ZIP. Selection
+archives omit images and cannot replace a Forge.
+
+ZIP and encrypted imports preview counts and conflicts before writing. A new
+local Forge is selected by default. Merge skips occupied files and refuses
+different images with the same path. Replace requires confirmation, removes
+existing note and image trees and retains unmentioned templates.
 
 Settings ZIP, encrypted backup and JSON exports, individual Markdown/plaintext
 notes, and selected-note ZIP archives use `tauri-plugin-document-export`
@@ -403,7 +419,19 @@ Metadata updates are diffed against the snapshot before anything is emitted.
 The initial gather is one list refresh. After that, only a name added or removed,
 a change of local-ness (download finished or content evicted), a new content
 date, download state or finished download on a local item, or a new download
-error reaches the frontend; upload progress does not. A rename reported as a
+error reaches the frontend; upload progress does not. Because the content date
+can move before the new bytes land, and the update in which they land may change
+none of those fields, each metadata update also compares a listed note's local
+size and modification time (`lstat`, never a download) with the last update that
+listed it, and a difference asks for a read. A local note iCloud marks stale
+(`downloaded`) gets `startDownloadingUbiquitousItem` for its newest version, and
+an open tab whose note was evicted asks for it back the same way, as does a
+reload that finds an open, unedited note not downloaded. The app re-reads the
+active note when it returns to the foreground or regains focus, at most once a
+second. A clean tab reloads in place with "Updated from another device"; an
+edited one gets the usual external-change choice. Container and metadata paths
+are compared with any leading `/private` removed, since iOS can report the
+container either way. A rename reported as a
 changed item with a new path also reports the old path removed. Metadata trails
 the app's own deletes, renames and locks, so an entry iCloud last saw locally
 whose file is gone no longer holds its name. Tags, backlinks, search, the graph,

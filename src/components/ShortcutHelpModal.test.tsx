@@ -28,3 +28,18 @@ describe('ShortcutHelpHost on a Mac', () => {
     expect(screen.getByRole('dialog')).toBeInTheDocument();
   });
 });
+
+describe('ShortcutHelpModal zoom keys', () => {
+  it('lists the keys that make the whole app larger or smaller', () => {
+    render(<ShortcutHelpHost />);
+    press({ key: '/', metaKey: true });
+
+    const keysFor = (description: string) =>
+      screen.getByText(description).nextElementSibling?.textContent?.replace(/^(⌘|Ctrl\+)/, '');
+
+    expect(screen.getByRole('heading', { name: 'View' })).toBeInTheDocument();
+    expect(keysFor('Zoom in')).toBe('+');
+    expect(keysFor('Zoom out')).toBe('-');
+    expect(keysFor('Actual size')).toBe('0');
+  });
+});

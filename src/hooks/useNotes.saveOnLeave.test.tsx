@@ -7,6 +7,7 @@ import { useOverlayStore } from '@/stores/overlayStore';
 import { useSettingsStore } from '@/stores/settingsStore';
 import { useTemplateStore } from '@/stores/templateStore';
 import { useToastStore } from '@/stores/toastStore';
+import { useTaskStatusStore } from '@/stores/taskStatusStore';
 import type { NoteFile } from '@/types';
 import {
   flushPendingAutosave,
@@ -566,6 +567,40 @@ describe('writes that race new typing', () => {
   });
 });
 
+describe('the calendar task dot', () => {
+  it('follows a daily note written or deleted on leave', async () => {
+    const day: NoteFile = {
+      name: '2026-09-21.md',
+      path: 'daily/2026-09-21.md',
+      isDaily: true,
+      isWeekly: false,
+      isLocked: false,
+      date: '2026-09-21',
+    };
+    disk = { '2026-09-21.md': '- [ ] buy', 'Other.md': 'other' };
+    useNoteStore.setState({ notes: [day] });
+    const hook = renderNotes();
+    await act(() => hook.result.current.loadNote(day));
+    expect(useTaskStatusStore.getState().hasIncompleteTasks('2026-09-21')).toBe(true);
+
+    const checked = (useNoteStore.getState().currentNote?.content ?? '').replace(
+      'data-checked="false"',
+      'data-checked="true"'
+    );
+    act(() => useNoteStore.getState().updateNoteContent(checked, day.path));
+    await act(() => hook.result.current.loadNote(standalone('Other.md')));
+    expect(lastWrite()).toMatchObject({ content: '- [x] buy' });
+    expect(useTaskStatusStore.getState().hasIncompleteTasks('2026-09-21')).toBe(false);
+
+    useTaskStatusStore.getState().setTaskStatus('2026-09-21', { totalTasks: 1, completedTasks: 0 });
+    await act(() => hook.result.current.loadNote(day));
+    act(() => useNoteStore.getState().updateNoteContent('', day.path));
+    await act(() => hook.result.current.loadNote(standalone('Other.md')));
+    expect(invokeMock).toHaveBeenCalledWith('delete_note', expect.anything());
+    expect(useTaskStatusStore.getState().taskStatusByDate.has('2026-09-21')).toBe(false);
+  });
+});
+
 describe('undoing back to the saved text', () => {
   it.each([false, true])(
     'saves an undo behind an in-flight autosave before leaving (debounce elapsed: %s)',
@@ -620,6 +655,41 @@ describe('undoing back to the saved text', () => {
   );
 
   const settle = () => act(() => new Promise((resolve) => setTimeout(resolve, 40)));
+
+  it('saves an undo made while the leave write is in flight', async () => {
+    disk = { 'A.md': 'start', 'B.md': 'b' };
+    const backend = invokeMock.getMockImplementation();
+    if (!backend) throw new Error('No IPC mock');
+    const write = { finish: () => {} };
+    invokeMock.mockImplementation(
+      async (command: string, payload?: { filename?: string; content?: string }) => {
+        if (command === 'write_note') {
+          if (payload?.content === 'Xa1') await new Promise<void>((r) => (write.finish = r));
+          disk[payload?.filename ?? ''] = payload?.content ?? '';
+        }
+        return backend(command, payload);
+      }
+    );
+    const hook = renderNotes();
+    await act(() => hook.result.current.loadNote(standalone('A.md')));
+    act(() => useNoteStore.getState().updateNoteContent('<p>a1</p>', 'notes/A.md'));
+    await act(() => flushPendingAutosave());
+    act(() => useNoteStore.getState().updateNoteContent('<p>Xa1</p>', 'notes/A.md'));
+
+    let leaving!: Promise<void>;
+    await act(async () => {
+      leaving = hook.result.current.loadNote(standalone('B.md'));
+    });
+    act(() => useNoteStore.getState().updateNoteContent('<p>a1</p>', 'notes/A.md'));
+    await act(async () => {
+      write.finish();
+      await leaving;
+    });
+    await settle();
+
+    expect(disk['A.md']).toBe('a1');
+    expect(writes().map(([, payload]) => payload.content)).toEqual(['a1', 'Xa1', 'a1']);
+  });
 
   it('writes nothing more when the user leaves after undoing to what autosave wrote', async () => {
     autoSaveTiming.delayMs = 10;
@@ -810,6 +880,55 @@ describe('closing a tab whose autosave fails', () => {
     expect(heldLeaveSaveIds()).not.toContain('notes/Draft.md');
     consoleError.mockRestore();
   });
+
+  it.each([false, true])(
+    'holds an edit whose write fails only after typing began in another note (window closing: %s)',
+    async (closingWindow) => {
+      const consoleError = vi.spyOn(console, 'error').mockImplementation(() => {});
+      disk = { 'Other.md': 'other', 'Draft.md': 'draft' };
+      const hook = renderNotes();
+      await act(() => hook.result.current.loadNote(standalone('Other.md')));
+      await act(() => hook.result.current.loadNote(standalone('Draft.md'), true));
+      act(() => useNoteStore.getState().updateNoteContent('<p>important</p>', 'notes/Draft.md'));
+      const backend = invokeMock.getMockImplementation();
+      if (!backend) throw new Error('No IPC mock');
+      let failDraft!: () => void;
+      invokeMock.mockImplementation(async (command: string, payload?: { filename?: string }) => {
+        if (command === 'write_note' && payload?.filename === 'Draft.md') {
+          if (!failDraft) await new Promise<void>((resolve) => (failDraft = resolve));
+          throw new Error('disk full');
+        }
+        return backend(command, payload);
+      });
+
+      await act(async () => {
+        useNoteStore.getState().closeTab('notes/Draft.md');
+      });
+      act(() => useNoteStore.getState().updateNoteContent('<p>typing</p>', 'notes/Other.md'));
+      let onClose!: (event: { preventDefault: () => void }) => Promise<void>;
+      const destroy = vi.fn(async () => {});
+      const stopGuard = await registerAutosaveCloseGuard({
+        onCloseRequested: async (handler) => {
+          onClose = handler as typeof onClose;
+          return () => {};
+        },
+        destroy,
+      });
+      let closing: Promise<void> = Promise.resolve();
+      if (closingWindow) closing = onClose({ preventDefault: vi.fn() });
+      await act(async () => {
+        failDraft();
+        await closing;
+      });
+      await act(async () => {});
+
+      expect(heldLeaveSaveIds()).toContain('notes/Draft.md');
+      expect(hasUnsavedEdits('notes/Draft.md')).toBe(true);
+      expect(destroy).not.toHaveBeenCalled();
+      stopGuard();
+      consoleError.mockRestore();
+    }
+  );
 
   it('holds a failed edit on the last tab closed', async () => {
     const consoleError = vi.spyOn(console, 'error').mockImplementation(() => {});
@@ -1016,4 +1135,50 @@ describe('the warning on a note whose save failed', () => {
     expect(useNoteStore.getState().currentNote?.content).toContain('before');
     consoleError.mockRestore();
   });
+
+  it.each(['the copy', 'the reread of the note'])(
+    'keeps text typed while %s is in progress',
+    async (step) => {
+      autoSaveTiming.delayMs = 10;
+      const consoleError = vi.spyOn(console, 'error').mockImplementation(() => {});
+      disk = { 'Open.md': 'before' };
+      const hook = renderNotes();
+      await act(() => hook.result.current.loadNote(standalone('Open.md')));
+      writeError = new Error('disk full');
+      act(() => useNoteStore.getState().updateNoteContent('<p>copy me</p>', 'notes/Open.md'));
+      await settle();
+
+      let release!: () => void;
+      const gate = new Promise<void>((resolve) => (release = resolve));
+      invokeMock.mockImplementation(async (command: string) => {
+        if (command === 'preserve_buffer_copy') {
+          if (step === 'the copy') await gate;
+          return 'Open copy.md';
+        }
+        if (command === 'read_note') {
+          if (step !== 'the copy') await gate;
+          return { content: 'before', color: null, contentHash: 'b' };
+        }
+        if (command === 'write_note') throw new Error('disk full');
+        if (command === 'list_notes') return [];
+        return undefined;
+      });
+      let copying!: Promise<void>;
+      act(() => {
+        copying = saveFailedNoteAsCopy('notes/Open.md');
+      });
+      await act(async () => {});
+      act(() =>
+        useNoteStore.getState().updateNoteContent('<p>copy me plus newer text</p>', 'notes/Open.md')
+      );
+      await act(async () => {
+        release();
+        await copying;
+      });
+
+      expect(useNoteStore.getState().currentNote?.content).toBe('<p>copy me plus newer text</p>');
+      expect(hasUnsavedEdits('notes/Open.md')).toBe(true);
+      consoleError.mockRestore();
+    }
+  );
 });

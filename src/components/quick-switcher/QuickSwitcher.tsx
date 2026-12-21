@@ -125,6 +125,7 @@ function rowKey(row: Row): string {
 }
 
 interface NoteRowProps {
+  id: string;
   note: NoteFile;
   isSelected: boolean;
   matchIndices: number[];
@@ -137,6 +138,7 @@ interface NoteRowProps {
 }
 
 function NoteRow({
+  id,
   note,
   isSelected,
   matchIndices,
@@ -151,6 +153,9 @@ function NoteRow({
 
   return (
     <div
+      id={id}
+      role="option"
+      aria-selected={isSelected}
       className={`quick-switcher-item ${isSelected ? 'quick-switcher-item-selected' : ''}`}
       onMouseEnter={onMouseEnter}
     >
@@ -200,6 +205,7 @@ function NoteRow({
 }
 
 interface CommandRowProps {
+  id: string;
   command: QuickSwitcherCommand;
   isSelected: boolean;
   titleIndices: number[];
@@ -230,9 +236,19 @@ function commandIcon(id: string) {
   }
 }
 
-function CommandRow({ command, isSelected, titleIndices, onClick, onMouseEnter }: CommandRowProps) {
+function CommandRow({
+  id,
+  command,
+  isSelected,
+  titleIndices,
+  onClick,
+  onMouseEnter,
+}: CommandRowProps) {
   return (
     <button
+      id={id}
+      role="option"
+      aria-selected={isSelected}
       className={`quick-switcher-item quick-switcher-item-command ${isSelected ? 'quick-switcher-item-selected' : ''}`}
       onClick={onClick}
       onMouseEnter={onMouseEnter}
@@ -251,15 +267,19 @@ function CommandRow({ command, isSelected, titleIndices, onClick, onMouseEnter }
 }
 
 interface RecentSearchRowProps {
+  id: string;
   query: string;
   isSelected: boolean;
   onClick: () => void;
   onMouseEnter: () => void;
 }
 
-function RecentSearchRow({ query, isSelected, onClick, onMouseEnter }: RecentSearchRowProps) {
+function RecentSearchRow({ id, query, isSelected, onClick, onMouseEnter }: RecentSearchRowProps) {
   return (
     <button
+      id={id}
+      role="option"
+      aria-selected={isSelected}
       className={`quick-switcher-item ${isSelected ? 'quick-switcher-item-selected' : ''}`}
       onClick={onClick}
       onMouseEnter={onMouseEnter}
@@ -284,6 +304,9 @@ function SectionHeader({ label, icon }: { label: string; icon?: React.ReactNode 
   );
 }
 
+const LIST_ID = 'quick-switcher-list';
+const rowId = (index: number) => `quick-switcher-row-${index}`;
+
 export function QuickSwitcher() {
   const { isOpen, close, recentSearches, pinnedNoteIds, addRecentSearch, togglePinned } =
     useQuickSwitcherStore();
@@ -303,6 +326,7 @@ export function QuickSwitcher() {
   const [isTemplatePickerOpen, setIsTemplatePickerOpen] = useState(false);
   const isMobile = isMobilePlatform();
   const inputRef = useRef<HTMLInputElement>(null);
+  const selectedByPointerRef = useRef(false);
   const containerRef = useRef<HTMLDivElement>(null);
   const setContainerRef = useCallback((node: HTMLDivElement | null) => {
     containerRef.current = node;
@@ -666,10 +690,12 @@ export function QuickSwitcher() {
       switch (e.key) {
         case 'ArrowDown':
           e.preventDefault();
+          selectedByPointerRef.current = false;
           setSelectedIndex((i) => Math.min(i + 1, Math.max(rows.length - 1, 0)));
           break;
         case 'ArrowUp':
           e.preventDefault();
+          selectedByPointerRef.current = false;
           setSelectedIndex((i) => Math.max(i - 1, 0));
           break;
         case 'Enter':
@@ -682,13 +708,24 @@ export function QuickSwitcher() {
     return () => window.removeEventListener('keydown', handleKeyDown);
   }, [isOpen, rows, selectedIndex, close, activate]);
 
+  // Focus stays in the field, so nothing scrolls the highlighted row into view for us.
+  useEffect(() => {
+    if (!isOpen || selectedByPointerRef.current) return;
+    document.getElementById(rowId(selectedIndex))?.scrollIntoView?.({ block: 'nearest' });
+  }, [isOpen, selectedIndex]);
+
+  const selectByPointer = (index: number) => {
+    selectedByPointerRef.current = true;
+    setSelectedIndex(index);
+  };
+
   useEffect(() => {
     if (!isOpen) return;
     const handleClickOutside = (e: MouseEvent) => {
       const target = e.target as HTMLElement | null;
       // The rail's Search button toggles this surface itself. Closing on its
       // mousedown would leave its click re-opening what the user just dismissed.
-      if (target?.closest?.('[data-surface="search"]')) return;
+      if (target?.closest?.('[data-surface="search"], .mobile-field-keyboard-bar')) return;
       if (containerRef.current && !containerRef.current.contains(target)) {
         close();
       }
@@ -723,6 +760,12 @@ export function QuickSwitcher() {
           <input
             ref={inputRef}
             type="text"
+            role="combobox"
+            aria-label="Search notes and commands"
+            aria-expanded={rows.length > 0}
+            aria-controls={LIST_ID}
+            aria-autocomplete="list"
+            aria-activedescendant={rows.length > 0 ? rowId(selectedIndex) : undefined}
             className="quick-switcher-input"
             placeholder={isMobile ? 'Search notes' : 'Search notes or run a command…'}
             autoCapitalize="none"
@@ -734,7 +777,7 @@ export function QuickSwitcher() {
           <CloseButton onClick={close} label="Close search" />
         </div>
 
-        <div className="quick-switcher-results">
+        <div id={LIST_ID} role="listbox" aria-label="Results" className="quick-switcher-results">
           {rows.length === 0 ? (
             <SignatureEmptyState className="quick-switcher-empty" vertical>
               <span>No matches</span>
@@ -743,17 +786,18 @@ export function QuickSwitcher() {
             rows.map((row, index) => {
               const header = headers.get(index);
               return (
-                <div key={rowKey(row)}>
+                <div key={rowKey(row)} role="presentation">
                   {header && <SectionHeader label={header.label} icon={header.icon} />}
                   {row.kind === 'note' && (
                     <NoteRow
+                      id={rowId(index)}
                       note={row.note}
                       isSelected={index === selectedIndex}
                       matchIndices={row.indices}
                       snippet={row.snippet ? { text: row.snippet, term: query.trim() } : undefined}
                       isPinned={!!row.isPinned}
                       onClick={() => activate(row)}
-                      onMouseEnter={() => setSelectedIndex(index)}
+                      onMouseEnter={() => selectByPointer(index)}
                       onTogglePin={(e) => {
                         e.preventDefault();
                         e.stopPropagation();
@@ -763,19 +807,21 @@ export function QuickSwitcher() {
                   )}
                   {row.kind === 'command' && (
                     <CommandRow
+                      id={rowId(index)}
                       command={row.command}
                       isSelected={index === selectedIndex}
                       titleIndices={row.titleIndices}
                       onClick={() => activate(row)}
-                      onMouseEnter={() => setSelectedIndex(index)}
+                      onMouseEnter={() => selectByPointer(index)}
                     />
                   )}
                   {row.kind === 'recent-search' && (
                     <RecentSearchRow
+                      id={rowId(index)}
                       query={row.query}
                       isSelected={index === selectedIndex}
                       onClick={() => activate(row)}
-                      onMouseEnter={() => setSelectedIndex(index)}
+                      onMouseEnter={() => selectByPointer(index)}
                     />
                   )}
                 </div>

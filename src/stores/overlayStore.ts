@@ -65,14 +65,20 @@ export const useOverlayStore = create<OverlayState>((set, get) => ({
   toggleSurface: (surface) =>
     set((state) => ({ activeOverlay: state.activeOverlay === surface ? null : surface })),
 
+  // A column the window folded away has no room to come back, so until the
+  // window widens a pinned Index or Agenda is summoned over the note instead.
   openIndex: (pinned) =>
-    pinned ? set({ activeOverlay: null, isSidebarHidden: false }) : get().openSurface('index'),
+    pinned && !get().foldedByWidth
+      ? set({ activeOverlay: null, isSidebarHidden: false })
+      : get().openSurface('index'),
 
   openAgenda: (pinned) =>
-    pinned ? set({ activeOverlay: null, isRightPanelHidden: false }) : get().openSurface('agenda'),
+    pinned && !get().foldedByWidth
+      ? set({ activeOverlay: null, isRightPanelHidden: false })
+      : get().openSurface('agenda'),
 
   toggleIndex: (pinned) => {
-    if (!pinned) return get().toggleSurface('index');
+    if (!pinned || get().foldedByWidth) return get().toggleSurface('index');
     // A pinned column can be buried under an active surface. "Show me the
     // Index" then means dismissing that surface, not hiding the column too.
     set((state) =>
@@ -83,7 +89,7 @@ export const useOverlayStore = create<OverlayState>((set, get) => ({
   },
 
   toggleAgenda: (pinned) => {
-    if (!pinned) return get().toggleSurface('agenda');
+    if (!pinned || get().foldedByWidth) return get().toggleSurface('agenda');
     set((state) =>
       state.activeOverlay
         ? { activeOverlay: null, isRightPanelHidden: false }

@@ -31,4 +31,12 @@ describe('notice and toast stacking', () => {
     const { container } = render(<ToastContainer />);
     expect(container.querySelector('.toast-container')?.className).toContain('z-[var(--z-toast)]');
   });
+
+  it('keeps the live region mounted while empty, so the first message is announced', () => {
+    useToastStore.setState({ toasts: [] });
+    const { container } = render(<ToastContainer />);
+    const region = container.querySelector('.toast-container');
+    expect(region).toHaveAttribute('aria-live', 'polite');
+    expect(region).toBeEmptyDOMElement();
+  });
 });

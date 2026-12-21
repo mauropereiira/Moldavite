@@ -24,6 +24,7 @@ export function FolderContextMenu({
     <ContextMenuSurface position={position} onClose={onClose}>
       <button
         onClick={() => onNewNoteInFolder(folder)}
+        role="menuitem"
         className={itemClass}
         style={{ color: 'var(--text-primary)' }}
       >
@@ -31,14 +32,20 @@ export function FolderContextMenu({
       </button>
       <button
         onClick={() => onRename(folder)}
+        role="menuitem"
         className={itemClass}
         style={{ color: 'var(--text-primary)' }}
       >
         Rename folder
       </button>
-      <div className="my-1 shrink-0" style={{ borderTop: '1px solid var(--border-muted)' }} />
+      <div
+        role="separator"
+        className="my-1 shrink-0"
+        style={{ borderTop: '1px solid var(--border-muted)' }}
+      />
       <button
         onClick={() => onDelete(folder)}
+        role="menuitem"
         className={itemClass}
         style={{ color: 'var(--error)' }}
       >

@@ -12,7 +12,13 @@ import { isMobilePlatform } from '@/lib/platform';
 export type FontSize = 'small' | 'medium' | 'large' | 'extra-large';
 export type LineHeight = 'comfortable' | 'compact';
 export type EditorWidth = 'narrow' | 'medium' | 'wide' | 'full';
-export type FontFamily = 'system-sans' | 'system-serif' | 'system-mono' | 'inter' | 'merriweather';
+export type FontFamily =
+  | 'system-sans'
+  | 'system-serif'
+  | 'system-mono'
+  | 'geist'
+  | 'inter'
+  | 'merriweather';
 export type AutoLockTimeout = 0 | 5 | 15 | 30 | 60; // 0 = never, values in minutes
 export type SortOption =
   /** The order the user dragged the sidebar into; see `useSidebarOrderStore`. */
@@ -406,17 +412,18 @@ export function applyLineHeight(height: LineHeight) {
  *
  * A 68ch measure is the typographic textbook answer and it looked starved on a
  * wide window — the note occupied a third of the screen with cream either side.
- * These are deliberately wider, and each caps against the viewport so a narrow
- * window still keeps its margins instead of running text to the edges.
+ * These are deliberately wider. None subtracts a margin of its own: the paper's
+ * padding is the margin, and a second one made Wide the narrowest setting in a
+ * small window.
  *
  * Wired to `--editor-measure`, which both `.tiptap` and the note header read.
  */
 export function applyEditorWidth(width: EditorWidth) {
   const widths = {
-    narrow: 'min(68ch, calc(100% - 4rem))',
-    medium: 'min(100ch, calc(100% - 5rem))',
-    wide: 'min(140ch, calc(100% - 8rem))',
-    full: 'calc(100% - 4rem)',
+    narrow: 'min(68ch, 100%)',
+    medium: 'min(100ch, 100%)',
+    wide: 'min(110ch, 100%)',
+    full: '100%',
   };
   document.documentElement.style.setProperty('--editor-measure', widths[width]);
 }
@@ -432,9 +439,10 @@ export function applyCompactMode(compact: boolean) {
 export function applyFontFamily(family: FontFamily) {
   const fonts: Record<FontFamily, string> = {
     'system-sans':
-      '-apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", sans-serif',
+      '-apple-system, BlinkMacSystemFont, "Segoe UI Variable Text", "Segoe UI", Cantarell, Ubuntu, "Noto Sans", Roboto, "Helvetica Neue", system-ui, sans-serif',
     'system-serif': 'Georgia, "Times New Roman", Times, serif',
     'system-mono': 'ui-monospace, SFMono-Regular, "SF Mono", Menlo, Monaco, Consolas, monospace',
+    geist: 'var(--font-sans)',
     inter: '"Inter", -apple-system, BlinkMacSystemFont, sans-serif',
     merriweather: '"Merriweather", Georgia, serif',
   };

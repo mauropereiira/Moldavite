@@ -24,7 +24,8 @@ import {
 } from '@/stores';
 import type { ContentMatch } from '@/stores';
 import type { SemanticHit } from '@/lib/semantic';
-import { getFolderNameError, getNoteTitleError } from '@/lib';
+import { getFolderNameError, getNoteTitleError, listNotes } from '@/lib';
+import { acquireAutosavePathChange } from '@/lib/autosaveFlush';
 import { PasswordModal } from '@/components/ui';
 import { TemplatePickerModal } from '@/components/templates/TemplatePickerModal';
 import { useToast } from '@/hooks/useToast';
@@ -74,6 +75,16 @@ interface SidebarProps {
   presentation?: 'panel' | 'index';
   autoFocusSearch?: boolean;
   onNavigate?: () => void;
+}
+
+type RowClick = (note: NoteFile, event: React.MouseEvent) => void;
+
+function useRowClick(handler: RowClick): RowClick {
+  const latest = useRef(handler);
+  React.useLayoutEffect(() => {
+    latest.current = handler;
+  });
+  return useCallback((note, event) => latest.current(note, event), []);
 }
 
 export function Sidebar({
@@ -204,9 +215,9 @@ export function Sidebar({
   const [showBulkExportModal, setShowBulkExportModal] = useState(false);
 
   const moveNoteAndTrackAnchor = useCallback(
-    async (notePath: string, toFolder?: string) => {
+    async (notePath: string, toFolder?: string, options?: { bulk?: boolean }) => {
       const oldPath = notePath.startsWith('notes/') ? notePath : `notes/${notePath}`;
-      const newPath = await moveNoteToFolder(notePath, toFolder);
+      const newPath = await moveNoteToFolder(notePath, toFolder, options);
       if (selectionAnchorRef.current === oldPath) selectionAnchorRef.current = newPath;
       return newPath;
     },
@@ -632,7 +643,7 @@ export function Sidebar({
     await moveFolderToFolder(folderPath, toFolder);
   };
 
-  const handleSidebarNoteClick = (note: NoteFile, e: React.MouseEvent) => {
+  const handleSidebarNoteClick = useRowClick((note, e) => {
     if (note.isLocked) {
       handleUnlockNote(note);
     } else {
@@ -640,7 +651,7 @@ export function Sidebar({
       loadNote(note, inNewTab);
       onNavigate?.();
     }
-  };
+  });
 
   /**
    * Flat list of note ids (paths) in display order, used to resolve
@@ -651,10 +662,11 @@ export function Sidebar({
    * Notes inside collapsed folders are excluded — a user who can't see them
    * almost certainly didn't mean to include them in a visual range.
    */
-  const visibleNoteIds = useMemo(() => {
+  const getVisibleNoteIds = () => {
     const ids: string[] = [];
-    // Unfiled notes first, matching the Notes section render order
-    for (const n of displayedNotes) ids.push(n.path);
+    if (!sectionsCollapsed.notes) {
+      for (const n of displayedNotes) ids.push(n.path);
+    }
     const walk = (fs: FolderInfo[]) => {
       for (const f of fs) {
         if (!expandedFolders.includes(f.path)) continue;
@@ -663,14 +675,15 @@ export function Sidebar({
         for (const n of notesByFolder.get(f.path) ?? []) ids.push(n.path);
       }
     };
-    walk(orderedFolders);
+    if (showFoldersSection && !sectionsCollapsed.folders) walk(orderedFolders);
     return ids;
-  }, [displayedNotes, notesByFolder, orderedFolders, expandedFolders]);
+  };
 
-  const handleSelectionClick = (note: NoteFile, e: React.MouseEvent) => {
+  const handleSelectionClick = useRowClick((note, e) => {
     const id = note.path;
     if (e.shiftKey && selectionAnchorRef.current) {
       // Range select between anchor and this row in whatever order they appear
+      const visibleNoteIds = getVisibleNoteIds();
       const anchor = selectionAnchorRef.current;
       const a = visibleNoteIds.indexOf(anchor);
       const b = visibleNoteIds.indexOf(id);
@@ -688,12 +701,28 @@ export function Sidebar({
     // ranges from here.
     selectionToggle(id);
     selectionAnchorRef.current = id;
-  };
+  });
 
   /** Resolve selected ids back to NoteFile objects (current snapshot). */
   const resolveSelectedNotes = (): NoteFile[] => {
     const ids = useNoteSelectionStore.getState().selectedIds;
     return notes.filter((n) => ids.has(n.path));
+  };
+
+  const refreshAfterBulk = async (includeTrash: boolean) => {
+    const release = await acquireAutosavePathChange();
+    try {
+      await Promise.all([
+        listNotes()
+          .then(useNoteStore.getState().setNotes)
+          .catch((error) => {
+            console.error('[Sidebar] Failed to refresh notes:', error);
+          }),
+        includeTrash && loadTrash(),
+      ]);
+    } finally {
+      release();
+    }
   };
 
   const handleBulkMoveSelect = async (folderPath: string | null) => {
@@ -706,9 +735,10 @@ export function Sidebar({
     const results = await Promise.allSettled(
       selected.map((n) => {
         const relative = n.path.startsWith('notes/') ? n.path.slice(6) : n.path;
-        return moveNoteAndTrackAnchor(relative, folderPath ?? undefined);
+        return moveNoteAndTrackAnchor(relative, folderPath ?? undefined, { bulk: true });
       })
     );
+    await refreshAfterBulk(false);
     const failed = results.filter((r) => r.status === 'rejected').length;
     if (failed > 0) {
       toast.error(`Failed to move ${failed} note${failed === 1 ? '' : 's'}`);
@@ -729,9 +759,10 @@ export function Sidebar({
           : n.path.startsWith('notes/')
             ? n.path.slice(6)
             : n.name;
-        return trashNote(relative, n.isDaily || false, n.isWeekly || false);
+        return trashNote(relative, n.isDaily || false, n.isWeekly || false, { bulk: true });
       })
     );
+    await refreshAfterBulk(true);
     const failed = results.filter((r) => r.status === 'rejected').length;
 
     if (failed > 0) {

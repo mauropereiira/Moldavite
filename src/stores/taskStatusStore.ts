@@ -25,32 +25,41 @@ interface TaskStatusState {
   clearAll: () => void;
 }
 
-export const useTaskStatusStore = create<TaskStatusState>((set, get) => ({
-  taskStatusByDate: new Map(),
+export const useTaskStatusStore = create<TaskStatusState>((set, get) => {
+  const pending = new Map<string, TaskStatus>();
+  let frame: number | undefined;
 
-  setTaskStatus: (date, status) =>
-    set((state) => {
-      const newMap = new Map(state.taskStatusByDate);
-      if (status.totalTasks === 0) {
-        newMap.delete(date);
-      } else {
-        newMap.set(date, status);
-      }
-      return { taskStatusByDate: newMap };
-    }),
+  const flush = () => {
+    frame = undefined;
+    const taskStatusByDate = new Map(get().taskStatusByDate);
+    for (const [date, status] of pending) {
+      if (status.totalTasks === 0) taskStatusByDate.delete(date);
+      else taskStatusByDate.set(date, status);
+    }
+    pending.clear();
+    set({ taskStatusByDate });
+  };
 
-  removeTaskStatus: (date) =>
-    set((state) => {
-      const newMap = new Map(state.taskStatusByDate);
-      newMap.delete(date);
-      return { taskStatusByDate: newMap };
-    }),
+  return {
+    taskStatusByDate: new Map(),
 
-  hasIncompleteTasks: (date) => {
-    const status = get().taskStatusByDate.get(date);
-    if (!status) return false;
-    return status.totalTasks > status.completedTasks;
-  },
+    setTaskStatus: (date, status) => {
+      pending.set(date, status);
+      frame ??= requestAnimationFrame(flush);
+    },
 
-  clearAll: () => set({ taskStatusByDate: new Map() }),
-}));
+    removeTaskStatus: (date) => get().setTaskStatus(date, { totalTasks: 0, completedTasks: 0 }),
+
+    hasIncompleteTasks: (date) => {
+      const status = pending.get(date) ?? get().taskStatusByDate.get(date);
+      return !!status && status.totalTasks > status.completedTasks;
+    },
+
+    clearAll: () => {
+      if (frame !== undefined) cancelAnimationFrame(frame);
+      frame = undefined;
+      pending.clear();
+      set({ taskStatusByDate: new Map() });
+    },
+  };
+});

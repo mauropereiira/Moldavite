@@ -168,6 +168,18 @@ export async function downloadCloudNote(note: Note): Promise<void> {
 }
 
 /**
+ * Ask iCloud for the newest version of an open note whose local copy is gone or
+ * stale. Its tab keeps its text; the reload arrives as a watcher change.
+ */
+export async function requestCloudDownload(note: Note): Promise<void> {
+  try {
+    await invoke('icloud_download_note', { ...addressOf(note) });
+  } catch (error) {
+    console.error('[cloudNotes] Failed to request a download:', error);
+  }
+}
+
+/**
  * Apply an `icloud:changed` event. Download status is kept for every note, open
  * or not, so a note left while downloading does not come back still spinning.
  */
@@ -176,6 +188,12 @@ export async function applyCloudChange(change: CloudChangePayload): Promise<void
   for (const update of change.items) {
     if (update.downloaded) downloads.set(update.path, null);
     else if (update.error) downloads.set(update.path, { state: 'error', message: update.error });
+  }
+  const openTabs = useNoteStore.getState().openTabs;
+  for (const update of change.items) {
+    if (update.downloaded || update.error) continue;
+    const tab = openTabs.find((open) => open.id === update.path && !open.cloudPending);
+    if (tab) await requestCloudDownload(tab);
   }
   const placeholders = useNoteStore
     .getState()

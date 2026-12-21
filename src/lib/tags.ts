@@ -83,6 +83,42 @@ export function aggregateTags(noteContents: string[]): Map<string, number> {
 }
 
 /**
+ * End of the Markdown code (a backtick or tilde fence, an inline code span, or an
+ * indented block) starting at `index`, or -1. An unclosed fence owns the rest.
+ */
+function markdownCodeEnd(text: string, index: number): number {
+  const character = text[index];
+  const atLineStart = index === 0 || text[index - 1] === '\n';
+  if (character === '`' || (character === '~' && atLineStart)) {
+    let runEnd = index + 1;
+    while (text[runEnd] === character) runEnd += 1;
+    const runLength = runEnd - index;
+    if (character === '`' || runLength >= 3) {
+      const closing = text.indexOf(character.repeat(runLength), runEnd);
+      if (closing !== -1) return closing + runLength;
+      if (runLength >= 3 && atLineStart) return text.length;
+    }
+  }
+
+  // Four-space and tab-indented Markdown blocks are code/pre content too.
+  if (atLineStart && (text.startsWith('    ', index) || character === '\t')) {
+    let blockEnd = text.indexOf('\n', index);
+    if (blockEnd === -1) return text.length;
+    while (blockEnd < text.length) {
+      const nextLine = blockEnd + 1;
+      if (text.startsWith('    ', nextLine) || text[nextLine] === '\t' || text[nextLine] === '\n') {
+        blockEnd = text.indexOf('\n', nextLine);
+        if (blockEnd === -1) return text.length;
+      } else {
+        break;
+      }
+    }
+    return blockEnd;
+  }
+  return -1;
+}
+
+/**
  * Renames a tag in content by replacing all occurrences.
  * Preserves the original case of the # symbol position.
  * @param content - The content to modify
@@ -100,8 +136,6 @@ export function renameTagInContent(content: string, oldTag: string, newTag: stri
   const urlRegex = /(?:https?:\/\/|www\.)[^\s<>"']+/gi;
   const excludedElements = new Set(['a', 'code', 'pre', 'script', 'style']);
   let excludedDepth = 0;
-  let cursor = 0;
-  let result = '';
 
   const replacePlainText = (text: string) => {
     let urlEnd = 0;
@@ -145,49 +179,16 @@ export function renameTagInContent(content: string, oldTag: string, newTag: stri
 
     while (index < text.length) {
       const character = text[index];
-      const atLineStart = index === 0 || text[index - 1] === '\n';
 
-      // Inline and fenced code use matching backtick runs. Tilde runs are
-      // fences only, and an unclosed fence owns the rest of the document.
-      if (character === '`' || (character === '~' && atLineStart)) {
-        let runEnd = index + 1;
-        while (text[runEnd] === character) runEnd += 1;
-        const runLength = runEnd - index;
-        if (character === '`' || runLength >= 3) {
-          const marker = character.repeat(runLength);
-          const closing = text.indexOf(marker, runEnd);
-          if (closing !== -1) {
-            preserveThrough(closing + runLength);
-            continue;
-          }
-          if (runLength >= 3 && atLineStart) {
-            preserveThrough(text.length);
-            continue;
-          }
-        }
+      const codeEnd = markdownCodeEnd(text, index);
+      if (codeEnd !== -1) {
+        preserveThrough(codeEnd);
+        continue;
       }
 
-      // Four-space and tab-indented Markdown blocks are code/pre content too.
-      if (atLineStart && (text.startsWith('    ', index) || character === '\t')) {
-        let blockEnd = text.indexOf('\n', index);
-        if (blockEnd === -1) blockEnd = text.length;
-        while (blockEnd < text.length) {
-          const nextLine = blockEnd + 1;
-          if (
-            text.startsWith('    ', nextLine) ||
-            text[nextLine] === '\t' ||
-            text[nextLine] === '\n'
-          ) {
-            blockEnd = text.indexOf('\n', nextLine);
-            if (blockEnd === -1) {
-              blockEnd = text.length;
-              break;
-            }
-          } else {
-            break;
-          }
-        }
-        preserveThrough(blockEnd);
+      const wikiEnd = text.startsWith('[[', index) ? text.indexOf(']]', index + 2) : -1;
+      if (wikiEnd !== -1 && !text.slice(index, wikiEnd).includes('\n')) {
+        preserveThrough(wikiEnd + 2);
         continue;
       }
 
@@ -223,61 +224,81 @@ export function renameTagInContent(content: string, oldTag: string, newTag: stri
     return rewritten + replacePlainText(text.slice(plainStart));
   };
 
-  while (cursor < content.length) {
-    let tagStart = content.indexOf('<', cursor);
-    while (tagStart !== -1) {
-      const candidate = content.slice(tagStart);
-      const isMarkup =
-        candidate.startsWith('<!--') ||
-        /^<\/?[a-zA-Z][\w:-]*(?=[\s/>])/.test(candidate) ||
-        /^<(?:https?:\/\/|mailto:)[^<>\n]+>/.test(candidate);
-      if (isMarkup) break;
-      tagStart = content.indexOf('<', tagStart + 1);
-    }
-    if (tagStart === -1) {
-      result += replaceText(content.slice(cursor));
-      break;
-    }
-
-    result += replaceText(content.slice(cursor, tagStart));
-
-    if (content.startsWith('<!--', tagStart)) {
-      const commentEnd = content.indexOf('-->', tagStart + 4);
-      const end = commentEnd === -1 ? content.length : commentEnd + 3;
-      result += content.slice(tagStart, end);
-      cursor = end;
-      continue;
-    }
-
-    let quote: '"' | "'" | null = null;
-    let tagEnd = tagStart + 1;
-    for (; tagEnd < content.length; tagEnd++) {
-      const character = content[tagEnd];
-      if (quote) {
-        if (character === quote) quote = null;
-      } else if (character === '"' || character === "'") {
-        quote = character;
-      } else if (character === '>') {
-        tagEnd += 1;
+  const replaceMarkup = (markup: string) => {
+    let cursor = 0;
+    let result = '';
+    while (cursor < markup.length) {
+      let tagStart = markup.indexOf('<', cursor);
+      while (tagStart !== -1) {
+        const candidate = markup.slice(tagStart);
+        const isMarkup =
+          candidate.startsWith('<!--') ||
+          /^<\/?[a-zA-Z][\w:-]*(?=[\s/>])/.test(candidate) ||
+          /^<(?:https?:\/\/|mailto:)[^<>\n]+>/.test(candidate);
+        if (isMarkup) break;
+        tagStart = markup.indexOf('<', tagStart + 1);
+      }
+      if (tagStart === -1) {
+        result += replaceText(markup.slice(cursor));
         break;
       }
-    }
 
-    const tag = content.slice(tagStart, tagEnd);
-    const tagName = tag.match(/^<\s*\/?\s*([a-zA-Z][\w:-]*)/)?.[1].toLowerCase();
-    const isClosing = /^<\s*\//.test(tag);
-    const isSelfClosing = /\/\s*>$/.test(tag);
-    if (tagName && excludedElements.has(tagName)) {
-      if (isClosing) {
-        excludedDepth = Math.max(0, excludedDepth - 1);
-      } else if (!isSelfClosing) {
-        excludedDepth += 1;
+      result += replaceText(markup.slice(cursor, tagStart));
+
+      if (markup.startsWith('<!--', tagStart)) {
+        const commentEnd = markup.indexOf('-->', tagStart + 4);
+        const end = commentEnd === -1 ? markup.length : commentEnd + 3;
+        result += markup.slice(tagStart, end);
+        cursor = end;
+        continue;
       }
+
+      let quote: '"' | "'" | null = null;
+      let tagEnd = tagStart + 1;
+      for (; tagEnd < markup.length; tagEnd++) {
+        const character = markup[tagEnd];
+        if (quote) {
+          if (character === quote) quote = null;
+        } else if (character === '"' || character === "'") {
+          quote = character;
+        } else if (character === '>') {
+          tagEnd += 1;
+          break;
+        }
+      }
+
+      const tag = markup.slice(tagStart, tagEnd);
+      const tagName = tag.match(/^<\s*\/?\s*([a-zA-Z][\w:-]*)/)?.[1].toLowerCase();
+      const isClosing = /^<\s*\//.test(tag);
+      const isSelfClosing = /\/\s*>$/.test(tag);
+      if (tagName && excludedElements.has(tagName)) {
+        if (isClosing) {
+          excludedDepth = Math.max(0, excludedDepth - 1);
+        } else if (!isSelfClosing) {
+          excludedDepth += 1;
+        }
+      }
+
+      result += tag;
+      cursor = tagEnd;
     }
+    return result;
+  };
 
-    result += tag;
-    cursor = tagEnd;
+  // Code is found in the whole document first: HTML inside a fence or a code
+  // span is sample text, and splitting at its tags would lose the fence.
+  let result = '';
+  let plainStart = 0;
+  let index = 0;
+  while (index < content.length) {
+    const codeEnd = markdownCodeEnd(content, index);
+    if (codeEnd === -1) {
+      index += 1;
+      continue;
+    }
+    result += replaceMarkup(content.slice(plainStart, index)) + content.slice(index, codeEnd);
+    index = codeEnd;
+    plainStart = codeEnd;
   }
-
-  return result;
+  return result + replaceMarkup(content.slice(plainStart));
 }

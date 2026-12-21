@@ -35,7 +35,7 @@ vi.mock('@/lib/fileSystem', () => ({
   listNotes: () => listNotes(),
   noteFileBackendPath: (note: { name: string; folderPath?: string }) =>
     note.folderPath ? `${note.folderPath}/${note.name}` : note.name,
-  readNote: (...args: unknown[]) => readNote(...args),
+  readNoteSnapshot: async (...args: unknown[]) => ({ content: await readNote(...args) }),
 }));
 const forgeNote = { id: 'notes/N.md', title: 'N', content: '<p>hi there</p>' };
 const activeNote = vi.hoisted(() => ({

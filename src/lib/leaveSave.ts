@@ -21,14 +21,15 @@
 import {
   CloudPlaceholderWriteError,
   LockedNoteWriteError,
+  adoptNoteSnapshot,
   createNote,
   deleteNote,
   htmlToMarkdown,
   listNotes,
   noteContentToEditorHtml,
+  parseTaskStatus,
   preserveBufferCopy,
   readNoteSnapshot,
-  readNoteWithMeta,
   writeNote,
 } from './fileSystem';
 import { notifyConflictCopy } from './noteConflicts';
@@ -46,6 +47,7 @@ import {
 import { useNoteStore } from '@/stores/noteStore';
 import { useToastStore } from '@/stores/toastStore';
 import { useSaveFailureStore } from '@/stores/saveFailureStore';
+import { useTaskStatusStore } from '@/stores/taskStatusStore';
 import type { Note, NoteFile } from '@/types';
 
 const RETRY_DELAYS_MS = [1000, 2000, 4000];
@@ -103,8 +105,12 @@ async function writeNoteToDisk(note: Note): Promise<void> {
           throw error;
         }
       }
+      if (dateStr) useTaskStatusStore.getState().removeTaskStatus(dateStr);
     } else {
       notifyConflictCopy(await writeNote(filename, htmlToMarkdown(note.content), true, false));
+      if (dateStr) {
+        useTaskStatusStore.getState().setTaskStatus(dateStr, parseTaskStatus(note.content));
+      }
       if (!existsInList) {
         const noteFile: NoteFile = {
           name: filename,
@@ -307,6 +313,7 @@ async function saveLeaveSaveAsCopy(noteId: string): Promise<void> {
     discardLeaveSave(noteId);
     return;
   }
+  const tabBefore = openTabContent(noteId);
   const markdown = htmlToMarkdown(note.content);
   try {
     let copy: string;
@@ -323,8 +330,11 @@ async function saveLeaveSaveAsCopy(noteId: string): Promise<void> {
       copy = await createNote(`${note.title} (unsaved copy)`);
       notifyConflictCopy(await writeNote(copy, markdown, false, false));
     }
-    discardLeaveSave(noteId);
-    await reloadFromDisk(note);
+    // Text typed while the copy was written is in neither the copy nor the file.
+    if (openTabContent(noteId) === tabBefore) {
+      discardLeaveSave(noteId);
+      await reloadFromDisk(note);
+    }
     listNotes()
       .then((notes) => useNoteStore.getState().setNotes(notes))
       .catch((error) => console.error('[leaveSave] Failed to refresh notes:', error));
@@ -361,18 +371,29 @@ export async function saveFailedNoteAsCopy(noteId: string): Promise<void> {
   await saveLeaveSaveAsCopy(noteId);
 }
 
-/** Show the file's own text in an open tab whose edits went to a copy instead. */
+function openTabContent(noteId: string): string | undefined {
+  return useNoteStore.getState().openTabs.find((tab) => tab.id === noteId)?.content;
+}
+
+/**
+ * Show the file's own text in an open tab whose edits went to a copy instead,
+ * unless the tab was edited again meanwhile.
+ */
 async function reloadFromDisk(note: Note): Promise<void> {
-  const store = useNoteStore.getState();
-  if (!store.openTabs.some((tab) => tab.id === note.id)) return;
+  const before = openTabContent(note.id);
+  if (before === undefined) return;
   try {
-    const disk = await readNoteWithMeta(noteDiskFilename(note), note.isDaily, note.isWeekly);
+    const filename = noteDiskFilename(note);
+    const disk = await readNoteSnapshot(filename, note.isDaily, note.isWeekly);
+    if (openTabContent(note.id) !== before) return;
+    adoptNoteSnapshot(filename, note.isDaily, note.isWeekly, disk);
     const html = noteContentToEditorHtml(disk.content);
     useNoteStore.getState().applyExternalContent(note.id, html);
     resetAutosaveBaseline(note.id, html);
   } catch (error) {
     console.error('[leaveSave] Could not reload the original after saving a copy:', error);
-    resetAutosaveBaseline(note.id, note.content);
+    if (openTabContent(note.id) !== before) return;
+    resetAutosaveBaseline(note.id, before);
     useNoteStore.getState().removeTabByPath(note.id);
   }
 }
@@ -380,19 +401,23 @@ async function reloadFromDisk(note: Note): Promise<void> {
 /**
  * Save a note the user is leaving if it has unsaved edits. Resolves to false when
  * the save failed: the buffer is then held and retried in the background, and the
- * caller should keep the note's tab rather than reuse it.
+ * caller should keep the note's tab rather than reuse it. `owed` is for a write
+ * that already failed after its tab closed, which nothing else still records.
  */
-export async function saveNoteOnLeave(note: Note): Promise<boolean> {
+export async function saveNoteOnLeave(note: Note, owed = false): Promise<boolean> {
   // A temporary unlock exposes plaintext only in memory. Never recreate a
   // plaintext file beside its encrypted `.locked` file while navigating.
   if (useNoteStore.getState().unlockedNotes.has(note.id)) return true;
   if (note.cloudPending) return true;
-  if (!hasUnsavedEdits(note.id)) return true;
+  if (!owed && !hasUnsavedEdits(note.id)) return true;
 
   try {
     await writeNoteToDisk(note);
     resetAutosaveBaseline(note.id, note.content, true);
     discardLeaveSave(note.id);
+    // An undo or edit made during the write is newer than what reached disk.
+    const live = useNoteStore.getState().openTabs.find((tab) => tab.id === note.id);
+    if (live && live.content !== note.content) return saveNoteOnLeave(live);
     return true;
   } catch (error) {
     if (error instanceof LockedNoteWriteError || isPlaceholderRefusal(error, note.id)) {
