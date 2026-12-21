@@ -24,6 +24,7 @@
         "decorations": true,
         "transparent": false,
         "dragDropEnabled": false,
+        "zoomHotkeysEnabled": true,
         "disableInputAccessoryView": true
       }
     ],

@@ -377,6 +377,8 @@ struct NoteRow {
 /// locked, a symlink, unreadable, empty once frontmatter is stripped, or
 /// outside `daily/`, `weekly/` and `notes/`.
 fn read_row(forge_root: &Path, rel: &str) -> Option<NoteRow> {
+    #[cfg(test)]
+    tests::READS.set(tests::READS.get() + 1);
     let abs = forge_root.join(rel);
     crate::validation::validate_path_within_base(&abs, forge_root).ok()?;
     let metadata = fs::symlink_metadata(&abs).ok()?;
@@ -807,31 +809,48 @@ fn reconcile_now(
     forge_root: &Path,
     folder: Option<&str>,
 ) -> Result<u64, String> {
-    let mut existing: HashMap<String, (i64, i64, String)> = index.with_conn(true, |conn| {
-        let mut stmt = conn.prepare("SELECT path, mtime_ms, size, hash FROM notes")?;
-        let rows = stmt.query_map([], |row| {
-            Ok((
-                row.get::<_, String>(0)?,
-                (
-                    row.get::<_, i64>(1)?,
-                    row.get::<_, i64>(2)?,
-                    row.get::<_, String>(3)?,
-                ),
-            ))
-        })?;
+    let existing: HashMap<String, (i64, i64, String)> = index.with_conn(true, |conn| {
+        let sql = if folder.is_some() {
+            "SELECT path, mtime_ms, size, hash FROM notes WHERE path >= ?1 AND path < ?2"
+        } else {
+            "SELECT path, mtime_ms, size, hash FROM notes"
+        };
+        let mut stmt = conn.prepare(sql)?;
+        // In SQLite's binary ordering, '0' immediately follows '/'.
+        let bounds = folder.map(|dir| [format!("{dir}/"), format!("{dir}0")]);
+        let rows = stmt.query_map(
+            rusqlite::params_from_iter(bounds.into_iter().flatten()),
+            |row| {
+                Ok((
+                    row.get::<_, String>(0)?,
+                    (
+                        row.get::<_, i64>(1)?,
+                        row.get::<_, i64>(2)?,
+                        row.get::<_, String>(3)?,
+                    ),
+                ))
+            },
+        )?;
         rows.collect()
     })?;
 
     let candidates = match folder {
-        Some(rel_dir) => {
-            let prefix = format!("{rel_dir}/");
-            existing.retain(|path, _| path.starts_with(&prefix));
-            crate::semantic::scan_note_paths_in(forge_root, rel_dir)
-        }
+        Some(rel_dir) => crate::semantic::scan_note_paths_in(forge_root, rel_dir),
         None => crate::semantic::scan_note_paths(forge_root),
     };
     let mut kept: HashSet<String> = HashSet::with_capacity(candidates.len());
-    let mut writes = Vec::new();
+    let flush = |writes: &mut Vec<ReconcileWrite>| {
+        index.with_conn(true, |conn| {
+            let tx = conn.unchecked_transaction()?;
+            for write in writes.drain(..) {
+                if write.is_current(forge_root) {
+                    write.apply(&tx)?;
+                }
+            }
+            tx.commit()
+        })
+    };
+    let mut writes = Vec::with_capacity(RECONCILE_BATCH);
     for (abs, rel) in &candidates {
         let Some(stat) = file_stat(abs) else {
             continue;
@@ -857,6 +876,9 @@ fn reconcile_now(
                 seen: file_stat(abs),
             }),
         }
+        if writes.len() == RECONCILE_BATCH {
+            flush(&mut writes)?;
+        }
     }
     for path in existing.keys() {
         if !kept.contains(path) {
@@ -864,19 +886,14 @@ fn reconcile_now(
                 path: path.clone(),
                 seen: file_stat(&forge_root.join(path)),
             });
+            if writes.len() == RECONCILE_BATCH {
+                flush(&mut writes)?;
+            }
         }
     }
 
-    for batch in writes.chunks(RECONCILE_BATCH) {
-        index.with_conn(true, |conn| {
-            let tx = conn.unchecked_transaction()?;
-            for write in batch {
-                if write.is_current(forge_root) {
-                    write.apply(&tx)?;
-                }
-            }
-            tx.commit()
-        })?;
+    if !writes.is_empty() {
+        flush(&mut writes)?;
     }
     if folder.is_none() {
         index.with_conn(true, |conn| {
@@ -1407,6 +1424,58 @@ mod tests {
             .unwrap()
             .is_empty());
         assert_eq!(index_paths(&forge, "replacement"), vec!["notes/alpha.md"]);
+    }
+
+    thread_local! {
+        pub(super) static READS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    }
+
+    #[test]
+    fn first_batch_is_written_before_reading_more_bodies() {
+        let forge = TempForge::new("batch-bound");
+        for i in 0..=RECONCILE_BATCH {
+            forge.write(&format!("notes/{i}.md"), "needle");
+        }
+        let index = handle(forge.path());
+        index
+            .with_conn(true, |conn| {
+                conn.execute_batch(
+                    "CREATE TRIGGER stop BEFORE INSERT ON notes
+                     BEGIN SELECT RAISE(ABORT, 'first write'); END;",
+                )
+            })
+            .unwrap();
+        READS.set(0);
+        let error = reconcile_now(&index, forge.path(), None).unwrap_err();
+        assert!(error.contains("first write"));
+        assert_eq!(READS.get(), RECONCILE_BATCH);
+        assert!(!index.is_ready());
+    }
+
+    #[test]
+    fn folder_reconcile_does_not_read_sibling_stats() {
+        let forge = TempForge::new("folder-range");
+        forge.write("notes/Projects/sub/old.md", "old");
+        forge.write("notes/Projects0/other.md", "sibling");
+        reconcile(forge.path()).unwrap();
+        let index = handle(forge.path());
+        index
+            .with_conn(true, |conn| {
+                conn.execute(
+                    "UPDATE notes SET hash = x'ff' WHERE path = 'notes/Projects0/other.md'",
+                    [],
+                )
+            })
+            .unwrap();
+        fs::remove_file(forge.path().join("notes/Projects/sub/old.md")).unwrap();
+        forge.write("notes/Projects/new.md", "new");
+        assert_eq!(
+            reconcile_now(&index, forge.path(), Some("notes/Projects")).unwrap(),
+            1
+        );
+        assert_eq!(index.snapshot().1, 2);
+        assert_eq!(index_paths(&forge, "new"), ["notes/Projects/new.md"]);
+        assert_eq!(index_paths(&forge, "sibling"), ["notes/Projects0/other.md"]);
     }
 
     #[test]

@@ -535,6 +535,7 @@ jobs:
           status=0
           smoke appimage "$GITHUB_WORKSPACE/bundles/squashfs-root/AppRun" || status=1
           smoke rpm /usr/bin/moldavite || status=1
+          smoke rpm-no-helpers env PATH=/nonexistent /usr/bin/moldavite || status=1
           exit $status
 
       - name: Keep the screenshots and logs

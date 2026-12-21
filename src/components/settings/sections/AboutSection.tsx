@@ -17,6 +17,7 @@ import { SEASON_MASCOT, useSeasonalTouches } from '@/lib/seasons';
 
 function SoftwareUpdates() {
   const {
+    linuxPackage,
     availableVersion,
     isChecking,
     lastCheckedAt,
@@ -28,6 +29,32 @@ function SoftwareUpdates() {
     autoCheck,
     setAutoCheck,
   } = useUpdateStore();
+
+  const releases = (
+    <button
+      type="button"
+      className="settings-link pad-hover"
+      onClick={() => shellOpen('https://github.com/mauropereiira/Moldavite/releases')}
+    >
+      <ExternalLink aria-hidden="true" className="w-3 h-3" />
+      View releases on GitHub
+    </button>
+  );
+
+  if (linuxPackage) {
+    return (
+      <Group id="updates">
+        <Row
+          id="update-check"
+          note={
+            <>
+              Download and install the latest .{linuxPackage} package. {releases}
+            </>
+          }
+        />
+      </Group>
+    );
+  }
 
   return (
     <Group id="updates">
@@ -51,14 +78,7 @@ function SoftwareUpdates() {
                 <span style={{ width: `${progress}%` }} />
               </span>
             )}
-            <button
-              type="button"
-              className="settings-link pad-hover"
-              onClick={() => shellOpen('https://github.com/mauropereiira/Moldavite/releases')}
-            >
-              <ExternalLink aria-hidden="true" className="w-3 h-3" />
-              View releases on GitHub
-            </button>
+            {releases}
           </>
         }
       >
