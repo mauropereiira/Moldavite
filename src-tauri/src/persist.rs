@@ -293,10 +293,13 @@ thread_local! {
 
 fn one_step_replace_allowed() -> bool {
     #[cfg(test)]
-    if NO_SWAP.get() {
-        return false;
+    {
+        !NO_SWAP.get()
     }
-    true
+    #[cfg(not(test))]
+    {
+        true
+    }
 }
 
 /// Exchange two existing names in one step.
