@@ -231,21 +231,23 @@ export function EventBlock({
               aria-label={event.title}
               onEscape={() => setDetailsOpen(false)}
               onClick={(e) => e.stopPropagation()}
-              className="modal-elevated p-4 w-full max-w-sm break-words"
-              style={{ maxHeight: 'calc(var(--app-height) - 2rem)', overflowY: 'auto' }}
+              className="modal-elevated grid grid-rows-[auto_minmax(0,1fr)] p-4 w-full max-w-sm break-words"
+              style={{ maxHeight: 'calc(var(--app-height, 100vh) - 2rem)', overflowY: 'hidden' }}
             >
               <div className="dialog-head">
-                <h3 className="text-sm min-w-0">{event.title}</h3>
+                <h3 className="text-sm min-w-0 max-h-[30vh] overflow-y-auto">{event.title}</h3>
                 <CloseButton onClick={() => setDetailsOpen(false)} label="Close event details" />
               </div>
-              <p className="text-xs mt-2">{timeDisplay}</p>
-              {event.location && <p className="text-xs mt-2">Location: {event.location}</p>}
-              {event.notes && <p className="text-xs mt-2 whitespace-pre-wrap">{event.notes}</p>}
-              {event.url && (
-                <button className="btn mt-3" onClick={() => void openEventUrl(event.url)}>
-                  Open in calendar
-                </button>
-              )}
+              <div className="min-h-0 overflow-y-auto" tabIndex={0}>
+                <p className="text-xs mt-2">{timeDisplay}</p>
+                {event.location && <p className="text-xs mt-2">Location: {event.location}</p>}
+                {event.notes && <p className="text-xs mt-2 whitespace-pre-wrap">{event.notes}</p>}
+                {event.url && (
+                  <button className="btn mt-3" onClick={() => void openEventUrl(event.url)}>
+                    Open in calendar
+                  </button>
+                )}
+              </div>
             </DialogSurface>
           </div>,
           document.body

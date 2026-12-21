@@ -84,7 +84,7 @@ describe('EventBlock', () => {
       const dialog = screen.getByRole('dialog', { name: title });
       expect(dialog.parentElement?.parentElement).toBe(document.body);
       expect(dialog.style.maxHeight).toContain('--app-height');
-      expect(dialog.style.overflowY).toBe('auto');
+      expect(within(dialog).getByText(notes.trim()).parentElement).toHaveClass('overflow-y-auto');
       expect(within(dialog).getByText(notes.trim())).not.toHaveClass('line-clamp-3');
       expect(safeInvoke).not.toHaveBeenCalled();
       if (url) {

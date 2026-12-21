@@ -46,3 +46,17 @@ it('opens full details for a desktop event without a link', () => {
   fireEvent.keyDown(window, { key: 'Escape' });
   expect(screen.queryByRole('dialog')).toBeNull();
 });
+
+it('keeps Close outside the scrolling description in a short desktop window', () => {
+  const notes = 'A long event description. '.repeat(200).trim();
+  render(<EventBlock event={{ ...event, notes }} columnIndex={0} totalColumns={1} />);
+  fireEvent.click(screen.getByRole('button'));
+  const dialog = screen.getByRole('dialog', { name: event.title });
+  expect(dialog.style.maxHeight).toBe('calc(var(--app-height, 100vh) - 2rem)');
+  const body = screen.getByText(notes).parentElement;
+  expect(body).toHaveClass('min-h-0', 'overflow-y-auto');
+  const close = screen.getByRole('button', { name: 'Close event details' });
+  expect(body).not.toContainElement(close);
+  fireEvent.click(close);
+  expect(screen.queryByRole('dialog')).toBeNull();
+});
