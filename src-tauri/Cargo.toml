@@ -37,7 +37,11 @@ sha2 = "0.11"
 serde_yaml = "0.9"
 notify = "6.1"
 notify-debouncer-mini = "0.4"
-keyring = { version = "3.6.3", features = ["apple-native", "windows-native", "linux-native"] }
+# Secrets go through keyring-core with the store keyring 3 used on each
+# platform, configured to find what it wrote (see secrets.rs). The keyring
+# 4 crate's own setup would leave iOS without a store and move Linux from
+# keyutils to the Secret Service.
+keyring-core = "1.1"
 
 # Encryption dependencies for note locking
 # `zeroize` clears the AES key schedule, the GHASH key and Argon2's memory
@@ -130,6 +134,7 @@ tauri-plugin-icloud = { path = "plugins/tauri-plugin-icloud" }
 tauri-plugin-calendar = { path = "plugins/tauri-plugin-calendar" }
 tauri-plugin-document-export = { path = "plugins/tauri-plugin-document-export" }
 tauri-plugin-mobile-ui = { path = "plugins/tauri-plugin-mobile-ui" }
+apple-native-keyring-store = { version = "1.0", features = ["protected"] }
 
 [target.'cfg(not(target_os = "ios"))'.dependencies]
 # Keep bundled FTS5 on desktop and Android, independent of the OS library.
@@ -137,6 +142,10 @@ rusqlite = { version = "0.44", features = ["bundled"] }
 
 [target.'cfg(target_os = "macos")'.dependencies]
 xattr = "1.6"
+apple-native-keyring-store = { version = "1.0", features = ["keychain"] }
+
+[target.'cfg(target_os = "linux")'.dependencies]
+linux-keyutils-keyring-store = "1.0"
 
 [target.'cfg(unix)'.dependencies]
 # `access(2)` and `geteuid(2)`: whether a loose file may be saved in place.
@@ -150,6 +159,7 @@ winreg = "0.56"
 # ones Tauri 2.13's wry links, so `PlatformWebview::controller` is this type.
 webview2-com = "0.39"
 windows-core = "0.62"
+windows-native-keyring-store = { version = "1.1", default-features = false }
 
 [profile.release]
 # Shipped builds only. `lto` and a single codegen unit let the optimiser work
