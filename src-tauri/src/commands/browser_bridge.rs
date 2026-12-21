@@ -92,27 +92,11 @@ fn refresh_manifest_at(dir: &Path, flavor: Flavor, binary: &Path) -> Result<(), 
 }
 
 #[cfg(any(windows, test))]
-fn refresh_windows_manifest(
-    dir: &Path,
-    flavor: Flavor,
-    binary: &Path,
-    registered: Option<&Path>,
-) -> Result<bool, String> {
-    let Some(registered) = registered else {
-        return Ok(false);
-    };
-    if registered == manifest_path(dir) {
-        refresh_manifest_at(dir, flavor, binary)?;
-    } else if flavor == Flavor::Firefox
+fn legacy_firefox(dir: &Path, flavor: Flavor, registered: &Path) -> bool {
+    flavor == Flavor::Firefox
         && dir
             .parent()
-            .is_some_and(|parent| registered == manifest_path(parent))
-        && registered.is_file()
-    {
-        write_manifest(dir, flavor, binary)?;
-        return Ok(true);
-    }
-    Ok(false)
+            .is_some_and(|shared| registered == manifest_path(shared))
 }
 
 /// Per-user manifest directories, paired with the label the UI shows.
@@ -171,10 +155,10 @@ use windows_targets as targets;
 fn windows_targets(home: &Path) -> Vec<(&'static str, PathBuf, Flavor)> {
     let dir = home.join("AppData/Roaming/Moldavite/NativeMessagingHosts");
     vec![
+        ("Firefox", dir.join("Firefox"), Flavor::Firefox),
         ("Chrome", dir.clone(), Flavor::Chromium),
         ("Edge", dir.clone(), Flavor::Chromium),
-        ("Brave", dir.clone(), Flavor::Chromium),
-        ("Firefox", dir.join("Firefox"), Flavor::Firefox),
+        ("Brave", dir, Flavor::Chromium),
     ]
 }
 
@@ -203,13 +187,23 @@ fn registry_key(label: &str) -> String {
 }
 
 #[cfg(windows)]
-fn registered_manifest(label: &str) -> Option<PathBuf> {
-    winreg::RegKey::predef(winreg::enums::HKEY_CURRENT_USER)
+fn registered_manifest(label: &str) -> Result<Option<PathBuf>, String> {
+    match winreg::RegKey::predef(winreg::enums::HKEY_CURRENT_USER)
         .open_subkey(registry_key(label))
-        .ok()?
-        .get_value::<String, _>("")
-        .ok()
-        .map(PathBuf::from)
+        .and_then(|key| key.get_value::<String, _>(""))
+    {
+        Ok(path) => Ok(Some(PathBuf::from(path))),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(error) => Err(format!("Cannot read the {label} registry value: {error}")),
+    }
+}
+
+#[cfg(any(windows, test))]
+fn verify_registration(label: &str, dir: &Path, registered: Option<PathBuf>) -> Result<(), String> {
+    if registered != Some(manifest_path(dir)) {
+        return Err(format!("Cannot verify the {label} registry value"));
+    }
+    Ok(())
 }
 
 #[cfg(windows)]
@@ -229,6 +223,24 @@ fn binary_path() -> Result<PathBuf, String> {
     crate::paths::app_binary_path()
 }
 
+#[cfg(any(windows, test))]
+fn windows_connected(
+    dir: &Path,
+    flavor: Flavor,
+    binary: &Path,
+    registered: Option<PathBuf>,
+) -> bool {
+    let Some(registered) = registered else {
+        return false;
+    };
+    if legacy_firefox(dir, flavor, &registered) {
+        return dir
+            .parent()
+            .is_some_and(|shared| manifest_matches(shared, flavor, binary));
+    }
+    registered == manifest_path(dir) && manifest_matches(dir, flavor, binary)
+}
+
 #[tauri::command]
 pub(crate) fn browser_bridge_status() -> Result<Vec<BridgeTarget>, String> {
     let home = home_dir()?;
@@ -236,9 +248,15 @@ pub(crate) fn browser_bridge_status() -> Result<Vec<BridgeTarget>, String> {
     Ok(targets(&home)
         .into_iter()
         .map(|(label, dir, flavor)| {
+            #[cfg(not(windows))]
             let connected = manifest_matches(&dir, flavor, &binary);
             #[cfg(windows)]
-            let connected = connected && registered_manifest(label) == Some(manifest_path(&dir));
+            let connected = windows_connected(
+                &dir,
+                flavor,
+                &binary,
+                registered_manifest(label).ok().flatten(),
+            );
             BridgeTarget {
                 label: label.to_string(),
                 connected,
@@ -251,17 +269,30 @@ pub(crate) fn browser_bridge_status() -> Result<Vec<BridgeTarget>, String> {
 pub(crate) fn connect_browser_bridge() -> Result<Vec<String>, String> {
     let home = home_dir()?;
     let binary = binary_path()?;
-    let mut connected = Vec::new();
-
-    for (label, dir, flavor) in targets(&home) {
-        if !browser_present(&dir) {
-            continue;
-        }
-        write_manifest(&dir, flavor, &binary)?;
-
+    connect_targets(
+        targets(&home)
+            .into_iter()
+            .filter(|(_, dir, _)| browser_present(dir)),
+        &binary,
         #[cfg(windows)]
-        register_manifest(label, &dir)?;
+        |label, dir| {
+            register_manifest(label, dir)?;
+            verify_registration(label, dir, registered_manifest(label)?)
+        },
+        #[cfg(not(windows))]
+        |_, _| Ok(()),
+    )
+}
 
+fn connect_targets(
+    targets: impl Iterator<Item = (&'static str, PathBuf, Flavor)>,
+    binary: &Path,
+    register: impl Fn(&str, &Path) -> Result<(), String>,
+) -> Result<Vec<String>, String> {
+    let mut connected = Vec::new();
+    for (label, dir, flavor) in targets {
+        write_manifest(&dir, flavor, binary)?;
+        register(label, &dir)?;
         connected.push(label.to_string());
     }
 
@@ -298,27 +329,51 @@ pub(crate) fn refresh_paired_manifests() {
     let (Ok(home), Ok(binary)) = (home_dir(), binary_path()) else {
         return;
     };
-    for (_label, dir, flavor) in targets(&home) {
-        #[cfg(windows)]
-        let result = refresh_windows_manifest(
-            &dir,
-            flavor,
-            &binary,
-            registered_manifest(_label).as_deref(),
-        )
-        .and_then(|migrate| {
-            if migrate {
-                register_manifest(_label, &dir)
-            } else {
-                Ok(())
-            }
-        });
-        #[cfg(not(windows))]
-        let result = refresh_manifest_at(&dir, flavor, &binary);
-        if let Err(error) = result {
+    #[cfg(windows)]
+    if let Err(error) =
+        refresh_windows_manifests(&home, &binary, registered_manifest, register_manifest)
+    {
+        log::warn!("[clipper] could not refresh a host manifest: {error}");
+    }
+    #[cfg(not(windows))]
+    for (_, dir, flavor) in targets(&home) {
+        if let Err(error) = refresh_manifest_at(&dir, flavor, &binary) {
             log::warn!("[clipper] could not refresh a host manifest: {error}");
         }
     }
+}
+
+#[cfg(any(windows, test))]
+fn refresh_windows_manifests(
+    home: &Path,
+    binary: &Path,
+    registered_manifest: impl Fn(&str) -> Result<Option<PathBuf>, String>,
+    register_manifest: impl Fn(&str, &Path) -> Result<(), String>,
+) -> Result<(), String> {
+    for (label, dir, flavor) in windows_targets(home) {
+        let registered = match registered_manifest(label) {
+            Ok(Some(path)) => path,
+            Ok(None) => continue,
+            Err(error) if flavor == Flavor::Firefox => return Err(error),
+            Err(error) => {
+                log::warn!("[clipper] {error}");
+                continue;
+            }
+        };
+        if legacy_firefox(&dir, flavor, &registered) {
+            if !registered.is_file() {
+                return Ok(());
+            }
+            write_manifest(&dir, flavor, binary)?;
+            register_manifest(label, &dir)?;
+            verify_registration(label, &dir, registered_manifest(label)?)?;
+        } else if registered == manifest_path(&dir) {
+            if let Err(error) = refresh_manifest_at(&dir, flavor, binary) {
+                log::warn!("[clipper] could not refresh a host manifest: {error}");
+            }
+        }
+    }
+    Ok(())
 }
 
 #[cfg(test)]
@@ -349,23 +404,159 @@ mod tests {
         std::fs::remove_dir_all(home).unwrap();
     }
 
+    fn windows_dirs(home: &Path) -> (PathBuf, PathBuf) {
+        let targets = windows_targets(home);
+        let dir = |name| targets.iter().find(|t| t.0 == name).unwrap().1.clone();
+        (dir("Chrome"), dir("Firefox"))
+    }
+
+    #[test]
+    fn windows_status_keeps_a_working_legacy_firefox_pairing_visible() {
+        let home = temp_home("legacy-status");
+        let binary = home.join("moldavite.exe");
+        let (shared, firefox) = &windows_dirs(&home);
+        write_manifest(shared, Flavor::Firefox, &binary).unwrap();
+        let connected = windows_connected(
+            firefox,
+            Flavor::Firefox,
+            &binary,
+            Some(manifest_path(shared)),
+        );
+        std::fs::remove_dir_all(home).unwrap();
+        assert!(connected);
+    }
+
+    #[test]
+    fn windows_reconnect_preserves_legacy_pairing_on_registration_failure() {
+        let home = temp_home("reconnect");
+        let binary = home.join("moldavite.exe");
+        let targets = windows_targets(&home);
+        let (shared, _) = windows_dirs(&home);
+        write_manifest(&shared, Flavor::Firefox, &binary).unwrap();
+        let result = connect_targets(targets.into_iter(), &binary, |label, _| {
+            if label == "Firefox" {
+                return Err("denied".into());
+            }
+            Ok(())
+        });
+        assert!(result.is_err());
+        let preserved = manifest_matches(&shared, Flavor::Firefox, &binary);
+        std::fs::remove_dir_all(home).unwrap();
+        assert!(preserved);
+    }
+
+    #[test]
+    fn windows_startup_preserves_legacy_pairing_when_firefox_migration_fails() {
+        for failure in ["directory", "registry", "readback", "unreadable"] {
+            let home = temp_home(failure);
+            let binary = home.join("moldavite.exe");
+            let (shared, firefox) = &windows_dirs(&home);
+            write_manifest(shared, Flavor::Firefox, &binary).unwrap();
+            let legacy = std::fs::read(manifest_path(shared)).unwrap();
+            if failure == "directory" {
+                std::fs::write(firefox, "blocked").unwrap();
+            }
+            let result = refresh_windows_manifests(
+                &home,
+                &binary,
+                |label| {
+                    if label == "Firefox" && failure == "unreadable" {
+                        return Err("denied".into());
+                    }
+                    Ok(Some(manifest_path(shared)))
+                },
+                |_, _| {
+                    if failure == "registry" {
+                        return Err("denied".into());
+                    }
+                    Ok(())
+                },
+            );
+            assert!(result.is_err());
+            let after = std::fs::read(manifest_path(shared)).unwrap();
+            std::fs::remove_dir_all(home).unwrap();
+            assert!(after == legacy, "{failure} changed the shared manifest");
+        }
+    }
+
+    #[test]
+    fn windows_startup_refreshes_edge_even_when_chrome_is_unreadable() {
+        let home = temp_home("edge");
+        let binary = home.join("moldavite.exe");
+        let (shared, _) = &windows_dirs(&home);
+        write_manifest(shared, Flavor::Chromium, &home.join("old.exe")).unwrap();
+        let _ = refresh_windows_manifests(
+            &home,
+            &binary,
+            |label| match label {
+                "Chrome" => Err("denied".into()),
+                "Edge" => Ok(Some(manifest_path(shared))),
+                _ => Ok(None),
+            },
+            |_, _| panic!("unpaired browsers must stay unpaired"),
+        );
+        let updated = manifest_matches(shared, Flavor::Chromium, &binary);
+        std::fs::remove_dir_all(home).unwrap();
+        assert!(updated);
+    }
+
+    #[test]
+    fn windows_startup_publishes_firefox_before_chromium() {
+        let home = temp_home("migration");
+        let binary = home.join("moldavite.exe");
+        let (shared, firefox) = &windows_dirs(&home);
+        write_manifest(shared, Flavor::Firefox, &binary).unwrap();
+        let published = std::cell::Cell::new(false);
+        refresh_windows_manifests(
+            &home,
+            &binary,
+            |label| {
+                Ok(Some(manifest_path(
+                    if label == "Firefox" && published.get() {
+                        firefox
+                    } else {
+                        shared
+                    },
+                )))
+            },
+            |label, dir| {
+                assert_eq!(label, "Firefox");
+                assert_eq!(dir, firefox);
+                assert!(manifest_matches(dir, Flavor::Firefox, &binary));
+                assert!(manifest_matches(shared, Flavor::Firefox, &binary));
+                published.set(true);
+                Ok(())
+            },
+        )
+        .unwrap();
+        assert!(published.get());
+        assert!(manifest_matches(shared, Flavor::Chromium, &binary));
+        assert!(manifest_matches(firefox, Flavor::Firefox, &binary));
+        std::fs::remove_dir_all(home).unwrap();
+    }
+
     #[test]
     fn only_a_paired_firefox_moves_off_the_shared_windows_manifest() {
         let home = temp_home("legacy");
         let binary = home.join("moldavite.exe");
-        let targets = windows_targets(&home);
-        let shared = &targets[0].1;
-        let firefox = &targets[3].1;
+        let (shared, firefox) = &windows_dirs(&home);
         write_manifest(shared, Flavor::Firefox, &binary).unwrap();
-        let refresh = |registered| {
-            refresh_windows_manifest(firefox, Flavor::Firefox, &binary, registered).unwrap()
-        };
-        let legacy = manifest_path(shared);
-        assert!(!refresh(None));
-        assert!(!refresh(Some(&binary)));
-        assert!(refresh(Some(&legacy)));
-        assert!(manifest_matches(firefox, Flavor::Firefox, &binary));
-        assert!(!refresh(Some(&manifest_path(firefox))));
+        for registered in [None, Some(binary.clone()), Some(manifest_path(firefox))] {
+            refresh_windows_manifests(
+                &home,
+                &binary,
+                |label| {
+                    Ok(if label == "Firefox" {
+                        registered.clone()
+                    } else {
+                        None
+                    })
+                },
+                |_, _| panic!("unexpected registration"),
+            )
+            .unwrap();
+            assert!(!manifest_path(firefox).exists());
+        }
         std::fs::remove_dir_all(home).unwrap();
     }
 
