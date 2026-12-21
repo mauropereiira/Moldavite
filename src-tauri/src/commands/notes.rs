@@ -1250,12 +1250,10 @@ fn rewrite_inbound_links_in_roots(
     }
     // Another note still answers to the old name, so a link naming it may mean
     // that note, and rewriting it would repoint links the rename never owned.
+    index.rename_note(old, new, &frontmatter::parse_note(content).body);
     if name_owners > 0 {
-        index.remove_note(old);
-        index.update_note(new, content);
         return;
     }
-    index.rename_note(old, new, content);
     for root in roots {
         if !root.exists() {
             continue;
@@ -1562,6 +1560,48 @@ pub(crate) fn fix_note_permissions() -> Result<u32, String> {
 mod tests {
     use super::*;
     use std::path::PathBuf;
+
+    #[test]
+    fn safety_rename_moves_only_rewritten_backlinks() {
+        let tmp = TempDir::new("rename-code");
+        let notes = tmp.path().join("notes");
+        fs::create_dir_all(&notes).unwrap();
+        let index = Arc::new(BacklinksIndex::new());
+        let resolve = &crate::wiki::note_name_to_filename;
+        for (name, body) in [
+            ("code.md", "`[[plan]]`"),
+            ("prose.md", "[[plan]]"),
+            ("plan.md", "[[target]]"),
+        ] {
+            fs::write(notes.join(name), body).unwrap();
+            index.update_note_with(&format!("notes/{name}"), body, resolve);
+        }
+        rename_note_in(&notes, "plan.md", "cost.md", false, false).unwrap();
+        rewrite_inbound_links_in_roots(
+            std::slice::from_ref(&notes),
+            "notes/plan.md",
+            "notes/cost.md",
+            "[[target]]",
+            &index,
+            Some(resolve),
+        );
+        assert_eq!(
+            fs::read_to_string(notes.join("code.md")).unwrap(),
+            "`[[plan]]`"
+        );
+        assert_eq!(
+            fs::read_to_string(notes.join("prose.md")).unwrap(),
+            "[[cost]]"
+        );
+        let incoming = index.get("cost.md", "cost");
+        assert_eq!(incoming.len(), 1);
+        assert_eq!(incoming[0].from_path, "notes/prose.md");
+        assert_eq!(index.get("plan.md", "plan")[0].from_path, "notes/code.md");
+        assert_eq!(
+            index.get("target.md", "target")[0].from_path,
+            "notes/cost.md"
+        );
+    }
 
     #[test]
     fn safety_shared_name_keeps_incoming_backlinks() {

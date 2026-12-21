@@ -293,28 +293,6 @@ impl BacklinksIndex {
 
     /// `old` and `new` are Forge-relative paths.
     pub(crate) fn rename_note(&self, old: &str, new: &str, new_content: &str) {
-        {
-            let mut state = match self.inner.write() {
-                Ok(g) => g,
-                Err(poisoned) => {
-                    log::warn!("backlinks index lock poisoned during rename; recovering");
-                    poisoned.into_inner()
-                }
-            };
-            if let Some(entries) = state.by_target.remove(leaf(old)) {
-                for entry in &entries {
-                    if let Some(keys) = state.outbound.get_mut(&entry.from_path) {
-                        keys.remove(leaf(old));
-                        keys.insert(leaf(new).to_string());
-                    }
-                }
-                state
-                    .by_target
-                    .entry(leaf(new).to_string())
-                    .or_default()
-                    .extend(entries);
-            }
-        }
         self.remove_note(old);
         self.update_note(new, new_content);
     }
@@ -598,17 +576,15 @@ mod tests {
     }
 
     #[test]
-    fn rename_note_rekeys_incoming_and_outgoing() {
+    fn rename_note_leaves_incoming_links_until_the_source_changes() {
         let idx = BacklinksIndex::new();
-        // `a.md` is linked to by `b.md`.
-        idx.update_note_with("b.md", "# B\n[[a]]", &slug_resolver);
-        assert_eq!(idx.get("a.md", "a").len(), 1);
-
-        // Rename a.md -> renamed.md. b.md still has [[a]] so by_target key `a.md`
-        // gets re-keyed to `renamed.md`.
+        idx.update_note_with("b.md", "[[a]]", &slug_resolver);
         idx.rename_note("a.md", "renamed.md", "# Renamed\n");
+        assert!(idx.get("renamed.md", "renamed").is_empty());
+        assert_eq!(idx.get("a.md", "a").len(), 1);
+        idx.update_note_with("b.md", "[[renamed]]", &slug_resolver);
+        assert!(idx.get("a.md", "a").is_empty());
         assert_eq!(idx.get("renamed.md", "renamed").len(), 1);
-        assert_eq!(idx.get("a.md", "a").len(), 1); // stem key __stem__:a still has b.md's entry
     }
 
     #[test]
@@ -793,12 +769,6 @@ mod tests {
         }
 
         fn rename(&mut self, old: &str, new: &str, content: &str, resolver: &Resolver) {
-            if let Some(entries) = self.by_target.remove(leaf(old)) {
-                self.by_target
-                    .entry(leaf(new).to_string())
-                    .or_default()
-                    .extend(entries);
-            }
             self.remove(old);
             self.update(new, content, resolver);
         }
