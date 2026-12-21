@@ -137,6 +137,37 @@ describe('useNotes external-write bases', () => {
     expect(getLastPersistedMarkdown(daily.name, true, false)).toBe('editor base');
   });
 
+  it('holds the debounced write while the conflict dialog is open, then saves on Keep my version', async () => {
+    const note: Note = {
+      id: 'notes/synced.md',
+      title: 'synced',
+      content: '<p>saved</p>',
+      createdAt: new Date(0),
+      updatedAt: new Date(0),
+      isDaily: false,
+      isWeekly: false,
+    };
+    useNoteStore.setState({ notes: [], openTabs: [note], activeTabId: note.id, currentNote: note });
+    autoSaveTiming.delayMs = 10;
+    const hook = renderHook(() => useAutoSave());
+    const writes = () => invokeMock.mock.calls.filter(([command]) => command === 'write_note');
+
+    act(() => {
+      useNoteStore.getState().updateNoteContent('<p>my unsaved words</p>', note.id);
+      useNoteStore.getState().markExternallyChanged(note.id);
+    });
+    await new Promise((resolve) => setTimeout(resolve, 80));
+
+    expect(writes()).toHaveLength(0);
+    expect(getPendingAutosaveNoteId()).toBe(note.id);
+
+    await act(() => flushPendingAutosave());
+    hook.unmount();
+
+    expect(writes()).toHaveLength(1);
+    expect(writes()[0][1]).toMatchObject({ filename: 'synced.md' });
+  });
+
   it('keeps a failed autosave pending and aborts a Forge switch', async () => {
     const consoleError = vi.spyOn(console, 'error').mockImplementation(() => {});
     const note: Note = {

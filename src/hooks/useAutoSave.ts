@@ -285,10 +285,13 @@ export function useAutoSave() {
       pendingRef.current = note;
       timeoutRef.current = setTimeout(() => {
         timeoutRef.current = null;
+        // The conflict dialog promises these edits are unsaved until the user
+        // chooses; the write stays owed for Keep my version, leaving or closing.
+        if (getState().externallyChanged.has(note.id)) return;
         void persistNote(note).catch(() => {});
       }, autoSaveTiming.delayMs);
     },
-    [persistNote]
+    [persistNote, getState]
   );
 
   const beginPathChange = useCallback((noteId: string) => {

@@ -13,7 +13,7 @@ import {
 import { IconRailTrash } from './IconRailTrash';
 import { captureImpactOrigin } from '@/lib/impactOrigin';
 import { flushPendingAutosave } from '@/lib/autosaveFlush';
-import { formatShortcut } from '@/lib/shortcuts';
+import { CURRENT_PLATFORM, formatShortcut } from '@/lib/shortcuts';
 import { isMobilePlatform } from '@/lib/platform';
 import { holdKeyboard } from '@/lib/noteTitleFocus';
 
@@ -65,7 +65,14 @@ const iconProps = { size: 18, strokeWidth: 1.25, 'aria-hidden': true } as const;
 export function IconRail({ side = 'left' }: { side?: IconRailSide }) {
   const mobile = isMobilePlatform();
   /** A phone has no keyboard shortcuts to announce. */
-  const spoken = (name: string, shortcut: string) => (mobile ? name : `${name} (${shortcut})`);
+  const spoken = (name: string, shortcut: string) => {
+    if (mobile) return name;
+    const keys =
+      CURRENT_PLATFORM === 'macos'
+        ? shortcut
+        : shortcut.replace('Command', 'Ctrl').replace('Option', 'Alt');
+    return `${name} (${keys})`;
+  };
   const indexMode = useSettingsStore((state) => state.indexMode);
   const agendaMode = useSettingsStore((state) => state.agendaMode);
   const isSettingsOpen = useSettingsStore((state) => state.isSettingsOpen);

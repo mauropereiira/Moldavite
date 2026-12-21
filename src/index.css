@@ -4000,7 +4000,6 @@ button[aria-expanded='true'] .wn-caret {
   --index: 0;
   animation: list-item-in var(--dur-base) var(--ease-standard) both;
   animation-delay: calc(var(--index) * var(--stagger-step));
-  opacity: 0;
 }
 
 @keyframes event-fade-in {
@@ -4018,7 +4017,6 @@ button[aria-expanded='true'] .wn-caret {
   --index: 0;
   animation: event-fade-in var(--dur-base) var(--ease-standard) both;
   animation-delay: calc(var(--index) * var(--stagger-step));
-  opacity: 0;
 }
 
 .event-hover-lift {
