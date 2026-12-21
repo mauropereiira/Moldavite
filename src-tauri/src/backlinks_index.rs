@@ -178,7 +178,7 @@ impl BacklinksIndex {
         last_failure: &mut Option<Instant>,
         notes_dir: impl FnOnce() -> Result<PathBuf, String>,
     ) {
-        let mut files: Vec<(String, String)> = Vec::new();
+        let mut files = Vec::new();
 
         let root = match notes_dir() {
             Ok(root) => root,
@@ -188,9 +188,9 @@ impl BacklinksIndex {
                 return;
             }
         };
-        collect_md_files_flat(&root.join("daily"), "daily", &mut files);
-        collect_md_files_flat(&root.join("weekly"), "weekly", &mut files);
-        collect_md_files_recursive(&root.join("notes"), "notes", &mut files);
+        collect_md_files(&root.join("daily"), "daily", false, &mut files);
+        collect_md_files(&root.join("weekly"), "weekly", false, &mut files);
+        collect_md_files(&root.join("notes"), "notes", true, &mut files);
 
         {
             let mut state = match self.inner.write() {
@@ -207,8 +207,19 @@ impl BacklinksIndex {
         // Resolved against the root found above: `default_resolver` reads
         // config.json twice per link.
         let resolver = move |name: &str| resolve_in(&root, name);
-        for (path, content) in files {
-            self.update_note_with(&path, &content, &resolver);
+        for (relative, path) in files {
+            if crate::commands::notes::has_locked_sibling(&path)
+                || !crate::cloud_forge::has_local_bytes(&path)
+            {
+                continue;
+            }
+            match fs::read_to_string(&path) {
+                Ok(content) => {
+                    let body = crate::frontmatter::parse_note(&content).body;
+                    self.update_note_with(&relative, &body, &resolver);
+                }
+                Err(err) => log::warn!("backlinks index: failed to read {:?}: {}", path, err),
+            }
         }
 
         *last_failure = None;
@@ -428,8 +439,8 @@ fn remove_source(state: &mut State, from_path: &str) {
     }
 }
 
-fn collect_md_files_flat(dir: &Path, rel_dir: &str, out: &mut Vec<(String, String)>) {
-    if !dir.exists() {
+fn collect_md_files(dir: &Path, rel_dir: &str, recursive: bool, out: &mut Vec<(String, PathBuf)>) {
+    if !fs::symlink_metadata(dir).is_ok_and(|m| m.is_dir()) {
         return;
     }
     let entries = match fs::read_dir(dir) {
@@ -441,78 +452,16 @@ fn collect_md_files_flat(dir: &Path, rel_dir: &str, out: &mut Vec<(String, Strin
     };
     for entry in entries.flatten() {
         let path = entry.path();
-        if fs::symlink_metadata(&path)
-            .map(|m| m.file_type().is_symlink())
-            .unwrap_or(true)
-        {
-            continue;
-        }
-        if !path.is_file()
-            || path.extension().and_then(|s| s.to_str()) != Some("md")
-            || crate::cloud_forge::is_evicted(&path)
-        {
-            continue;
-        }
-        let Some(filename) = path
-            .file_name()
-            .and_then(|s| s.to_str())
-            .map(|s| s.to_string())
-        else {
+        let Some(name) = path.file_name().and_then(|s| s.to_str()) else {
             continue;
         };
-        match fs::read_to_string(&path) {
-            Ok(content) => {
-                let body = crate::frontmatter::parse_note(&content).body;
-                out.push((format!("{rel_dir}/{filename}"), body));
-            }
-            Err(err) => log::warn!("backlinks index: failed to read {:?}: {}", path, err),
-        }
-    }
-}
-
-fn collect_md_files_recursive(dir: &Path, rel_dir: &str, out: &mut Vec<(String, String)>) {
-    if !dir.exists() {
-        return;
-    }
-    let entries = match fs::read_dir(dir) {
-        Ok(e) => e,
-        Err(err) => {
-            log::warn!("backlinks index: failed to read {:?}: {}", dir, err);
-            return;
-        }
-    };
-    for entry in entries.flatten() {
-        let path = entry.path();
-        if fs::symlink_metadata(&path)
-            .map(|m| m.file_type().is_symlink())
-            .unwrap_or(false)
-        {
+        let Ok(kind) = entry.file_type() else {
             continue;
-        }
-        if path.is_dir() {
-            let name = path.file_name().and_then(|s| s.to_str()).unwrap_or("");
-            if name.starts_with('.') {
-                continue;
-            }
-            collect_md_files_recursive(&path, &format!("{rel_dir}/{name}"), out);
-        } else if path.is_file()
-            && path.extension().and_then(|s| s.to_str()) == Some("md")
-            && !crate::cloud_forge::is_evicted(&path)
-        {
-            let Some(filename) = path
-                .file_name()
-                .and_then(|s| s.to_str())
-                .map(|s| s.to_string())
-            else {
-                continue;
-            };
-            match fs::read_to_string(&path) {
-                Ok(content) => {
-                    let body = crate::frontmatter::parse_note(&content).body;
-                    out.push((format!("{rel_dir}/{filename}"), body));
-                }
-                Err(err) => log::warn!("backlinks index: failed to read {:?}: {}", path, err),
-            }
+        };
+        if recursive && kind.is_dir() && !name.starts_with('.') {
+            collect_md_files(&path, &format!("{rel_dir}/{name}"), true, out);
+        } else if kind.is_file() && path.extension().is_some_and(|ext| ext == "md") {
+            out.push((format!("{rel_dir}/{name}"), path));
         }
     }
 }
@@ -520,6 +469,34 @@ fn collect_md_files_recursive(dir: &Path, rel_dir: &str, out: &mut Vec<(String, 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn safety_backlinks_collects_paths_without_bodies() {
+        let root = std::env::temp_dir().join(format!("moldavite-paths-{}", rand::random::<u64>()));
+        fs::create_dir_all(&root).unwrap();
+        fs::write(root.join("plan.md"), "unlinked prose [[target]]").unwrap();
+        let mut files = Vec::new();
+        collect_md_files(&root, "daily", false, &mut files);
+        collect_md_files(&root, "notes", true, &mut files);
+        fs::remove_dir_all(&root).unwrap();
+        assert_eq!(files.len(), 2);
+        assert!(files.iter().all(|(_, path)| *path == root.join("plan.md")));
+    }
+
+    #[test]
+    fn safety_rebuild_omits_interrupted_locks() {
+        let root = std::env::temp_dir().join(format!("moldavite-twins-{}", rand::random::<u64>()));
+        for dir in ["daily", "weekly", "notes/Projects"] {
+            let folder = root.join(dir);
+            fs::create_dir_all(&folder).unwrap();
+            fs::write(folder.join("plan.md"), "private [[target]]").unwrap();
+            fs::write(folder.join("plan.md.locked"), "locked").unwrap();
+        }
+        let index = BacklinksIndex::new();
+        index.rebuild_from(|| Ok(root.clone()));
+        fs::remove_dir_all(root).unwrap();
+        assert!(index.get("target.md", "target").is_empty());
+    }
 
     /// Test resolver that slugifies using the same rule as `note_name_to_filename`.
     fn slug_resolver(name: &str) -> String {
@@ -679,7 +656,7 @@ mod tests {
         fs::write(daily.join("2026-01-02.md"), "# Real\n").unwrap();
 
         let mut files = Vec::new();
-        collect_md_files_flat(&daily, "daily", &mut files);
+        collect_md_files(&daily, "daily", false, &mut files);
 
         let names: Vec<&str> = files.iter().map(|(name, _)| name.as_str()).collect();
         assert_eq!(names, ["daily/2026-01-02.md"]);
@@ -966,16 +943,21 @@ mod tests {
             idx.rebuild_from(|| Ok(root.clone()));
 
             let mut files = Vec::new();
-            collect_md_files_flat(&root.join("daily"), "daily", &mut files);
-            collect_md_files_flat(&root.join("weekly"), "weekly", &mut files);
-            collect_md_files_recursive(&root.join("notes"), "notes", &mut files);
+            collect_md_files(&root.join("daily"), "daily", false, &mut files);
+            collect_md_files(&root.join("weekly"), "weekly", false, &mut files);
+            collect_md_files(&root.join("notes"), "notes", true, &mut files);
             let resolver = {
                 let root = root.clone();
                 move |name: &str| old_resolver(&root, name)
             };
             let mut old = OldIndex::default();
-            for (path, content) in &files {
-                old.update(path, content, &resolver);
+            for (relative, path) in &files {
+                let content = fs::read_to_string(path).unwrap();
+                old.update(
+                    relative,
+                    &crate::frontmatter::parse_note(&content).body,
+                    &resolver,
+                );
             }
 
             assert!(!old.by_target.is_empty());

@@ -104,6 +104,7 @@ pub(crate) fn ensure_active_forge() -> Result<PathBuf, String> {
 pub(crate) fn list_forges() -> Result<Vec<ForgeInfo>, String> {
     let root = get_forges_root();
     let active = get_active_forge_name();
+    let synced = read_config().active_synced_forge;
     let mut out: Vec<ForgeInfo> = Vec::new();
 
     if root.exists() {
@@ -128,7 +129,7 @@ pub(crate) fn list_forges() -> Result<Vec<ForgeInfo>, String> {
                 is_synced: false,
                 name: name.to_string(),
                 path: path.to_string_lossy().to_string(),
-                is_active: !read_config().active_synced_forge && name == active,
+                is_active: !synced && same_forge(&root, name, &active),
             });
         }
     }
@@ -141,7 +142,7 @@ pub(crate) fn list_forges() -> Result<Vec<ForgeInfo>, String> {
         path: crate::cloud_forge::root()
             .map(|path| path.to_string_lossy().into_owned())
             .unwrap_or_default(),
-        is_active: read_config().active_synced_forge,
+        is_active: synced,
     });
     Ok(out)
 }
@@ -275,23 +276,24 @@ pub(crate) fn rename_forge(
     if !is_valid_forge_name(&old_name) || !is_valid_forge_name(&new_name) {
         return Err("Invalid Forge name".to_string());
     }
+    let root = get_forges_root();
+    let was_active = same_forge(&root, &old_name, &get_active_forge_name());
     if old_name == new_name {
-        let root = get_forges_root();
         let path = root.join(&old_name);
         return Ok(ForgeInfo {
             id: old_name.clone(),
             is_synced: false,
             name: old_name,
             path: path.to_string_lossy().to_string(),
-            is_active: !read_config().active_synced_forge && get_active_forge_name() == new_name,
+            is_active: !read_config().active_synced_forge && was_active,
         });
     }
-    let to = rename_forge_dir(&get_forges_root(), &old_name, &new_name)?;
+    let to = rename_forge_dir(&root, &old_name, &new_name)?;
 
     // If the renamed Forge was active, update the config so it stays active
     // under the new name.
     let mut cfg = read_config();
-    if cfg.active_forge.as_deref() == Some(old_name.as_str()) {
+    if was_active {
         cfg.active_forge = Some(new_name.clone());
         write_config(&cfg)?;
         if !cfg.active_synced_forge {
@@ -309,8 +311,7 @@ pub(crate) fn rename_forge(
         is_synced: false,
         name: new_name.clone(),
         path: to.to_string_lossy().to_string(),
-        is_active: !read_config().active_synced_forge
-            && read_config().active_forge.as_deref() == Some(new_name.as_str()),
+        is_active: !cfg.active_synced_forge && was_active,
     })
 }
 
@@ -337,10 +338,10 @@ pub(crate) fn delete_forge(name: String) -> Result<(), String> {
     if !is_valid_forge_name(&name) {
         return Err("Invalid Forge name".to_string());
     }
-    if !read_config().active_synced_forge && get_active_forge_name() == name {
-        return Err("Cannot delete the active Forge — switch first".to_string());
-    }
     let root = get_forges_root();
+    if !read_config().active_synced_forge && same_forge(&root, &name, &get_active_forge_name()) {
+        return Err("Switch to another Forge before deleting the active Forge.".to_string());
+    }
     let path = root.join(&name);
     if !path.is_dir() {
         return Err(format!("Forge \"{}\" does not exist", name));
@@ -682,13 +683,25 @@ pub(crate) fn set_forges_root(
     Ok(canonical.to_string_lossy().to_string())
 }
 
+fn same_forge(root: &Path, a: &str, b: &str) -> bool {
+    a == b || crate::persist::same_file(&root.join(a), &root.join(b))
+}
+
 /// Keeping a name with no Forge under `root` would scaffold an empty Forge there.
 fn active_forge_under(root: &Path, current: &str) -> String {
-    if is_valid_forge_name(current) && looks_like_forge(&root.join(current)) {
-        current.to_string()
+    let name = if is_valid_forge_name(current) && looks_like_forge(&root.join(current)) {
+        current
     } else {
-        DEFAULT_FORGE_NAME.to_string()
-    }
+        DEFAULT_FORGE_NAME
+    };
+    let Ok(entries) = fs::read_dir(root) else {
+        return name.to_string();
+    };
+    entries
+        .flatten()
+        .filter_map(|entry| entry.file_name().into_string().ok())
+        .find(|candidate| same_forge(root, candidate, name))
+        .unwrap_or_else(|| name.to_string())
 }
 
 #[tauri::command]
@@ -699,6 +712,20 @@ pub(crate) fn get_forges_root_path() -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn safety_active_forge_uses_directory_spelling() {
+        let root = temp_root("active-case");
+        scaffold_forge(&root.join("work")).unwrap();
+        let insensitive = root.join("Work").is_dir();
+        if !insensitive {
+            scaffold_forge(&root.join("Work")).unwrap();
+        }
+        let active = active_forge_under(&root, "Work");
+        assert_eq!(same_forge(&root, "Work", "work"), insensitive);
+        fs::remove_dir_all(root).unwrap();
+        assert_eq!(active, if insensitive { "work" } else { "Work" });
+    }
 
     #[test]
     fn valid_forge_names() {
