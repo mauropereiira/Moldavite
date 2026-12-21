@@ -107,6 +107,7 @@ fn create_folder_in(standalone_dir: &Path, path: &str) -> Result<(), String> {
                     if !path_is_strict {
                         validate_new_folder_name(name)?;
                     }
+                    #[cfg_attr(not(unix), allow(unused_mut))]
                     let mut builder = fs::DirBuilder::new();
                     #[cfg(unix)]
                     std::os::unix::fs::DirBuilderExt::mode(&mut builder, 0o700);

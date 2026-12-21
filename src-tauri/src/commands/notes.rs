@@ -4034,11 +4034,21 @@ mod tests {
 
     #[test]
     fn existing_and_new_note_names_use_different_validation_contracts() {
-        for legacy in ["Q3: Roadmap.md", "Reports..md"] {
-            assert!(is_valid_existing_note_ref(legacy, false, false));
-            assert!(!is_valid_new_note_ref(Path::new("."), legacy, false, false));
+        // A colon can't be in a Windows file name, and NTFS would read it as a
+        // stream of another file, so only other systems have such legacy notes.
+        let legacy: &[&str] = if cfg!(windows) {
+            &["Reports..md"]
+        } else {
+            &["Q3: Roadmap.md", "Reports..md"]
+        };
+        for name in legacy {
+            assert!(is_valid_existing_note_ref(name, false, false));
+            assert!(!is_valid_new_note_ref(Path::new("."), name, false, false));
         }
-        assert!(is_valid_existing_note_ref("Q3: Roadmap.md", false, false));
+        assert_eq!(
+            is_valid_existing_note_ref("Q3: Roadmap.md", false, false),
+            !cfg!(windows)
+        );
     }
 
     #[cfg(unix)]
