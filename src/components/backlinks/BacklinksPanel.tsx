@@ -51,10 +51,12 @@ export function BacklinksPanel() {
     return currentNote.id;
   }, [currentNote]);
 
-  // Toggling isSaving gives us a natural "after every save" refresh trigger.
+  // Toggling isSaving gives us a natural "after every save" refresh trigger,
+  // and a reloaded note list one for changes made outside the app.
   // We rely on the hook's internal debounce (500ms) to coalesce bursts.
   const refreshKey = `${filename ?? ''}:${isSaving ? '1' : '0'}`;
-  const { backlinks: indexed, loading } = useBacklinks(filename, refreshKey);
+  const backlinksKey = useMemo(() => ({ refreshKey, notes }), [refreshKey, notes]);
+  const { backlinks: indexed, loading } = useBacklinks(filename, backlinksKey);
   const backlinks = useMemo(() => {
     if (!indexed.length) return indexed;
     const readable = new Set(notes.filter((note) => !note.isLocked).map((note) => note.path));

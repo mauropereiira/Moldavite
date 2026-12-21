@@ -1,9 +1,9 @@
-import { useEffect, useRef, useState } from 'react';
-import { useFocusTrap } from '@/hooks/useFocusTrap';
+import { useState } from 'react';
 import { getNoteTitleError, MAX_NOTE_TITLE_LENGTH } from '@/lib/validation';
 import type { NoteFile } from '@/types';
 import { DotLoader } from './DotLoader';
 import { CloseButton } from './CloseButton';
+import { DialogSurface } from './DialogSurface';
 
 interface RenameNoteModalProps {
   note: NoteFile;
@@ -16,20 +16,6 @@ export function RenameNoteModal({ note, onRename, onClose }: RenameNoteModalProp
   const [title, setTitle] = useState(() => note.name.replace(/\.md$/, ''));
   const [error, setError] = useState<string | null>(null);
   const [isRenaming, setIsRenaming] = useState(false);
-  const dialogRef = useRef<HTMLDivElement>(null);
-  useFocusTrap(dialogRef, true);
-
-  useEffect(() => {
-    const handleKeyDown = (event: KeyboardEvent) => {
-      if (event.key === 'Escape' && !isRenaming) {
-        event.stopPropagation();
-        onClose();
-      }
-    };
-    window.addEventListener('keydown', handleKeyDown);
-    return () => window.removeEventListener('keydown', handleKeyDown);
-  }, [isRenaming, onClose]);
-
   const handleSubmit = async (event: React.FormEvent) => {
     event.preventDefault();
     const validationError = getNoteTitleError(title);
@@ -55,11 +41,9 @@ export function RenameNoteModal({ note, onRename, onClose }: RenameNoteModalProp
       className="fixed inset-0 modal-backdrop-dark flex items-center justify-center z-[10000] modal-backdrop-enter"
       onClick={(event) => event.target === event.currentTarget && !isRenaming && onClose()}
     >
-      <div
-        ref={dialogRef}
-        role="dialog"
-        aria-modal="true"
+      <DialogSurface
         aria-labelledby="rename-note-title"
+        onEscape={isRenaming ? undefined : onClose}
         className="modal-elevated modal-content-enter p-6 max-w-sm mx-4 w-full"
         style={{ borderRadius: 'var(--radius-md)' }}
         onClick={(event) => event.stopPropagation()}
@@ -127,7 +111,7 @@ export function RenameNoteModal({ note, onRename, onClose }: RenameNoteModalProp
             </button>
           </div>
         </form>
-      </div>
+      </DialogSurface>
     </div>
   );
 }

@@ -123,6 +123,7 @@ export function NoteColorPicker({
                   key={color.id}
                   onClick={() => {
                     onColorChange(color.id);
+                    buttonRef.current?.focus();
                     setIsOpen(false);
                     closeMenus?.();
                   }}

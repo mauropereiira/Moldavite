@@ -690,6 +690,30 @@ describe('Editor content synchronization', () => {
     expect(tiptapHarness.setTextSelectionCalls).toContainEqual([{ from: 3, to: 7 }]);
   });
 
+  it('keeps the same editor DOM, never blurring, when a note is renamed under the reader', async () => {
+    const currentNote = note('notes/first.md', '<p>abcdefghi</p>');
+    const { editor } = await renderEditor(currentNote);
+    await waitFor(() => expect(editor.getHTML()).toBe('<p>abcdefghi</p>'));
+    const editable = document.querySelector('[contenteditable="true"]');
+    const wrapper = editable?.closest('.note-switch-enter');
+    expect(wrapper).toBeInstanceOf(HTMLElement);
+    editor.commands.focus();
+    await waitFor(() => expect(editor.isFocused).toBe(true));
+    tiptapHarness.blurCallCount = 0;
+
+    act(() => {
+      useNoteStore.getState().renameNoteReferences(currentNote.id, 'notes/renamed.md', 'renamed');
+    });
+
+    await waitFor(() =>
+      expect(useNoteStore.getState().currentNote?.readdressedFrom).toBeUndefined()
+    );
+    expect(document.querySelector('[contenteditable="true"]')?.closest('.note-switch-enter')).toBe(
+      wrapper
+    );
+    expect(tiptapHarness.blurCallCount).toBe(0);
+  });
+
   it('resets scroll and does not carry selection to a different note', async () => {
     const firstNote = note('notes/first.md', '<p>abcdefghi</p>');
     const secondNote = note('notes/second.md', '<p>second</p>');

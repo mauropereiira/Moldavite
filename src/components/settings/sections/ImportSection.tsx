@@ -1,7 +1,7 @@
 /** Settings, Data, Import from Obsidian: one-time, read-only Obsidian vault COPY import wizard. */
 
 import { useEffect, useRef } from 'react';
-import { open } from '@tauri-apps/plugin-dialog';
+import { open } from '@/lib/nativeDialog';
 import { AlertTriangle, CheckCircle2, FolderOpen } from 'lucide-react';
 import { useFocusTrap } from '@/hooks/useFocusTrap';
 import { useForgeStore } from '@/stores/forgeStore';

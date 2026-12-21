@@ -26,6 +26,18 @@ describe('NoteHeader', () => {
     vi.restoreAllMocks();
   });
 
+  // `ch` is measured in the element's own font, so the shared measure only
+  // lines the title up with the body when both are set in the body's font.
+  it('measures its width in the note body font, so the title lines up with the text', () => {
+    render(<NoteHeader note={note()} />);
+
+    // jsdom 31 resolves var() in computed styles, so read the inline style.
+    const { style } = screen.getByRole('banner');
+    expect(style.maxWidth).toBe('var(--editor-measure)');
+    expect(style.fontFamily).toBe('var(--editor-font-family)');
+    expect(style.fontSize).toBe('var(--editor-font-size)');
+  });
+
   it('does not rename when switching apps blurs a half-typed title', async () => {
     const onRename = vi.fn().mockResolvedValue(undefined);
     render(<NoteHeader note={note()} onRename={onRename} />);

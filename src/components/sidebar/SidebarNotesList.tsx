@@ -92,22 +92,12 @@ export function SidebarNotesList({
           <button
             onClick={onSortToggle}
             className="transition-colors"
-            style={{ color: 'var(--text-muted)' }}
-            onMouseEnter={(e) => (e.currentTarget.style.color = 'var(--text-primary)')}
-            onMouseLeave={(e) => (e.currentTarget.style.color = 'var(--text-muted)')}
             aria-label={`Sort: ${SORT_LABELS[sortOption]}`}
             title={`Switch to ${SORT_LABELS[nextSortToggle(sortOption)]}`}
           >
             {SORT_LABELS[sortOption]}
           </button>
-          <button
-            onClick={onNewNote}
-            className="transition-colors"
-            style={{ color: 'var(--text-muted)' }}
-            onMouseEnter={(e) => (e.currentTarget.style.color = 'var(--text-primary)')}
-            onMouseLeave={(e) => (e.currentTarget.style.color = 'var(--text-muted)')}
-            title="New note"
-          >
+          <button onClick={onNewNote} className="transition-colors" title="New note">
             New
           </button>
         </div>

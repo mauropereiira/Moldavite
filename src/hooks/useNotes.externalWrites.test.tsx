@@ -233,6 +233,135 @@ describe('useNotes external-write bases', () => {
     expect(getPendingAutosaveNoteId()).toBeNull();
   });
 
+  it('carries an edit already pending when the move began to the new address only', async () => {
+    const note: Note = {
+      id: 'notes/Old.md',
+      title: 'Old',
+      content: '<p>saved body</p>',
+      createdAt: new Date(0),
+      updatedAt: new Date(0),
+      isDaily: false,
+      isWeekly: false,
+    };
+    invokeMock.mockImplementation(async (command: string) => {
+      if (command === 'write_note') return { contentHash: 'moved-write', conflictCopy: null };
+      return undefined;
+    });
+    const hook = renderHook(() => useAutoSave());
+    act(() => {
+      useNoteStore.setState({
+        notes: [],
+        openTabs: [note],
+        activeTabId: note.id,
+        currentNote: note,
+      });
+    });
+    act(() => {
+      useNoteStore.getState().updateNoteContent('<p>typed before the rename</p>', note.id);
+    });
+    await waitFor(() => expect(getPendingAutosaveNoteId()).toBe(note.id));
+
+    beginAutosavePathChange(note.id);
+    act(() => useNoteStore.getState().renameNoteReferences(note.id, 'notes/New.md', 'New'));
+    await act(() => commitAutosavePathChange(note.id, 'notes/New.md'));
+    await act(() => flushPendingAutosave());
+    hook.unmount();
+
+    const writes = invokeMock.mock.calls.filter(([command]) => command === 'write_note');
+    expect(writes.map(([, args]) => (args as { filename: string }).filename)).toEqual(['New.md']);
+    expect(writes[0][1]).toMatchObject({ content: 'typed before the rename' });
+    expect(getPendingAutosaveNoteId()).toBeNull();
+  });
+
+  it('follows a note renamed away before its owed edit saved, and saves the edit there', async () => {
+    const note: Note = {
+      id: 'notes/Old.md',
+      title: 'Old',
+      content: '<p>saved body</p>',
+      createdAt: new Date(0),
+      updatedAt: new Date(0),
+      isDaily: false,
+      isWeekly: false,
+    };
+    invokeMock.mockImplementation(async (command: string, args?: { filename?: string }) => {
+      if (command === 'write_note') {
+        if (args?.filename === 'Old.md') throw new Error('Note moved to: Trips/New.md');
+        return { contentHash: 'moved-write', conflictCopy: null };
+      }
+      return undefined;
+    });
+    const hook = renderHook(() => useAutoSave());
+    act(() => {
+      useNoteStore.setState({
+        notes: [],
+        openTabs: [note],
+        activeTabId: note.id,
+        currentNote: note,
+      });
+    });
+    act(() => {
+      useNoteStore.getState().updateNoteContent('<p>typed as it moved</p>', note.id);
+    });
+    await waitFor(() => expect(getPendingAutosaveNoteId()).toBe(note.id));
+
+    await act(() => flushPendingAutosave());
+    await waitFor(() => expect(useNoteStore.getState().currentNote?.id).toBe('notes/Trips/New.md'));
+    hook.unmount();
+
+    const writes = invokeMock.mock.calls
+      .filter(([command]) => command === 'write_note')
+      .map(([, args]) => args as { filename: string; content: string });
+    expect(writes.map((write) => write.filename)).toEqual(['Old.md', 'Trips/New.md']);
+    expect(writes[1].content).toBe('typed as it moved');
+    expect(useNoteStore.getState().currentNote?.content).toBe('<p>typed as it moved</p>');
+    expect(getPendingAutosaveNoteId()).toBeNull();
+  });
+
+  it('saves a closed note’s last edit under the name it was renamed to elsewhere', async () => {
+    const note: Note = {
+      id: 'notes/Old.md',
+      title: 'Old',
+      content: '<p>saved body</p>',
+      createdAt: new Date(0),
+      updatedAt: new Date(0),
+      isDaily: false,
+      isWeekly: false,
+    };
+    invokeMock.mockImplementation(async (command: string, args?: { filename?: string }) => {
+      if (command === 'write_note') {
+        if (args?.filename === 'Old.md') throw new Error('Note moved to: New.md');
+        return { contentHash: 'moved-write', conflictCopy: null };
+      }
+      return undefined;
+    });
+    const hook = renderHook(() => useAutoSave());
+    act(() => {
+      useNoteStore.setState({
+        notes: [],
+        openTabs: [note],
+        activeTabId: note.id,
+        currentNote: note,
+      });
+    });
+    act(() => {
+      useNoteStore.getState().updateNoteContent('<p>last words</p>', note.id);
+    });
+    await waitFor(() => expect(getPendingAutosaveNoteId()).toBe(note.id));
+    act(() => {
+      useNoteStore.setState({ openTabs: [], activeTabId: null, currentNote: null });
+    });
+
+    const writes = () =>
+      invokeMock.mock.calls
+        .filter(([command]) => command === 'write_note')
+        .map(([, args]) => args as { filename: string; content: string });
+    await waitFor(() =>
+      expect(writes().map((write) => write.filename)).toEqual(['Old.md', 'New.md'])
+    );
+    hook.unmount();
+    expect(writes()[1].content).toBe('last words');
+  });
+
   it('keeps the moved edit separate when another note is edited during the move', async () => {
     const moving: Note = {
       id: 'notes/moving-and-switching.md',

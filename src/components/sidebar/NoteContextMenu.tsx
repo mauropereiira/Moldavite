@@ -1,4 +1,4 @@
-import { save } from '@tauri-apps/plugin-dialog';
+import { save } from '@/lib/nativeDialog';
 import { isMobilePlatform, isTabletPlatform } from '@/lib/platform';
 import {
   exportSingleNote,

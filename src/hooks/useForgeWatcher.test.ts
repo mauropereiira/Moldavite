@@ -10,6 +10,7 @@ import {
 import {
   registerAutosaveBaselineReset,
   registerAutosaveFlush,
+  registerAutosavePathChange,
   registerAutosavePendingProbe,
 } from '@/lib/autosaveFlush';
 import { applyCloudChange } from '@/lib/cloudNotes';
@@ -333,6 +334,57 @@ describe('external watcher: missing files and own writes', () => {
     ]);
   });
 
+  function lockedElsewhere() {
+    invokeMock.mockImplementation(async (command: string) => {
+      if (command === 'read_note') return { content: '', color: null, contentHash: 'empty-hash' };
+      if (command === 'list_notes')
+        return [
+          {
+            name: 'Gone.md',
+            path: 'notes/Gone.md',
+            isDaily: false,
+            isWeekly: false,
+            isLocked: true,
+          },
+        ];
+      return undefined;
+    });
+  }
+
+  it('closes an unedited tab whose note was locked on another device instead of blanking it', async () => {
+    await openWithBaseline(markdownToHtml('body'));
+    lockedElsewhere();
+
+    await reconcileExternalNoteChange('notes/Gone.md');
+
+    expect(useNoteStore.getState().openTabs).toHaveLength(0);
+  });
+
+  it('keeps an edited tab whose note was locked on another device and warns', async () => {
+    await openWithBaseline('<p>my edits</p>');
+    lockedElsewhere();
+
+    await reconcileExternalNoteChange('notes/Gone.md');
+
+    expect(useNoteStore.getState().currentNote?.content).toBe('<p>my edits</p>');
+    expect(useToastStore.getState().toasts).toEqual([expect.objectContaining({ type: 'warning' })]);
+  });
+
+  it('leaves a note unlocked for viewing alone when its locked file changes', async () => {
+    const tab = await openWithBaseline('<p>decrypted text</p>');
+    useNoteStore.setState({ unlockedNotes: new Set([tab.id]) });
+    lockedElsewhere();
+    invokeMock.mockClear();
+
+    await reconcileExternalNoteChange('notes/Gone.md');
+
+    const state = useNoteStore.getState();
+    expect(state.currentNote?.content).toBe('<p>decrypted text</p>');
+    expect(state.externallyChanged.has(tab.id)).toBe(false);
+    expect(useToastStore.getState().toasts).toHaveLength(0);
+    expect(invokeMock).not.toHaveBeenCalledWith('read_note', expect.anything());
+  });
+
   it('ignores a change whose body is the one it last read', async () => {
     const tab = await openWithBaseline('<p>my edits</p>');
     invokeMock.mockResolvedValueOnce({ content: 'body', color: null, contentHash: 'gone-hash' });
@@ -341,6 +393,191 @@ describe('external watcher: missing files and own writes', () => {
 
     expect(useNoteStore.getState().externallyChanged.has(tab.id)).toBe(false);
     expect(useToastStore.getState().toasts).toHaveLength(0);
+  });
+});
+
+describe('external watcher: notes renamed elsewhere', () => {
+  const oldTab = (content: string): Note => ({
+    id: 'notes/Old.md',
+    title: 'Old',
+    content,
+    createdAt: new Date(0),
+    updatedAt: new Date(0),
+    isDaily: false,
+    isWeekly: false,
+  });
+  const listed = (path: string) => ({
+    name: path.split('/').pop(),
+    path,
+    isDaily: false,
+    isWeekly: false,
+    isLocked: false,
+  });
+  let pathChanges: string[];
+
+  beforeEach(() => {
+    pathChanges = [];
+    registerAutosavePendingProbe(() => null);
+    registerAutosavePathChange({
+      begin: (id) => pathChanges.push(`begin ${id}`),
+      commit: async (from, to) => {
+        pathChanges.push(`commit ${from} -> ${to}`);
+      },
+      abort: async (id) => {
+        pathChanges.push(`abort ${id}`);
+      },
+    });
+    useForgeStore.setState({ forges: [] });
+  });
+
+  async function open(content: string) {
+    invokeMock.mockResolvedValueOnce({ content: 'body', color: null, contentHash: 'body-hash' });
+    await readNoteWithMeta('Old.md', false, false);
+    const tab = oldTab(content);
+    useNoteStore.setState({
+      notes: [listed('notes/Old.md')] as never,
+      openTabs: [tab],
+      activeTabId: tab.id,
+      currentNote: tab,
+    });
+    return tab;
+  }
+
+  function disk(files: Record<string, string>) {
+    invokeMock.mockImplementation(async (command: string, args?: { filename?: string }) => {
+      if (command === 'read_note') {
+        const body = files[`notes/${args?.filename}`];
+        return body === undefined
+          ? { content: '', color: null, contentHash: 'empty-hash' }
+          : {
+              content: body,
+              color: null,
+              contentHash: body === 'body' ? 'body-hash' : 'other-hash',
+            };
+      }
+      if (command === 'list_notes') return Object.keys(files).map(listed);
+      if (command === 'list_folders') return [];
+      return undefined;
+    });
+  }
+
+  it('follows an unedited note renamed elsewhere, keeping its tab and editor', async () => {
+    await open(markdownToHtml('body'));
+    disk({ 'notes/New.md': 'body' });
+
+    await reconcileExternalNoteChange('notes/Old.md', () => ['notes/New.md']);
+
+    const state = useNoteStore.getState();
+    expect(state.openTabs).toHaveLength(1);
+    expect(state.currentNote).toMatchObject({
+      id: 'notes/New.md',
+      title: 'New',
+      readdressedFrom: 'notes/Old.md',
+      content: markdownToHtml('body'),
+    });
+    expect(getLastPersistedMarkdown('New.md', false, false)).toBe('body');
+    expect(pathChanges).toEqual(['begin notes/Old.md', 'commit notes/Old.md -> notes/New.md']);
+    expect(useToastStore.getState().toasts).toEqual([
+      expect.objectContaining({ type: 'success', message: expect.stringContaining('New') }),
+    ]);
+  });
+
+  it('follows an edited note and hands its unsaved edit to the new name', async () => {
+    await open('<p>my edits</p>');
+    disk({ 'notes/New.md': 'body' });
+
+    await reconcileExternalNoteChange('notes/Old.md', () => ['notes/New.md']);
+
+    const state = useNoteStore.getState();
+    expect(state.currentNote).toMatchObject({ id: 'notes/New.md', content: '<p>my edits</p>' });
+    expect(pathChanges).toEqual(['begin notes/Old.md', 'commit notes/Old.md -> notes/New.md']);
+    expect(state.externallyChanged.size).toBe(0);
+  });
+
+  it('closes an unedited tab when the new file holds different text', async () => {
+    await open(markdownToHtml('body'));
+    disk({ 'notes/New.md': 'something else' });
+
+    await reconcileExternalNoteChange('notes/Old.md', () => ['notes/New.md']);
+
+    expect(useNoteStore.getState().openTabs).toHaveLength(0);
+    expect(pathChanges).toEqual([]);
+  });
+
+  it('keeps an edited tab and warns when the rename cannot be paired', async () => {
+    await open('<p>my edits</p>');
+    disk({ 'notes/New.md': 'something else' });
+
+    await reconcileExternalNoteChange('notes/Old.md', () => ['notes/New.md']);
+
+    expect(useNoteStore.getState().currentNote).toMatchObject({
+      id: 'notes/Old.md',
+      content: '<p>my edits</p>',
+    });
+    expect(useToastStore.getState().toasts).toEqual([expect.objectContaining({ type: 'warning' })]);
+  });
+
+  it('follows a rename whose new name reaches a later watcher batch', async () => {
+    await open(markdownToHtml('body'));
+    disk({ 'notes/New.md': 'body' });
+    const read = invokeMock.getMockImplementation();
+    invokeMock.mockImplementation(async (command: string, args?: Record<string, unknown>) => {
+      if (command === 'find_renamed_note') {
+        return args?.filename === 'Old.md' && args?.contentHash === 'body-hash' ? 'New.md' : null;
+      }
+      return read?.(command, args);
+    });
+
+    await reconcileExternalNoteChange('notes/Old.md', () => []);
+
+    expect(useNoteStore.getState().currentNote).toMatchObject({ id: 'notes/New.md' });
+    expect(pathChanges).toEqual(['begin notes/Old.md', 'commit notes/Old.md -> notes/New.md']);
+  });
+
+  it('pairs nothing when two new notes hold the same text', async () => {
+    await open(markdownToHtml('body'));
+    disk({ 'notes/New.md': 'body', 'notes/Copy.md': 'body' });
+
+    await reconcileExternalNoteChange('notes/Old.md', () => ['notes/New.md', 'notes/Copy.md']);
+
+    expect(useNoteStore.getState().openTabs).toHaveLength(0);
+  });
+
+  it('pairs a vanished note with a new one from the same watcher batch only', async () => {
+    await open(markdownToHtml('body'));
+    disk({ 'notes/New.md': 'body', 'notes/Older.md': 'body' });
+    useNoteStore.setState({
+      notes: [listed('notes/Old.md'), listed('notes/Older.md')] as never,
+    });
+    const { unmount } = renderHook(() => useForgeWatcher());
+    await waitFor(() => expect(eventHandlers.has('forge:changed')).toBe(true));
+    const fire = (relPath: string, batch: number) =>
+      eventHandlers.get('forge:changed')?.({ payload: { kind: 'modified', relPath, batch } });
+
+    fire('notes/Older.md', 3);
+    fire('notes/New.md', 4);
+    fire('notes/Old.md', 4);
+
+    await waitFor(() => expect(useNoteStore.getState().currentNote?.id).toBe('notes/New.md'));
+    unmount();
+  });
+
+  it('follows a rename found when the app returns on a phone', async () => {
+    const agent = Object.getOwnPropertyDescriptor(window.navigator, 'userAgent');
+    Object.defineProperty(window.navigator, 'userAgent', { value: 'iPhone', configurable: true });
+    await open(markdownToHtml('body'));
+    disk({ 'notes/New.md': 'body' });
+    const { unmount } = renderHook(() => useForgeWatcher());
+    await waitFor(() => expect(eventHandlers.has('forge:changed')).toBe(true));
+
+    Object.defineProperty(document, 'visibilityState', { value: 'visible', configurable: true });
+    document.dispatchEvent(new Event('visibilitychange'));
+
+    await waitFor(() => expect(useNoteStore.getState().currentNote?.id).toBe('notes/New.md'));
+    expect(invokeMock).toHaveBeenCalledWith('reconcile_forge_indexes');
+    unmount();
+    if (agent) Object.defineProperty(window.navigator, 'userAgent', agent);
+    else delete (window.navigator as { userAgent?: string }).userAgent;
   });
 });
 
@@ -478,6 +715,34 @@ describe('iCloud live sync', () => {
     await waitFor(() => expect(useNoteStore.getState().currentNote?.content).toContain('new body'));
     expect(reads()).toHaveLength(2);
     unmount();
+  });
+
+  it('reloads the note list on return on a phone, where nothing watches the Forge', async () => {
+    const agent = Object.getOwnPropertyDescriptor(window.navigator, 'userAgent');
+    Object.defineProperty(window.navigator, 'userAgent', { value: 'iPhone', configurable: true });
+    useForgeStore.setState({ forges: [] });
+    const added = {
+      name: 'From Mac.md',
+      path: 'notes/From Mac.md',
+      isDaily: false,
+      isWeekly: false,
+      isLocked: false,
+    };
+    invokeMock.mockImplementation(async (command: string) => {
+      if (command === 'list_notes') return [added];
+      if (command === 'list_folders') return [];
+      return null;
+    });
+    const { unmount } = renderHook(() => useForgeWatcher());
+    await waitFor(() => expect(eventHandlers.has('forge:changed')).toBe(true));
+
+    Object.defineProperty(document, 'visibilityState', { value: 'visible', configurable: true });
+    document.dispatchEvent(new Event('visibilitychange'));
+
+    await waitFor(() => expect(useNoteStore.getState().notes).toEqual([added]));
+    unmount();
+    if (agent) Object.defineProperty(window.navigator, 'userAgent', agent);
+    else delete (window.navigator as { userAgent?: string }).userAgent;
   });
 
   it('flags rather than reloads an edited note on return when the disk changed', async () => {

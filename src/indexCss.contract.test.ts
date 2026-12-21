@@ -93,6 +93,22 @@ describe('index.css', () => {
     expect(rule('select :is(option, optgroup)')).toContain('background-color: var(--bg-elevated)');
   });
 
+  it('measures the view-only line in the note body font, so it lines up with the text', () => {
+    expect(rule('.note-view-only')).toContain('font-size: var(--editor-font-size)');
+    expect(rule('.note-view-only')).toContain('font-family: var(--editor-font-family)');
+    expect(rule('.note-view-only > *')).toContain('font-size: 10px');
+  });
+
+  it('rings a focused Settings dropdown: it has no caret to show where the focus is', () => {
+    expect(rule('.settings-dialog select:focus-visible')).toContain(
+      'outline: 2px solid var(--focus-ring)'
+    );
+  });
+
+  it('draws native radios and checkboxes in the theme accent, not the system blue', () => {
+    expect(CSS).toMatch(/color-scheme: light; accent-color: var\(--accent-primary\);/);
+  });
+
   it('answers forced colours and a request for more contrast', () => {
     expect(CSS).toContain('@media (forced-colors: active)');
     expect(CSS).toContain('@media (prefers-contrast: more)');

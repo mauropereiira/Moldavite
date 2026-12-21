@@ -47,6 +47,34 @@ struct State {
     /// source visits only those keys. Each indexed source has an entry, even
     /// with no links.
     outbound: HashMap<String, HashSet<String>>,
+    /// The Forge the published index was built from.
+    root: Option<PathBuf>,
+    /// `(mtime, size)` of each source as last read from disk by a build or a
+    /// reconcile. Any other write drops the entry, so the next reconcile reads
+    /// that note again instead of trusting a stat it never saw.
+    stats: HashMap<String, FileStat>,
+}
+
+type FileStat = (i64, i64);
+
+fn file_stat(path: &Path) -> Option<FileStat> {
+    let metadata = fs::metadata(path).ok()?;
+    let mtime = metadata
+        .modified()
+        .ok()
+        .and_then(|time| time.duration_since(std::time::UNIX_EPOCH).ok())
+        .map_or(0, |since| since.as_nanos() as i64);
+    Some((mtime, metadata.len() as i64))
+}
+
+/// What a reconcile found: every note it stat'ed, and the ones it re-read or dropped.
+#[derive(Debug, Default)]
+pub(crate) struct ReconcileReport {
+    /// The Forge reconciled, which a Forge switch may already have retired.
+    pub(crate) root: PathBuf,
+    pub(crate) checked: usize,
+    pub(crate) reindexed: Vec<String>,
+    pub(crate) removed: Vec<String>,
 }
 
 /// How long a query waits before trying again to build an index whose last
@@ -56,6 +84,7 @@ const FAILED_BUILD_RETRY_AFTER: Duration = Duration::from_secs(30);
 pub(crate) struct BacklinksIndex {
     inner: RwLock<State>,
     build: Mutex<()>,
+    reconcile: Mutex<()>,
 }
 
 /// Resolver converts a raw link name (e.g. "Meeting Notes" or "2026-01-02")
@@ -66,6 +95,8 @@ pub(crate) type Resolver = dyn Fn(&str) -> String + Send + Sync;
 #[cfg(test)]
 thread_local! {
     static AFTER_COLLECT: std::cell::RefCell<Option<Box<dyn FnOnce()>>> =
+        const { std::cell::RefCell::new(None) };
+    static AFTER_RECONCILE_SCAN: std::cell::RefCell<Option<Box<dyn FnOnce()>>> =
         const { std::cell::RefCell::new(None) };
 }
 
@@ -81,12 +112,12 @@ impl ForgeBacklinks<'_> {
     pub(crate) fn update_note(&self, path: &str, content: &str) {
         let entries = entries_for(path, content, &default_resolver);
         self.index
-            .write_source(Some(self.generation), false, path, Some(entries));
+            .write_source(Some(self.generation), false, path, Some(entries), None);
     }
 
     pub(crate) fn remove_note(&self, path: &str) {
         self.index
-            .write_source(Some(self.generation), false, path, None);
+            .write_source(Some(self.generation), false, path, None, None);
     }
 
     pub(crate) fn is_ready(&self) -> bool {
@@ -162,6 +193,7 @@ impl BacklinksIndex {
         Self {
             inner: RwLock::new(State::default()),
             build: Mutex::new(()),
+            reconcile: Mutex::new(()),
         }
     }
 
@@ -204,6 +236,8 @@ impl BacklinksIndex {
             state.building = false;
             state.queued.clear();
             state.last_failure = None;
+            state.root = None;
+            state.stats.clear();
             state.generation
         };
         move || {
@@ -288,6 +322,7 @@ impl BacklinksIndex {
             }
             state.by_target.clear();
             state.outbound.clear();
+            state.stats.clear();
         }
 
         // Resolved against the root found above: `default_resolver` reads
@@ -303,11 +338,12 @@ impl BacklinksIndex {
             {
                 continue;
             }
+            let stat = file_stat(&path);
             match fs::read_to_string(&path) {
                 Ok(content) => {
                     let body = crate::frontmatter::parse_note(&content).body;
                     let entries = entries_for(&relative, &body, &resolver);
-                    self.write_source(Some(generation), true, &relative, Some(entries));
+                    self.write_source(Some(generation), true, &relative, Some(entries), stat);
                 }
                 Err(err) => log::warn!("backlinks index: failed to read {:?}: {}", path, err),
             }
@@ -322,6 +358,7 @@ impl BacklinksIndex {
                 if state.queued.is_empty() {
                     state.last_failure = None;
                     state.pending_root = None;
+                    state.root = Some(root.clone());
                     state.building = false;
                     state.ready = true;
                     return;
@@ -331,20 +368,22 @@ impl BacklinksIndex {
             for relative in queued {
                 let body = read_indexable(&root, &relative);
                 let entries = body.map(|body| entries_for(&relative, &body, &resolver));
-                self.write_source(Some(generation), true, &relative, entries);
+                self.write_source(Some(generation), true, &relative, entries, None);
             }
         }
     }
 
-    /// `None` entries remove the source. A write from an older Forge is dropped;
-    /// one made while a build runs is queued for its replay.
+    /// `None` entries remove the source. A write from an older Forge is dropped,
+    /// and reports `false`; one made while a build runs is queued for its replay.
+    /// `stat` is the file state `entries` were read from, when they came from disk.
     fn write_source(
         &self,
         generation: Option<u64>,
         from_build: bool,
         path: &str,
         entries: Option<Vec<(String, Entry)>>,
-    ) {
+        stat: Option<FileStat>,
+    ) -> bool {
         let mut state = match self.inner.write() {
             Ok(g) => g,
             Err(poisoned) => {
@@ -353,15 +392,19 @@ impl BacklinksIndex {
             }
         };
         if generation.is_some_and(|generation| generation != state.generation) {
-            return;
+            return false;
         }
         if state.building && !from_build {
             state.queued.insert(path.to_string());
-            return;
+            return true;
         }
         remove_source(&mut state, path);
+        match stat.filter(|_| entries.is_some()) {
+            Some(stat) => state.stats.insert(path.to_string(), stat),
+            None => state.stats.remove(path),
+        };
         let Some(entries) = entries else {
-            return;
+            return true;
         };
         let mut keys = HashSet::new();
         for (key, entry) in entries {
@@ -369,6 +412,7 @@ impl BacklinksIndex {
             state.by_target.entry(key).or_default().push(entry);
         }
         state.outbound.insert(path.to_string(), keys);
+        true
     }
 
     /// `path` is Forge-relative, e.g. `notes/A/plan.md`. Uses the real on-disk resolver.
@@ -379,11 +423,11 @@ impl BacklinksIndex {
     /// Same as `update_note` but allows injecting a resolver for tests.
     pub(crate) fn update_note_with(&self, path: &str, content: &str, resolver: &Resolver) {
         let entries = entries_for(path, content, resolver);
-        self.write_source(None, false, path, Some(entries));
+        self.write_source(None, false, path, Some(entries), None);
     }
 
     pub(crate) fn remove_note(&self, path: &str) {
-        self.write_source(None, false, path, None);
+        self.write_source(None, false, path, None, None);
     }
 
     /// `old` and `new` are Forge-relative paths.
@@ -423,6 +467,11 @@ impl BacklinksIndex {
                 .extend(keys);
         }
         state.outbound = outbound;
+        let stats = std::mem::take(&mut state.stats);
+        state.stats = stats
+            .into_iter()
+            .map(|(path, stat)| (moved(&path).unwrap_or(path), stat))
+            .collect();
     }
 
     /// Indexed source paths that start with `dir` (`notes/A/`).
@@ -452,6 +501,81 @@ impl BacklinksIndex {
         };
         state.by_target.clear();
         state.outbound.clear();
+        state.stats.clear();
+    }
+
+    /// Bring a built index in line with disk without rebuilding it: one stat per
+    /// note, a read only for notes whose `(mtime, size)` moved or that are new,
+    /// and a drop for notes that are gone. Runs against the Forge the index was
+    /// built from, and stops writing the moment a Forge switch retires that
+    /// index. `None` when there was nothing to reconcile: no built index, a
+    /// build already running, or a switch overtook this pass.
+    pub(crate) fn reconcile_with_disk(&self) -> Option<ReconcileReport> {
+        let _one = self
+            .reconcile
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        let (generation, root, stats, sources) = {
+            let state = self.read();
+            if !state.ready || state.building {
+                return None;
+            }
+            (
+                state.generation,
+                state.root.clone()?,
+                state.stats.clone(),
+                state.outbound.keys().cloned().collect::<HashSet<_>>(),
+            )
+        };
+        let mut files = Vec::new();
+        collect_md_files(&root.join("daily"), "daily", false, &mut files);
+        collect_md_files(&root.join("weekly"), "weekly", false, &mut files);
+        collect_md_files(&root.join("notes"), "notes", true, &mut files);
+        #[cfg(test)]
+        if let Some(hook) = AFTER_RECONCILE_SCAN.with(|hook| hook.borrow_mut().take()) {
+            hook();
+        }
+
+        let resolve_root = root.clone();
+        let resolver = move |name: &str| resolve_in(&resolve_root, name);
+        let mut report = ReconcileReport {
+            root: root.clone(),
+            checked: files.len(),
+            ..ReconcileReport::default()
+        };
+        let mut on_disk: HashSet<&str> = HashSet::with_capacity(files.len());
+        for (relative, path) in &files {
+            on_disk.insert(relative);
+            let stat = file_stat(path);
+            if stat.is_some() && stats.get(relative) == stat.as_ref() {
+                continue;
+            }
+            if self.read().generation != generation {
+                return None;
+            }
+            let body = read_indexable(&root, relative);
+            // Locked, evicted or unreadable, and not indexed: nothing to undo.
+            if body.is_none() && !sources.contains(relative) {
+                continue;
+            }
+            let entries = body.map(|body| entries_for(relative, &body, &resolver));
+            if !self.write_source(Some(generation), false, relative, entries, stat) {
+                return None;
+            }
+            report.reindexed.push(relative.clone());
+        }
+        let gone: HashSet<&String> = stats
+            .keys()
+            .chain(sources.iter())
+            .filter(|path| !on_disk.contains(path.as_str()))
+            .collect();
+        for path in gone {
+            if !self.write_source(Some(generation), false, path, None, None) {
+                return None;
+            }
+            report.removed.push(path.clone());
+        }
+        (self.read().generation == generation).then_some(report)
     }
 
     #[cfg(test)]
@@ -1343,5 +1467,152 @@ mod tests {
         fs::remove_dir_all(&root).unwrap();
         assert!(index.is_ready());
         assert_eq!(sources(&index), ["notes/new.md"]);
+    }
+
+    fn reconcile_forge(tag: &str, notes: &[(&str, &str)]) -> (PathBuf, BacklinksIndex) {
+        let root = std::env::temp_dir().join(format!("moldavite-{tag}-{}", rand::random::<u64>()));
+        fs::create_dir_all(root.join("notes")).unwrap();
+        for (name, body) in notes {
+            fs::write(root.join("notes").join(name), body).unwrap();
+        }
+        let index = BacklinksIndex::new();
+        index.rebuild_from(|| Ok(root.clone()));
+        (root, index)
+    }
+
+    #[test]
+    fn reconcile_reads_nothing_when_nothing_changed() {
+        let (root, index) = reconcile_forge("rec-same", &[("a.md", "[[target]]"), ("b.md", "x")]);
+        let report = index
+            .reconcile_with_disk()
+            .expect("a built index reconciles");
+        fs::remove_dir_all(&root).unwrap();
+        assert_eq!(report.checked, 2);
+        assert_eq!((report.reindexed.len(), report.removed.len()), (0, 0));
+        assert_eq!(sources(&index), ["notes/a.md"]);
+    }
+
+    #[test]
+    fn reconcile_indexes_added_and_changed_notes_and_drops_removed_ones() {
+        let (root, index) = reconcile_forge(
+            "rec-diff",
+            &[
+                ("a.md", "[[target]]"),
+                ("b.md", "[[target]]"),
+                ("c.md", "plain"),
+            ],
+        );
+        fs::remove_file(root.join("notes/a.md")).unwrap();
+        fs::write(root.join("notes/b.md"), "no links any more").unwrap();
+        fs::write(root.join("notes/c.md"), "now [[target]]").unwrap();
+        fs::create_dir_all(root.join("notes/New")).unwrap();
+        fs::write(root.join("notes/New/d.md"), "[[target]] too").unwrap();
+
+        let report = index
+            .reconcile_with_disk()
+            .expect("a built index reconciles");
+        fs::remove_dir_all(&root).unwrap();
+        let mut reindexed = report.reindexed.clone();
+        reindexed.sort();
+        assert_eq!(reindexed, ["notes/New/d.md", "notes/b.md", "notes/c.md"]);
+        assert_eq!(report.removed, ["notes/a.md"]);
+        assert_eq!(sources(&index), ["notes/New/d.md", "notes/c.md"]);
+    }
+
+    #[test]
+    fn reconcile_rechecks_a_note_last_written_by_a_watcher() {
+        let (root, index) = reconcile_forge("rec-watch", &[("a.md", "plain")]);
+        index
+            .current()
+            .update_note("notes/a.md", "[[target]] from the watcher");
+        let report = index
+            .reconcile_with_disk()
+            .expect("a built index reconciles");
+        fs::remove_dir_all(&root).unwrap();
+        assert_eq!(report.reindexed, ["notes/a.md"]);
+        assert!(
+            sources(&index).is_empty(),
+            "disk, not the stale write, wins"
+        );
+    }
+
+    #[test]
+    fn a_forge_switch_during_reconcile_writes_nothing_into_the_new_index() {
+        let (root, index) = reconcile_forge("rec-switch", &[("a.md", "plain")]);
+        fs::write(root.join("notes/added.md"), "[[target]]").unwrap();
+        let index = Arc::new(index);
+        let other = root.join("other");
+        fs::create_dir_all(other.join("notes")).unwrap();
+        fs::write(other.join("notes/there.md"), "[[target]]").unwrap();
+        let switch = index.clone();
+        let target = other.clone();
+        type Pending = std::rc::Rc<std::cell::RefCell<Option<Box<dyn FnOnce()>>>>;
+        let pending: Pending = Default::default();
+        let slot = pending.clone();
+        AFTER_RECONCILE_SCAN.with(|hook| {
+            *hook.borrow_mut() = Some(Box::new(move || {
+                *slot.borrow_mut() = Some(Box::new(switch.prepare_rebuild(target)));
+            }));
+        });
+        let report = index.reconcile_with_disk();
+        let rebuild = pending
+            .borrow_mut()
+            .take()
+            .expect("the hook switched Forge");
+        assert!(
+            report.is_none(),
+            "a reconcile overtaken by a switch reports nothing"
+        );
+        assert!(sources(&index).is_empty());
+        rebuild();
+        fs::remove_dir_all(&root).unwrap();
+        assert_eq!(sources(&index), ["notes/there.md"]);
+    }
+
+    #[test]
+    fn reconcile_leaves_an_unbuilt_index_to_its_build() {
+        let index = BacklinksIndex::new();
+        assert!(index.reconcile_with_disk().is_none());
+    }
+
+    /// `cargo test --release -- --ignored --nocapture reconcile_cost`
+    #[test]
+    #[ignore]
+    fn reconcile_cost_at_ten_thousand_notes() {
+        let notes: Vec<(String, String)> = (0..10_000)
+            .map(|i| {
+                (
+                    format!("n{i:05}.md"),
+                    format!(
+                        "# Note {i}\n\nLinks to [[n{:05}]] and [[target]].\n",
+                        (i + 1) % 10_000
+                    ),
+                )
+            })
+            .collect();
+        let borrowed: Vec<(&str, &str)> = notes
+            .iter()
+            .map(|(n, b)| (n.as_str(), b.as_str()))
+            .collect();
+        let (root, index) = reconcile_forge("rec-cost", &borrowed);
+        let started = Instant::now();
+        let same = index.reconcile_with_disk().unwrap();
+        let unchanged = started.elapsed();
+        for i in 0..50 {
+            fs::write(
+                root.join(format!("notes/n{:05}.md", i * 200)),
+                "changed, longer body [[target]]",
+            )
+            .unwrap();
+        }
+        let started = Instant::now();
+        let changed = index.reconcile_with_disk().unwrap();
+        let fifty = started.elapsed();
+        fs::remove_dir_all(&root).unwrap();
+        assert_eq!((same.checked, same.reindexed.len()), (10_000, 0));
+        assert_eq!(changed.reindexed.len(), 50);
+        eprintln!(
+            "backlinks reconcile at 10,000 notes: unchanged {unchanged:?}, 50 changed {fifty:?}"
+        );
     }
 }

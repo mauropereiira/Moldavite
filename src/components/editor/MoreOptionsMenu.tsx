@@ -2,7 +2,7 @@ import { isMobilePlatform } from '@/lib/platform';
 import { lazy, Suspense, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { useShallow } from 'zustand/react/shallow';
-import { save } from '@tauri-apps/plugin-dialog';
+import { save } from '@/lib/nativeDialog';
 import { Dropdown, DropdownItem, DropdownDivider } from '@/components/ui/Dropdown';
 import { useNoteStore, useQuickSwitcherStore } from '@/stores';
 import { htmlToMarkdown, exportSingleNote, exportNoteToPdf, exportNoteAsPlaintext } from '@/lib';

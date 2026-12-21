@@ -72,6 +72,18 @@ describe('note colours', () => {
 });
 
 describe('NoteColorPicker', () => {
+  it('hands the focus back to its button once a colour is chosen from the keyboard', () => {
+    render(<NoteColorPicker currentColorId="default" onColorChange={vi.fn()} />);
+    const trigger = screen.getByRole('button', { name: 'Change note background color' });
+    fireEvent.click(trigger);
+    const swatch = screen.getByRole('button', { name: 'Moss' });
+    swatch.focus();
+
+    fireEvent.click(swatch);
+
+    expect(trigger).toHaveFocus();
+  });
+
   it('is labelled in US spelling and shows each swatch as it will look on this theme', () => {
     render(<NoteColorPicker currentColorId="default" onColorChange={vi.fn()} />);
 

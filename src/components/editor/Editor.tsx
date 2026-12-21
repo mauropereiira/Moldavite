@@ -150,6 +150,14 @@ export function Editor() {
   );
   const wikiTargets = useMemo(() => wikiTargetsFor(notes), [notes]);
   const currentNoteId = currentNote?.id;
+  // The note wrapper below is keyed so a note switch remounts it (and replays
+  // its entrance). A note renamed or moved under the reader keeps the key, or
+  // the remount would detach the focused editor and drop their keystrokes.
+  const [noteKey, setNoteKey] = useState<{ id: string; key: string } | null>(null);
+  if (currentNote && noteKey?.id !== currentNote.id) {
+    const readdressed = !!noteKey && currentNote.readdressedFrom === noteKey.id;
+    setNoteKey({ id: currentNote.id, key: readdressed ? noteKey.key : currentNote.id });
+  }
   const currentNoteContent = currentNote?.content;
   // A file outside the Forge: nothing that reads or writes the Forge by this
   // note's address (links, tags, templates, images, rename) applies to it.
@@ -969,7 +977,8 @@ export function Editor() {
                 // matters when the external edit shortened the note.
                 editor.commands.setTextSelection(selection);
               }
-              if (!keepFocus && !fieldOutsideNoteHasFocus(editor)) {
+              // A rename or move leaves the reader where they were, focus included.
+              if (!keepFocus && !isReaddressedNote && !fieldOutsideNoteHasFocus(editor)) {
                 const isNoteSwitch = previous.noteId !== null && previous.noteId !== currentNoteId;
                 if (isNoteSwitch) {
                   // The note-keyed animation wrapper remounts EditorContent.
@@ -1222,7 +1231,7 @@ export function Editor() {
           )}
           {isViewOnly && !isLoose && (
             <p className="note-view-only" role="status">
-              View only · Remove the lock to edit
+              <span>View only · Remove the lock to edit</span>
             </p>
           )}
           {isViewOnly && isLoose && (
@@ -1236,7 +1245,7 @@ export function Editor() {
               </span>
               {looseReason === 'lossy' && currentNote.loose && (
                 <>
-                  {' · '}
+                  <span>{' · '}</span>
                   <BannerAction
                     type="button"
                     onClick={() =>
@@ -1255,7 +1264,10 @@ export function Editor() {
           {isCloudPlaceholder ? (
             <CloudNotePlaceholder note={currentNote} />
           ) : (
-            <div key={currentNote.id} className="h-full note-switch-enter">
+            <div
+              key={noteKey?.id === currentNote.id ? noteKey.key : currentNote.id}
+              className="h-full note-switch-enter"
+            >
               <EditorContent editor={editor} className="h-full" />
             </div>
           )}

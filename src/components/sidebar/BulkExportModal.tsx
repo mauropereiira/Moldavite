@@ -3,7 +3,7 @@ import { isMobilePlatform } from '@/lib/platform';
 import { settleOwedWritesFor } from '@/lib/autosaveFlush';
 import { safeInvoke } from '@/lib/ipc';
 import { join } from '@tauri-apps/api/path';
-import { open } from '@tauri-apps/plugin-dialog';
+import { open } from '@/lib/nativeDialog';
 import { exportSingleNote, exportNoteToPdf, stripMarkdown, noteFileBackendPath } from '@/lib';
 import { useNoteStore } from '@/stores';
 import { useNoteSelectionStore } from '@/stores';

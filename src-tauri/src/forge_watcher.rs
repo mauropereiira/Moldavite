@@ -143,6 +143,16 @@ pub struct ForgeChange {
     pub kind: String,
     /// Path relative to the Forge root, using forward slashes.
     pub rel_path: String,
+    /// Shared by every change found in one debounced or iCloud batch, so the
+    /// frontend can pair a note that vanished with one that appeared beside it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub batch: Option<u64>,
+}
+
+/// A fresh id for one batch of `forge:changed` events.
+pub(crate) fn next_change_batch() -> u64 {
+    static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+    NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
 }
 
 fn rel_path(root: &Path, abs: &Path) -> Option<String> {
@@ -455,6 +465,7 @@ pub fn spawn(app: AppHandle, recent: Arc<RecentWrites>) -> Result<WatcherHandle,
                         let payload = ForgeChange {
                             kind: "modified".into(),
                             rel_path: String::new(),
+                            batch: None,
                         };
                         if let Err(e) = app_for_thread.emit("forges:changed", payload) {
                             log::warn!("[forge watcher] Forge-list emit failed: {}", e);
@@ -474,6 +485,7 @@ pub fn spawn(app: AppHandle, recent: Arc<RecentWrites>) -> Result<WatcherHandle,
                         let payload = ForgeChange {
                             kind: "modified".into(),
                             rel_path: name,
+                            batch: None,
                         };
                         if let Err(e) = app_for_thread.emit("forges:changed", payload) {
                             log::warn!("[forge watcher] Forge-list emit failed: {}", e);
@@ -493,10 +505,12 @@ pub fn spawn(app: AppHandle, recent: Arc<RecentWrites>) -> Result<WatcherHandle,
                         .map(|(index, generation)| index.for_generation(generation)),
                     &mut known,
                 );
+                let batch = next_change_batch();
                 for rel in changed {
                     let payload = ForgeChange {
                         kind: "modified".into(),
                         rel_path: rel,
+                        batch: Some(batch),
                     };
                     if let Err(e) = app_for_thread.emit("forge:changed", payload) {
                         log::warn!("[forge watcher] emit failed: {}", e);
@@ -720,6 +734,21 @@ mod tests {
         });
 
         crate::search_index::delete_for(root);
+    }
+
+    #[test]
+    fn each_batch_gets_a_new_id_that_every_change_in_it_carries() {
+        let first = next_change_batch();
+        let second = next_change_batch();
+        assert!(second > first);
+        let change = ForgeChange {
+            kind: "modified".into(),
+            rel_path: "notes/a.md".into(),
+            batch: Some(second),
+        };
+        let json = serde_json::to_value(change).unwrap();
+        assert_eq!(json["batch"], second);
+        assert_eq!(json["relPath"], "notes/a.md");
     }
 
     fn backlink_sources(backlinks: &BacklinksIndex) -> Vec<String> {

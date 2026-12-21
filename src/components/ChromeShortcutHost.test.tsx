@@ -34,6 +34,17 @@ describe('ChromeShortcutHost modes', () => {
     });
   });
 
+  it('toggles the Index on the physical backslash key, whatever character the layout types there', () => {
+    useSettingsStore.setState({ indexMode: 'overlay' });
+    render(<ChromeShortcutHost />);
+
+    fireEvent.keyDown(window, { key: '#', code: 'Backslash', metaKey: true });
+    expect(useOverlayStore.getState().activeOverlay).toBe('index');
+
+    fireEvent.keyDown(window, { key: '#', code: 'Backslash', metaKey: true });
+    expect(useOverlayStore.getState().activeOverlay).toBeNull();
+  });
+
   it('does nothing for Index and Agenda shortcuts when their modes are off', () => {
     useSettingsStore.setState({ indexMode: 'off', agendaMode: 'off' });
     render(<ChromeShortcutHost />);

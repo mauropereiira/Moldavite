@@ -1824,6 +1824,16 @@ export class LockedNoteWriteError extends Error {
   }
 }
 
+/** The note was renamed elsewhere before this save; `filename` is where it went. */
+export class MovedNoteWriteError extends Error {
+  constructor(readonly filename: string) {
+    super(`Note moved to: ${filename}`);
+    this.name = 'MovedNoteWriteError';
+  }
+}
+
+const MOVED_NOTE_PREFIX = 'Note moved to: ';
+
 export class CloudPlaceholderWriteError extends Error {
   constructor() {
     super("This note hasn't downloaded from iCloud yet");
@@ -1877,6 +1887,16 @@ function readdressNote(
   transfer(noteWriteGenerations);
 }
 
+/** Carry a note's conflict and write-chain state to the name another device gave it. */
+export function readdressNoteBaseline(oldFilename: string, newFilename: string): void {
+  readdressNote(oldFilename, newFilename, false, false);
+}
+
+/** Catch the backlinks and keyword indexes up with changes nothing watched. */
+export async function reconcileForgeIndexes(): Promise<unknown> {
+  return await invoke('reconcile_forge_indexes');
+}
+
 /** Carry every note's conflict and write-chain state across a folder rename or move. */
 function readdressFolderNotes(oldFolder: string, newFolder: string): void {
   const prefix = noteHashKey(`${oldFolder}/`, false, false);
@@ -1892,6 +1912,17 @@ function readdressFolderNotes(oldFolder: string, newFolder: string): void {
 }
 
 /** Whether a disk hash is the body this editor last read or wrote for the note. */
+/**
+ * Where a standalone note that vanished from disk was renamed to, when one
+ * recently changed note holds exactly the body last read or saved for it.
+ */
+export async function findRenamedNote(filename: string): Promise<string | null> {
+  const key = noteHashKey(filename, false, false);
+  const contentHash = noteWriteChainHashes.get(key) ?? noteBaseHashes.get(key);
+  if (!contentHash) return null;
+  return (await invoke<string | null>('find_renamed_note', { filename, contentHash })) ?? null;
+}
+
 export function isPersistedNoteHash(
   filename: string,
   isDaily: boolean,
@@ -2040,7 +2071,16 @@ export async function writeNote(
       isWeekly,
       color: color ?? null,
       baseHash: snapshotHash ?? noteWriteChainHashes.get(key) ?? noteBaseHashes.get(key) ?? null,
+    }).catch((error: unknown) => {
+      const message = error instanceof Error ? error.message : String(error);
+      const moved = message.startsWith(MOVED_NOTE_PREFIX)
+        ? message.slice(MOVED_NOTE_PREFIX.length)
+        : null;
+      // A path the IPC layer redacted cannot be followed; it stays a failed save.
+      if (moved && !moved.includes('<path>')) throw new MovedNoteWriteError(moved);
+      throw error;
     });
+    if (result.conflictCopy) noteConflictCopies.set(key, result.conflictCopy);
     if (snapshotHash !== undefined) return result;
     // Every completed generation feeds the next queued write, but only the
     // newest requested generation may become the public editor baseline.
@@ -2110,6 +2150,38 @@ export async function deleteNote(
     // failed delete, restore a pre-existing lock (for a temporarily unlocked note).
     if (deleted || !wasWriteLocked) lockedNoteWrites.delete(key);
   }
+}
+
+/** The newest conflict copy a save of each note made, keyed like the base hashes. */
+const noteConflictCopies = new Map<string, string>();
+
+/**
+ * Take the newest conflict copy a save of this note made, if any: the other
+ * version an autosave kept aside when it wrote the buffer over it.
+ */
+export function takeConflictCopy(
+  filename: string,
+  isDaily: boolean,
+  isWeekly: boolean = false
+): string | null {
+  const key = noteHashKey(filename, isDaily, isWeekly);
+  const copy = noteConflictCopies.get(key) ?? null;
+  noteConflictCopies.delete(key);
+  return copy;
+}
+
+/**
+ * Swap a note with its conflict copy: the copy's version becomes the note and
+ * the note's text, which must still hash to `noteHash`, moves into the copy.
+ */
+export async function swapConflictCopy(
+  filename: string,
+  copy: string,
+  isDaily: boolean,
+  isWeekly: boolean,
+  noteHash: string
+): Promise<string> {
+  return await invoke('swap_conflict_copy', { filename, copy, isDaily, isWeekly, noteHash });
 }
 
 export async function preserveBufferCopy(

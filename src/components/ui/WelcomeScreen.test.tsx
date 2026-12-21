@@ -33,6 +33,20 @@ describe('WelcomeScreen layout settings', () => {
     vi.restoreAllMocks();
   });
 
+  it('counts a single note in the singular', () => {
+    setPointerPreferences({ reducedMotion: true });
+    useNoteStore.setState({
+      notes: [{ name: 'A.md', path: 'notes/A.md', isDaily: false, isWeekly: false }],
+    } as never);
+    const { container } = render(
+      <WelcomeEmptyState onCreateToday={() => undefined} onCreateNote={() => undefined} />
+    );
+
+    const stats = container.querySelector('.welcome-reveal-stats');
+    expect(stats).toHaveAttribute('aria-label', '1 note, 0 daily, 0 weekly');
+    expect(stats).toHaveTextContent('1 note · 0 daily · 0 weekly');
+  });
+
   it('renders the full sky and hides it with the details on a quiet home screen', () => {
     const { container } = render(
       <WelcomeEmptyState onCreateToday={() => undefined} onCreateNote={() => undefined} />

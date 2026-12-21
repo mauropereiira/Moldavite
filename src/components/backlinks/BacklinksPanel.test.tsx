@@ -7,8 +7,12 @@ const loadNote = vi.fn();
 let backlinks: Backlink[] = [];
 
 vi.mock('@/hooks', () => ({ useNotes: () => ({ loadNote }) }));
+const refreshKeys: unknown[] = [];
 vi.mock('@/hooks/useBacklinks', () => ({
-  useBacklinks: () => ({ backlinks, loading: false, error: null }),
+  useBacklinks: (_filename: string | null, refreshKey: unknown) => {
+    refreshKeys.push(refreshKey);
+    return { backlinks, loading: false, error: null };
+  },
 }));
 vi.mock('@/hooks/useRelatedNotes', () => ({
   useRelatedNotes: () => ({ related: [], loading: false }),
@@ -45,6 +49,18 @@ beforeEach(() => {
 });
 
 describe('BacklinksPanel', () => {
+  it('asks again when the note list is reloaded, as after a reconcile', () => {
+    backlinks = [];
+    render(<BacklinksPanel />);
+    const before = refreshKeys[refreshKeys.length - 1];
+
+    act(() => {
+      useNoteStore.setState({ notes: [...useNoteStore.getState().notes] });
+    });
+
+    expect(refreshKeys[refreshKeys.length - 1]).not.toBe(before);
+  });
+
   it('opens the exact source note when two notes share its filename', () => {
     backlinks = [
       { fromPath: 'notes/A/plan.md', fromNote: 'plan.md', fromTitle: 'Plan A', context: 'a' },

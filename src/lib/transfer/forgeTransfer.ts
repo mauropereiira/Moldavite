@@ -1,4 +1,4 @@
-import { open } from '@tauri-apps/plugin-dialog';
+import { open } from '../nativeDialog';
 import { safeInvoke } from '../ipc';
 import { isMobilePlatform } from '../platform';
 import { settleOwedWritesFor } from '../autosaveFlush';
@@ -60,7 +60,19 @@ export async function importForge(source: Source, mode: Destination, expected: P
   return transfer<Counts>(source, mode, expected);
 }
 
+export function plural(count: number, one: string, many = `${one}s`) {
+  return `${count.toLocaleString()} ${count === 1 ? one : many}`;
+}
+
 export function summary(counts: Counts) {
-  const { standaloneNotes, dailyNotes, weeklyNotes, images, templates, bytes } = counts;
-  return `${standaloneNotes} notes, ${dailyNotes} daily, ${weeklyNotes} weekly, ${images} images, ${templates} templates · ${bytes.toLocaleString()} bytes`;
+  const parts = [
+    [counts.standaloneNotes, 'note'],
+    [counts.dailyNotes, 'daily note'],
+    [counts.weeklyNotes, 'weekly note'],
+    [counts.images, 'image'],
+    [counts.templates, 'template'],
+  ] as const;
+  const shown = parts.filter(([count]) => count > 0).map(([count, one]) => plural(count, one));
+  if (shown.length === 0) return 'Nothing to import';
+  return `${shown.join(', ')} · ${plural(counts.bytes, 'byte')}`;
 }

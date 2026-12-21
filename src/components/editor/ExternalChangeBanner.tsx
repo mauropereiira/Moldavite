@@ -3,9 +3,12 @@ import { useToast } from '@/hooks/useToast';
 import {
   htmlToMarkdown,
   listNotes,
+  markdownToHtml,
   noteContentToEditorHtml,
   preserveBufferCopy,
   readNoteWithMeta,
+  swapConflictCopy,
+  takeConflictCopy,
 } from '@/lib/fileSystem';
 import { flushPendingAutosave, resetAutosaveBaseline } from '@/lib/autosaveFlush';
 import { useNoteStore } from '@/stores/noteStore';
@@ -29,6 +32,7 @@ export function ExternalChangeBanner() {
   const keepBuffer = async () => {
     setIsResolving(true);
     await flushPendingAutosave();
+    takeConflictCopy(filename, currentNote.isDaily, currentNote.isWeekly);
     useNoteStore.getState().clearExternallyChanged(currentNote.id);
     setIsResolving(false);
   };
@@ -36,13 +40,27 @@ export function ExternalChangeBanner() {
   const handleUseDisk = async () => {
     setIsResolving(true);
     try {
-      const copy = await preserveBufferCopy(
-        filename,
-        htmlToMarkdown(currentNote.content),
-        currentNote.isDaily,
-        currentNote.isWeekly
-      );
-      const disk = await readNoteWithMeta(filename, currentNote.isDaily, currentNote.isWeekly);
+      const mine = htmlToMarkdown(currentNote.content);
+      let disk = await readNoteWithMeta(filename, currentNote.isDaily, currentNote.isWeekly);
+      // An autosave that ran while this dialog was open already wrote the
+      // buffer and kept the other version as a conflict copy. Swap the two,
+      // so the note shows the disk version and the edit sits in that copy.
+      const saved = htmlToMarkdown(markdownToHtml(disk.content)) === mine;
+      const kept = takeConflictCopy(filename, currentNote.isDaily, currentNote.isWeekly);
+      let copy: string | null = null;
+      if (!saved) {
+        copy = await preserveBufferCopy(filename, mine, currentNote.isDaily, currentNote.isWeekly);
+      } else if (kept) {
+        await swapConflictCopy(
+          filename,
+          kept,
+          currentNote.isDaily,
+          currentNote.isWeekly,
+          disk.contentHash
+        );
+        copy = kept;
+      }
+      if (copy) disk = await readNoteWithMeta(filename, currentNote.isDaily, currentNote.isWeekly);
       const html = noteContentToEditorHtml(disk.content);
       useNoteStore.getState().applyExternalContent(currentNote.id, html);
       resetAutosaveBaseline(currentNote.id, html);
@@ -51,7 +69,7 @@ export function ExternalChangeBanner() {
         .catch((error) => {
           console.error('[ExternalChangeBanner] Failed to refresh note list:', error);
         });
-      toast.success(`Saved your version as ${copy.split('/').pop() ?? copy}`);
+      if (copy) toast.success(`Saved your version as ${copy.split('/').pop() ?? copy}`);
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error);
       toast.error(`Could not use the disk version: ${message}`);

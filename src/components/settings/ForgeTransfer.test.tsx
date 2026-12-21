@@ -109,7 +109,7 @@ async function showArchive(selection = false, warning?: string) {
   render(<SettingsData />);
   fireEvent.click(screen.getByRole('button', { name: 'Import Forge' }));
   expect(await screen.findByRole('radio', { name: /New Forge “Work 2”/ })).toBeChecked();
-  expect(screen.getByText(/2 weekly, 4 images, 5 templates/)).toHaveTextContent('42 bytes');
+  expect(screen.getByText(/2 weekly notes, 4 images, 5 templates/)).toHaveTextContent('42 bytes');
   expect(screen.getByText(/1 conflict in/)).toBeInTheDocument();
   expect(invoke).toHaveBeenCalledTimes(1);
   expect(invoke).toHaveBeenCalledWith(
@@ -208,4 +208,36 @@ it('shows cleanup warnings beside the committed import', async () => {
   await screen.findByText('Import complete');
   expect(screen.getByRole('alert')).toHaveTextContent('Recovery files retained');
   expect(screen.getByRole('button', { name: 'Reload Forge' })).toBeEnabled();
+});
+
+it('counts a single note file and image in the singular before replacing, and drops a zero skip count', async () => {
+  unregister();
+  open.mockResolvedValue('file:///tmp/Work.zip');
+  invoke
+    .mockResolvedValueOnce({ ...sample, currentNotes: 1, currentImages: 1 })
+    .mockResolvedValueOnce(sample.counts);
+  render(<SettingsData />);
+  fireEvent.click(screen.getByRole('button', { name: 'Import Forge' }));
+  fireEvent.click(await screen.findByRole('radio', { name: /Replace in/ }));
+  fireEvent.click(screen.getByRole('button', { name: 'Review replacement' }));
+  expect(screen.getByRole('alert')).toHaveTextContent('the 1 existing note file and 1 image,');
+  fireEvent.click(screen.getByRole('button', { name: 'Replace all' }));
+  await screen.findByText('Import complete');
+  expect(screen.queryByText(/skipped/)).toBeNull();
+});
+
+it('moves focus to the result heading and announces what was imported', async () => {
+  await showArchive();
+  // The dialog's opening focus runs on the next frame, long before a person
+  // can press Import; jsdom 31 runs frames on its own clock, so wait for it.
+  await new Promise<void>((resolve) => requestAnimationFrame(() => resolve()));
+  expect(screen.getByRole('status')).toBeEmptyDOMElement();
+  const importButton = screen.getByRole('button', { name: 'Import' });
+  importButton.focus();
+  fireEvent.click(importButton);
+
+  const heading = await screen.findByRole('heading', { name: 'Import complete' });
+  await waitFor(() => expect(heading).toHaveFocus());
+  expect(screen.getByRole('status')).toHaveTextContent('Imported into Work 2.');
+  expect(screen.getByRole('status')).toHaveTextContent('3 notes, 1 daily note, 2 weekly notes');
 });

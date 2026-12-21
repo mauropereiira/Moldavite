@@ -155,6 +155,42 @@ describe.each(themes)('$name', ({ isDark, tokens }) => {
     }
   });
 
+  it("keeps a note tag readable on the open note's row of an Index card, the darkest ground it has", () => {
+    const tag = /\n\.note-tag \{[^}]*color: var\((--text-[a-z]+)\)/.exec(CSS)?.[1] ?? '';
+    const card = isDark
+      ? hex(tokens['--bg-elevated'])
+      : (hex(tokens['--bg-base']).map((c, i) =>
+          Math.round(c * 0.4 + hex(tokens['--bg-sidebar'])[i] * 0.6)
+        ) as Rgb);
+    const row = over(tokens['--hover-overlay'], card, tokens);
+    expect(
+      contrast(over(tokens[tag], row, tokens), row),
+      `${tag} on the row`
+    ).toBeGreaterThanOrEqual(4.5);
+  });
+
+  it('gives the small Sort and New buttons on a section band real margin over 4.5, pinned or not', () => {
+    const action =
+      /\n\.section-actions button \{[^}]*color: var\((--text-[a-z]+)\)/.exec(CSS)?.[1] ?? '';
+    const band = hex(tokens['--bg-inset']);
+    const pinned = over(tokens['--hover-overlay'], band, tokens);
+    for (const [where, ground] of [
+      ['the band', band],
+      ['the pinned band', pinned],
+    ] as const) {
+      expect(
+        contrast(over(tokens[action], ground, tokens), ground),
+        `${action} on ${where}`
+      ).toBeGreaterThanOrEqual(4.7);
+    }
+  });
+
+  it('keeps the check marks of an empty state readable on the Agenda card, its darkest ground', () => {
+    const mark = /\n\.empty-state-check \{[^}]*color: var\((--[a-z-]+)\)/.exec(CSS)?.[1] ?? '';
+    const card = hex(tokens['--bg-inset']);
+    expect(contrast(hex(tokens[mark]), card), `${mark} on the card`).toBeGreaterThanOrEqual(4.7);
+  });
+
   it('keeps the steps in order, with faint below them for decoration only', () => {
     const [secondary, tertiary, muted, faint] = [
       '--text-secondary',
