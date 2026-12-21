@@ -46,67 +46,30 @@ fn strip_bom(input: &str) -> &str {
     input.strip_prefix('\u{FEFF}').unwrap_or(input)
 }
 
+pub(crate) fn split_frontmatter(raw: &str) -> Option<(&str, &str)> {
+    let text = strip_bom(raw);
+    let rest = text
+        .strip_prefix("---\r\n")
+        .or_else(|| text.strip_prefix("---\n"))?;
+    let mut end = 0;
+    for line in rest.split_inclusive('\n') {
+        if matches!(line.trim_end_matches(['\r', '\n']), "---" | "...") {
+            return Some((&rest[..end], &rest[end + line.len()..]));
+        }
+        end += line.len();
+    }
+    None
+}
+
 /// Parse a note's raw text into frontmatter + body. If the text does not
 /// begin with a `---` fence, the entire text is returned as the body.
 pub fn parse_note(raw: &str) -> ParsedNote {
-    let text = strip_bom(raw);
-
-    // Frontmatter must start at the very beginning of the file.
-    if !text.starts_with("---") {
+    let Some((yaml_block, body_start)) = split_frontmatter(raw) else {
         return ParsedNote {
-            color: None,
-            extra: BTreeMap::new(),
-            body: text.to_string(),
-        };
-    }
-
-    // Skip the opening fence. We accept "---\n" and "---\r\n".
-    let after_open = match text.strip_prefix("---\r\n") {
-        Some(rest) => rest,
-        None => match text.strip_prefix("---\n") {
-            Some(rest) => rest,
-            None => {
-                // Malformed (no newline after the fence) — treat as body.
-                return ParsedNote {
-                    color: None,
-                    extra: BTreeMap::new(),
-                    body: text.to_string(),
-                };
-            }
-        },
-    };
-
-    // Find the closing fence on its own line.
-    let mut end_idx: Option<usize> = None;
-    let mut cursor = 0usize;
-    for line in after_open.split_inclusive('\n') {
-        let trimmed = line.trim_end_matches(['\r', '\n']);
-        if trimmed == "---" || trimmed == "..." {
-            end_idx = Some(cursor);
-            break;
-        }
-        cursor += line.len();
-    }
-
-    let Some(end) = end_idx else {
-        // No closing fence — treat the whole thing as body.
-        return ParsedNote {
-            color: None,
-            extra: BTreeMap::new(),
-            body: text.to_string(),
+            body: strip_bom(raw).to_string(),
+            ..ParsedNote::default()
         };
     };
-
-    let yaml_block = &after_open[..end];
-    // Skip past the closing fence line (and its trailing newline).
-    let after_close_start = end;
-    let after_close = &after_open[after_close_start..];
-    let body_start = after_close
-        .strip_prefix("---\r\n")
-        .or_else(|| after_close.strip_prefix("---\n"))
-        .or_else(|| after_close.strip_prefix("...\r\n"))
-        .or_else(|| after_close.strip_prefix("...\n"))
-        .unwrap_or("");
 
     // A fenced block YAML cannot parse is not frontmatter. Returning it as body
     // is what stops the next save — which re-serializes `color` + `extra` over
@@ -120,7 +83,7 @@ pub fn parse_note(raw: &str) -> ParsedNote {
                 return ParsedNote {
                     color: None,
                     extra: BTreeMap::new(),
-                    body: text.to_string(),
+                    body: strip_bom(raw).to_string(),
                 }
             }
         }
@@ -155,7 +118,7 @@ pub fn serialize_note(
         extra: extra.clone(),
     };
     let yaml = serde_yaml::to_string(&raw).unwrap_or_default();
-    let yaml = yaml.trim_end_matches('\n');
+    let yaml = yaml.strip_suffix('\n').unwrap_or(&yaml);
     format!("---\n{}\n---\n{}", yaml, body)
 }
 
@@ -170,6 +133,13 @@ pub fn write_with_color(existing_raw: &str, color: Option<&str>, body: &str) -> 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn safety_preserves_trailing_blank_lines_in_yaml() {
+        let raw = "---\ntext: |+\n  a\n\n\n---\nbody";
+        let saved = write_with_color(raw, Some("blue"), "edited");
+        assert_eq!(parse_note(&saved).extra, parse_note(raw).extra);
+    }
 
     #[test]
     fn parses_no_frontmatter() {
