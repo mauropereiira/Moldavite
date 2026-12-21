@@ -24,6 +24,17 @@ function rule(selector: string): string {
 }
 
 describe('index.css', () => {
+  it('keeps list rows visible when reduced motion cancels their entrance animation', () => {
+    expect(CSS).toMatch(
+      /prefers-reduced-motion: reduce\) \{ \*, \*::before, \*::after \{ animation: none !important;/
+    );
+    for (const selector of ['.list-item-stagger', '.event-item-enter']) {
+      const declarations = rule(selector);
+      expect(declarations, selector).toMatch(/animation: [^;]* both;/);
+      expect(declarations, selector).not.toMatch(/(^|;)\s*opacity: 0;/);
+    }
+  });
+
   it('defines the shell height on every platform, so desktop needs no fallback for it', () => {
     expect(CSS).toMatch(/:root \{[^}]*--app-height: 100vh;/);
   });

@@ -1,0 +1,21 @@
+{
+  "name": "moldavite-e2e",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "test": "wdio run wdio.conf.mjs",
+    "test:unit": "node --test lib/*.test.mjs"
+  },
+  "devDependencies": {
+    "@wdio/cli": "10.2.0",
+    "@wdio/local-runner": "10.2.0",
+    "@wdio/mocha-framework": "10.2.0",
+    "@wdio/spec-reporter": "10.2.0"
+  },
+  "overrides": {
+    "css-what": "8.1.0",
+    "glob": "14.0.9",
+    "minimatch": "11.0.20",
+    "parse5": "8.1.1"
+  }
+}

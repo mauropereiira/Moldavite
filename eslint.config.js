@@ -129,6 +129,35 @@ export default [
     },
   },
   prettierConfig,
+  // The end-to-end suite runs in Node under WebdriverIO; its browser.execute
+  // callbacks run in the app's page.
+  {
+    files: ['e2e/**/*.mjs'],
+    languageOptions: {
+      ecmaVersion: 'latest',
+      sourceType: 'module',
+      globals: {
+        browser: 'readonly',
+        $: 'readonly',
+        $$: 'readonly',
+        describe: 'readonly',
+        it: 'readonly',
+        before: 'readonly',
+        after: 'readonly',
+        process: 'readonly',
+        Buffer: 'readonly',
+        console: 'readonly',
+        setTimeout: 'readonly',
+        window: 'readonly',
+        document: 'readonly',
+        getComputedStyle: 'readonly',
+        matchMedia: 'readonly',
+        performance: 'readonly',
+        requestAnimationFrame: 'readonly',
+        Response: 'readonly',
+      },
+    },
+  },
   {
     ignores: [
       'dist/**',
@@ -138,6 +167,8 @@ export default [
       // Separate npm package: browser-extension globals, no React, no
       // TypeScript. It carries its own tests and its own build.
       'extension/**',
+      'e2e/node_modules/**',
+      'e2e/artifacts/**',
       'node_modules/**',
       'src-tauri/target/**',
       'src-tauri/gen/**',

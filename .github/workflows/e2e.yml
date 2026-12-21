@@ -1,0 +1,162 @@
+name: End-to-end
+
+# Drives the real desktop app through tauri-driver on Windows and Linux. It is
+# slow and touches the runner's user profile, so it only runs on demand or on a
+# push to an e2e/ branch, and must never become a required pull request check.
+on:
+  push:
+    branches: ['e2e/**']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: e2e-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  e2e:
+    name: e2e-${{ matrix.os }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 120
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, windows-latest]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Setup Node
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: '22'
+          cache: 'npm'
+          cache-dependency-path: |
+            package-lock.json
+            e2e/package-lock.json
+
+      - name: Setup Rust
+        uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
+
+      # Restore and save are split so a failing suite still keeps the build:
+      # the combined action only saves when the whole job succeeds.
+      - name: Restore Cargo
+        id: cargo-cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            ~/.cargo/bin/tauri-driver
+            ~/.cargo/bin/tauri-driver.exe
+            src-tauri/target
+          key: ${{ runner.os }}-cargo-e2e-${{ hashFiles('src-tauri/Cargo.lock') }}
+          restore-keys: ${{ runner.os }}-cargo-e2e-
+
+      - name: Install system deps (Linux)
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y \
+            libwebkit2gtk-4.1-dev \
+            webkit2gtk-driver \
+            fonts-noto-cjk \
+            libgtk-3-dev \
+            libayatana-appindicator3-dev \
+            librsvg2-dev \
+            patchelf \
+            xvfb \
+            dbus-x11
+
+      - name: Install tauri-driver
+        shell: bash
+        run: |
+          if ! command -v tauri-driver >/dev/null; then
+            cargo install tauri-driver --locked --version 2.2.0
+          fi
+
+      # tauri-driver talks to msedgedriver, which has to match the WebView2
+      # runtime's major version exactly or the session never starts.
+      - name: Fetch the msedgedriver that matches WebView2 (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $keys = @(
+            'HKLM:\SOFTWARE\WOW6432Node\Microsoft\EdgeUpdate\Clients\{F3017226-FE2A-4295-8BDF-00C3A9A7E4C5}',
+            'HKLM:\SOFTWARE\Microsoft\EdgeUpdate\Clients\{F3017226-FE2A-4295-8BDF-00C3A9A7E4C5}'
+          )
+          $version = $null
+          foreach ($key in $keys) {
+            if (Test-Path $key) { $version = (Get-ItemProperty $key).pv; break }
+          }
+          if (-not $version) { throw 'WebView2 runtime not found' }
+          Write-Host "WebView2 $version"
+          $dir = "$env:RUNNER_TEMP\edgedriver"
+          New-Item -ItemType Directory -Force -Path $dir | Out-Null
+          Invoke-WebRequest -Uri "https://msedgedriver.microsoft.com/$version/edgedriver_win64.zip" -OutFile "$dir\driver.zip"
+          Expand-Archive -Path "$dir\driver.zip" -DestinationPath $dir -Force
+          & "$dir\msedgedriver.exe" --version
+          # tauri-driver starts the native driver itself, so a wrapper is the only
+          # way to get msedgedriver's own log into the artifacts.
+          $log = "$env:GITHUB_WORKSPACE\e2e\driver-logs\msedgedriver.log"
+          New-Item -ItemType Directory -Force -Path (Split-Path $log) | Out-Null
+          "@`"$dir\msedgedriver.exe`" --verbose --log-path=`"$log`" %*" | Out-File -FilePath "$dir\msedgedriver-verbose.cmd" -Encoding ascii
+          "MOLDAVITE_E2E_NATIVE_DRIVER=$dir\msedgedriver-verbose.cmd" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+
+      - name: Install deps
+        run: npm ci
+
+      - name: Install e2e deps
+        run: npm ci
+        working-directory: e2e
+
+      # WebView2 158 ignores WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS once the app
+      # passes its own arguments, as wry always does, so msedgedriver's
+      # --remote-debugging-port never arrives. This test build carries the switch
+      # itself; port 0 writes DevToolsActivePort into the user data folder that
+      # msedgedriver chooses, which WebView2 does still take from the environment.
+      - name: Write the test window config (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          node -e "const fs=require('fs');const p=require('path').join(process.env.RUNNER_TEMP,'tauri.e2e.conf.json');const c=require('./src-tauri/tauri.conf.json');const windows=c.app.windows.map(w=>({...w,additionalBrowserArgs:'--disable-features=msWebOOUI,msPdfOOUI,msSmartScreenProtection --remote-debugging-port=0'}));fs.writeFileSync(p,JSON.stringify({app:{windows}}));fs.appendFileSync(process.env.GITHUB_ENV,'E2E_TAURI_CONFIG='+p+'\n')"
+
+      - name: Build the app
+        shell: bash
+        run: npx tauri build --debug --no-bundle --config src-tauri/tauri.ci.conf.json ${E2E_TAURI_CONFIG:+--config "$E2E_TAURI_CONFIG"}
+
+      - name: Save Cargo
+        if: steps.cargo-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            ~/.cargo/bin/tauri-driver
+            ~/.cargo/bin/tauri-driver.exe
+            src-tauri/target
+          key: ${{ runner.os }}-cargo-e2e-${{ hashFiles('src-tauri/Cargo.lock') }}
+
+      - name: Run the suite (Linux)
+        if: runner.os == 'Linux'
+        working-directory: e2e
+        run: xvfb-run -a --server-args="-screen 0 1600x1000x24" dbus-run-session -- npx wdio run wdio.conf.mjs
+
+      - name: Run the suite (Windows)
+        if: runner.os == 'Windows'
+        working-directory: e2e
+        run: npx wdio run wdio.conf.mjs
+
+      - name: Keep screenshots, logs and timings
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: e2e-${{ matrix.os }}
+          path: |
+            e2e/artifacts
+            e2e/driver-logs
+          if-no-files-found: warn
+          retention-days: 7

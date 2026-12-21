@@ -18,7 +18,7 @@ import { IconRail } from './IconRail';
 import { QuickSwitcher } from '@/components/quick-switcher';
 import { WelcomeEmptyState } from '@/components/ui/WelcomeScreen';
 import { isMobilePlatform } from '@/lib/platform';
-import { formatShortcut } from '@/lib/shortcuts';
+import { CURRENT_PLATFORM, formatShortcut } from '@/lib/shortcuts';
 
 vi.mock('@/lib/platform', () => ({ isMobilePlatform: vi.fn(() => false) }));
 
@@ -96,7 +96,7 @@ describe('IconRail', () => {
     render(<IconRail />);
 
     expect(screen.queryByTestId('settings-update-indicator')).not.toBeInTheDocument();
-    expect(screen.getByRole('button', { name: 'Settings (Command Comma)' })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Settings (Ctrl Comma)' })).toBeInTheDocument();
   });
 
   it('goes Home from an open note and Index after flushing, without closing tabs', async () => {
@@ -166,26 +166,41 @@ describe('IconRail', () => {
     }
   });
 
+  it('names Ctrl and Alt, not Command and Option, to screen readers on Windows and Linux', () => {
+    expect(CURRENT_PLATFORM).not.toBe('macos');
+    render(<IconRail />);
+
+    for (const name of [
+      'Index (Ctrl Backslash)',
+      'Search (Ctrl P)',
+      'Agenda (Ctrl Alt Backslash)',
+      'Graph (Ctrl Shift G)',
+      'Settings (Ctrl Comma)',
+    ]) {
+      expect(screen.getByRole('button', { name })).toBeInTheDocument();
+    }
+  });
+
   it('provides labelled, shortcut-bearing controls and opens their surfaces', () => {
     render(<IconRail />);
 
-    const index = screen.getByRole('button', { name: 'Index (Command Backslash)' });
+    const index = screen.getByRole('button', { name: 'Index (Ctrl Backslash)' });
     expect(index).toHaveAttribute('data-tooltip', `Index · ${formatShortcut('⌘\\')}`);
 
     fireEvent.click(index);
     expect(useOverlayStore.getState().activeOverlay).toBe('index');
     expect(index).toHaveAttribute('data-active', 'true');
 
-    fireEvent.click(screen.getByRole('button', { name: 'Search (Command P)' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Search (Ctrl P)' }));
     expect(useQuickSwitcherStore.getState().isOpen).toBe(true);
 
-    fireEvent.click(screen.getByRole('button', { name: 'Graph (Command Shift G)' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Graph (Ctrl Shift G)' }));
     expect(useGraphStore.getState().isOpen).toBe(true);
 
     fireEvent.click(screen.getByRole('button', { name: 'Timeline' }));
     expect(useTimelineStore.getState().isOpen).toBe(true);
 
-    fireEvent.click(screen.getByRole('button', { name: 'Settings (Command Comma)' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Settings (Ctrl Comma)' }));
     expect(useSettingsStore.getState().isSettingsOpen).toBe(true);
   });
 
@@ -211,14 +226,14 @@ describe('IconRail', () => {
     // The rail is clickable above the Settings scrim, so a rail click has to
     // close the sheet itself; before #121 the action ran underneath it.
     render(<IconRail />);
-    fireEvent.click(screen.getByRole('button', { name: 'Settings (Command Comma)' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Settings (Ctrl Comma)' }));
     expect(useSettingsStore.getState().isSettingsOpen).toBe(true);
 
-    fireEvent.click(screen.getByRole('button', { name: 'Graph (Command Shift G)' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Graph (Ctrl Shift G)' }));
     expect(useSettingsStore.getState().isSettingsOpen).toBe(false);
     expect(useGraphStore.getState().isOpen).toBe(true);
 
-    fireEvent.click(screen.getByRole('button', { name: 'Settings (Command Comma)' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Settings (Ctrl Comma)' }));
     fireEvent.click(screen.getByRole('button', { name: 'Timeline' }));
     expect(useSettingsStore.getState().isSettingsOpen).toBe(false);
     expect(useTimelineStore.getState().isOpen).toBe(true);
@@ -229,13 +244,13 @@ describe('IconRail', () => {
     useSettingsStore.getState().setAgendaMode('off');
     render(<IconRail />);
 
-    const index = screen.getByRole('button', { name: 'Index (Command Backslash)' });
+    const index = screen.getByRole('button', { name: 'Index (Ctrl Backslash)' });
     expect(index).toHaveAttribute('data-active', 'true');
     fireEvent.click(index);
     expect(useOverlayStore.getState().isSidebarHidden).toBe(true);
 
     const agenda = screen.getByRole('button', {
-      name: 'Agenda (Command Option Backslash)',
+      name: 'Agenda (Ctrl Alt Backslash)',
     });
     expect(agenda).toHaveAttribute('aria-disabled', 'true');
     fireEvent.click(agenda);
@@ -250,25 +265,25 @@ describe('IconRail', () => {
    */
   const surfaces = [
     {
-      button: 'Index (Command Backslash)',
+      button: 'Index (Ctrl Backslash)',
       isOpen: () => useOverlayStore.getState().activeOverlay === 'index',
     },
-    { button: 'Search (Command P)', isOpen: () => useQuickSwitcherStore.getState().isOpen },
+    { button: 'Search (Ctrl P)', isOpen: () => useQuickSwitcherStore.getState().isOpen },
     {
-      button: 'Agenda (Command Option Backslash)',
+      button: 'Agenda (Ctrl Alt Backslash)',
       isOpen: () => useOverlayStore.getState().activeOverlay === 'agenda',
     },
-    { button: 'Graph (Command Shift G)', isOpen: () => useGraphStore.getState().isOpen },
+    { button: 'Graph (Ctrl Shift G)', isOpen: () => useGraphStore.getState().isOpen },
     { button: 'Timeline', isOpen: () => useTimelineStore.getState().isOpen },
   ];
 
   it('leaves the graph for any other surface', () => {
     render(<IconRail />);
 
-    fireEvent.click(screen.getByRole('button', { name: 'Graph (Command Shift G)' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Graph (Ctrl Shift G)' }));
     expect(useGraphStore.getState().isOpen).toBe(true);
 
-    fireEvent.click(screen.getByRole('button', { name: 'Index (Command Backslash)' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Index (Ctrl Backslash)' }));
     expect(useOverlayStore.getState().activeOverlay).toBe('index');
     expect(useGraphStore.getState().isOpen).toBe(false);
   });
@@ -322,7 +337,7 @@ describe('IconRail', () => {
       </>
     );
 
-    const search = screen.getByRole('button', { name: 'Search (Command P)' });
+    const search = screen.getByRole('button', { name: 'Search (Ctrl P)' });
     fireEvent.mouseDown(search);
     fireEvent.click(search);
     expect(useQuickSwitcherStore.getState().isOpen).toBe(true);

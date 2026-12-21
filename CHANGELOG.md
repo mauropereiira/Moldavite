@@ -41,6 +41,9 @@ All notable changes to Moldavite are documented here.
 
 ### Fixed
 
+- With animations turned off (Reduce motion on macOS, Animation effects off on Windows), note rows in the Index and events in the Agenda show again. They waited for a fade-in that never ran.
+- While the "This note changed on disk" dialog is open, your edit waits for your choice instead of autosaving underneath it, so Use disk version keeps the disk version and your text goes into one conflict copy.
+- On Windows and Linux, screen readers name the icon rail's shortcuts with Ctrl and Alt instead of Command and Option.
 - On iPhone and iPad, a long press to select text in a note no longer brings up the keyboard and moves the page. Tap the note, or choose Format or Insert, to type.
 - A note open on one device updates in place when you change it on another iPhone, iPad or Mac, keeping your place, and says "Updated from another device".
 - Moldavite checks the open note again when you come back to the app, without mistaking your own last save for a change made elsewhere.
