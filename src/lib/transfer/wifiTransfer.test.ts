@@ -14,6 +14,10 @@ vi.mock('../autosaveFlush', () => ({
 import { cancelSend, send, stopAll, stopBrowsing } from './wifiTransfer';
 
 beforeEach(() => {
+  // The device label follows the OS in the user agent; these tests run as a Mac.
+  vi.spyOn(navigator, 'userAgent', 'get').mockReturnValue(
+    'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7)'
+  );
   invoke.mockReset().mockResolvedValue(undefined);
 });
 

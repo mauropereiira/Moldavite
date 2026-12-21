@@ -49,6 +49,10 @@ function push(status: WifiStatus) {
 
 let unregister: () => void;
 beforeEach(() => {
+  // The device label follows the OS in the user agent; these tests run as a Mac.
+  vi.spyOn(navigator, 'userAgent', 'get').mockReturnValue(
+    'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7)'
+  );
   invoke.mockReset().mockImplementation(async (command: string) => {
     if (command === 'wifi_receive_start') return listening;
     if (command === 'wifi_watch') return EMPTY_STATUS;
