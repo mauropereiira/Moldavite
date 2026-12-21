@@ -1474,7 +1474,7 @@ fn visit_note_files(
                     || !entry.file_name().to_string_lossy().starts_with('.')
             })
         {
-            let entry = entry.map_err(|e| e.to_string())?;
+            let entry = entry.map_err(|e| super::walk_error(&e))?;
             if !entry.file_type().is_file() {
                 continue;
             }

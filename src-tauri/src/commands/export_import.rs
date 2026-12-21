@@ -445,7 +445,8 @@ fn walk_tree(root: &Path) -> impl Iterator<Item = Result<walkdir::DirEntry, Stri
         .sort_by_file_name()
         .into_iter()
         .map(|entry| {
-            let entry = entry.map_err(|e| format!("Cannot read Forge folder: {e}"))?;
+            let entry = entry
+                .map_err(|e| format!("Cannot read Forge folder: {}", super::walk_error(&e)))?;
             if entry.file_type().is_symlink() {
                 return Err(format!("Refusing linked path: {}", entry.path().display()));
             }
@@ -467,7 +468,8 @@ fn write_archive<W: IoWrite + Seek>(writer: W, notes: &Path) -> Result<(), Strin
             .into_iter()
             .filter_entry(|e| !e.file_name().to_string_lossy().starts_with('.'))
         {
-            let entry = entry.map_err(|e| format!("Cannot read Forge folder: {e}"))?;
+            let entry = entry
+                .map_err(|e| format!("Cannot read Forge folder: {}", super::walk_error(&e)))?;
             let path = entry.path();
             let relative = path.strip_prefix(notes).map_err(|e| e.to_string())?;
             let name = relative
@@ -787,7 +789,7 @@ fn live_inventory(notes: &Path) -> Result<(u32, u32, [u8; 32]), String> {
             );
             #[cfg(unix)]
             {
-                use std::os::unix::fs::MetadataExt;
+                use walkdir::os::unix::MetadataExt;
                 fingerprint.update(metadata.ino().to_le_bytes());
                 fingerprint.update(metadata.ctime().to_le_bytes());
                 fingerprint.update(metadata.ctime_nsec().to_le_bytes());
