@@ -35,11 +35,23 @@ Two colours do almost all the work. Everything below is already defined in
 | `--bg-sidebar`, `--bg-panel`   | `#F2EEE1`             | one step down                  |
 | `--bg-editor`, `--bg-elevated` | `#FFFDF6`             | one step up — the paper        |
 | `--text-primary`               | `#0E0D0A`             | body copy                      |
-| `--text-secondary`             | `rgba(14,13,10,0.52)` | secondary                      |
-| `--text-muted`                 | `rgba(14,13,10,0.34)` | tertiary, captions             |
+| `--text-secondary`             | `rgba(14,13,10,0.71)` | secondary                      |
+| `--text-tertiary`              | `rgba(14,13,10,0.64)` | tertiary                       |
+| `--text-muted`                 | `rgba(14,13,10,0.59)` | captions, labels               |
+| `--text-faint`                 | `rgba(14,13,10,0.34)` | decoration only, never text    |
 | `--border-default`             | `rgba(14,13,10,0.13)` | hairlines                      |
 | `--border-strong`              | `rgba(14,13,10,0.24)` | emphasis hairlines             |
+| `--border-control`             | ink at 51%            | edges of inputs and checkboxes |
 | `--accent-primary`             | `#2E5B3C`             | the one accent — see rationing |
+
+The text steps are set by contrast, not taste. `--text-muted` is the lowest
+alpha that still reads at 4.5:1 on every surface of its theme, including the
+paper of a coloured note; `--text-tertiary` and `--text-secondary` sit above it.
+`--text-faint` is below that line and only draws carets, bullets and
+ornaments. `--border-control` reaches 3:1, so a checkbox or an input has an edge
+you can see. Each theme carries its own alphas (the darker grounds need more),
+and `src/designTokens.contrast.test.ts` holds every theme, light and dark, to these
+ratios. Change a value there, not by eye.
 
 Display type and headings use pure `#000000`. Body copy uses `#0E0D0A`, very
 slightly off-black, because pure black on cream vibrates over a long reading
@@ -48,7 +60,9 @@ session. This distinction is deliberate — do not "correct" it.
 ### Dark — the same two colours, inverted
 
 Not a grey theme. Warm ink ground `#14120C`, cream type `#F9F6ED`. It should
-read as the same brand after dark, not a different app.
+read as the same brand after dark, not a different app. The text steps are cream
+at 0.62 (secondary), 0.56 (tertiary), 0.51 (muted) and 0.34 (faint), and
+`--border-control` is cream at 38%.
 
 ### Chrome is two colours. The editor is not.
 
@@ -91,7 +105,17 @@ Not a tint.
 ### Semantic colour
 
 Kept, because losing an error state is not minimalism. Retuned to sit in cream:
-error is a burnt vermilion `#B03A1A`, not the old orange.
+error is a burnt vermilion, not the old orange.
+
+| Token                       | Light     | Dark      |
+| --------------------------- | --------- | --------- |
+| `--error`, `--status-error` | `#AB3819` | `#E78167` |
+| `--warning`                 | `#7A5B00` | `#C9A227` |
+| `--success`                 | `#326A46` | `#74A987` |
+
+Each one reads at 4.5:1 on the paper, the page, its own muted fill and every
+note colour, in every theme. In a toast the message stays in ink and the colour
+goes to the bar and the icon.
 
 ---
 
@@ -234,15 +258,18 @@ sections share its height and each list scrolls inside its own card.
 
 **One measure.** `--editor-measure` governs both the note header and the prose
 body. Never hardcode a column width beside it. It is **user-controlled** —
-`editorWidth` in Settings (Narrow / Medium / Wide / Full, default Wide) is
-applied at runtime by `applyEditorWidth`, and each option caps against the
-viewport so a narrow window keeps its margins. The original fixed `68ch` was
+`editorWidth` in Settings (Narrow 68ch / Medium 100ch / Wide 110ch / Full,
+default Wide) is applied at runtime by `applyEditorWidth`. Each option caps at
+100% of the column and subtracts no margin of its own: the paper's padding is
+the margin, and a second one made Wide the narrowest setting in a small
+window. The original fixed `68ch` was
 typographically correct and looked starved on a wide window; don't put it back
 as a constant.
 
 **Type carries hierarchy.** With no fills, radii or shadows left to lean on,
 size, weight, tracking and space are the only tools. Headings are Geist Mono at
-28/21/17px with `-0.01em` tracking and asymmetric margins (~1.6em above, 0.5em
+28/21/18px at the default 16px note size, set in `em` so they follow the font
+size setting, with `-0.02em` tracking on the first and `-0.015em` below it and asymmetric margins (~1.6em above, 0.5em
 below) so they bind to the text they introduce.
 
 **Colour is data, not decoration.** The only colour left in the interface is

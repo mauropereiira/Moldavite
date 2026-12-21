@@ -479,9 +479,9 @@ export const SETTINGS_TABS: SettingsTabSpec[] = [
         rows: [
           {
             id: 'notes-zip',
-            label: 'Notes (.zip)',
-            info: 'Every note and template in one .zip. Importing lets you merge or replace.',
-            keys: 'export import backup restore archive',
+            label: 'Forge (.zip)',
+            info: 'The whole Forge in one .zip: notes, daily and weekly notes, templates and images. Importing shows what it holds first, then adds it as a new Forge, merges it or replaces this one.',
+            keys: 'export import backup restore archive notes transfer move share',
           },
           {
             id: 'encrypted-backup',
