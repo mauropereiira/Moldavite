@@ -19,7 +19,7 @@ Prerequisites on a Mac: Xcode with the iOS simulator runtime, the Rust
 targets `aarch64-apple-ios` and `aarch64-apple-ios-sim`, CocoaPods
 (`brew install cocoapods`; `tauri ios init` also installs `xcodegen` and
 `libimobiledevice` through Homebrew), the rustup `llvm-tools` component and
-Node 20 or 22. On Xcode 27, release builds make the Swift plugins' `@_cdecl`
+Node 22 or 24. On Xcode 27, release builds make the Swift plugins' `@_cdecl`
 entry points local, and linking needs `llvm-objcopy` to export them again
 (swift-rs for each plugin's own module, `tauri-plugin-calendar/build.rs` for
 the shared SwiftRs runtime). swift-rs 1.0.8 or later does this only for a

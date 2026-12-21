@@ -4,7 +4,7 @@
   "description": "A local-first note-taking app for connected thinking. Forged from cosmic impact.",
   "type": "module",
   "engines": {
-    "node": "^20 || ^22"
+    "node": "^22.12 || ^24"
   },
   "scripts": {
     "dev": "vite",
@@ -99,8 +99,8 @@
     "@types/turndown": "^5.0.6",
     "@typescript-eslint/eslint-plugin": "^8.76.0",
     "@typescript-eslint/parser": "^8.76.0",
-    "@vitejs/plugin-react": "^5.2.0",
-    "@vitest/coverage-v8": "^4.1.12",
+    "@vitejs/plugin-react": "^6.3.1",
+    "@vitest/coverage-v8": "^5.1.2",
     "eslint": "^9.39.5",
     "eslint-config-prettier": "^10.2.0",
     "eslint-plugin-react": "^7.37.5",
@@ -111,8 +111,8 @@
     "rollup-plugin-visualizer": "^7.3.0",
     "tailwindcss": "^4.3.5",
     "typescript": "^5.9.3",
-    "vite": "^7.3.8",
-    "vitest": "^4.1.12"
+    "vite": "^8.4.5",
+    "vitest": "^5.1.2"
   },
   "overrides": {
     "prosemirror-view": "~1.42.9"

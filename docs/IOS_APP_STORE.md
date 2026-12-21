@@ -91,7 +91,7 @@ Its READ-ME records source provenance and the current submission status.
 
 ## Prepare the release candidate
 
-- Use Node 20 or 22, the repository's locked dependencies, the stable Xcode
+- Use Node 22 or 24, the repository's locked dependencies, the stable Xcode
   installation, the `aarch64-apple-ios` Rust target and the rustup
   `llvm-tools` component, which Xcode 27 release builds need to link the Swift
   plugins (see [MOBILE.md](MOBILE.md#building-and-running)). Since April 28, 2026,
@@ -142,7 +142,7 @@ The source of the Xcode project is `src-tauri/gen/apple/project.yml`:
 
 ## Build, validate and upload
 
-From the repository root with Node 20/22 active:
+From the repository root with Node 22/24 active:
 
 ```sh
 npm ci

@@ -8,9 +8,10 @@ reviewed as changes to user data or a trust boundary.
 
 Prerequisites:
 
-- Node.js 20 (the version in `.nvmrc`; `package.json` accepts `^20 || ^22`, and
-  CI runs 20). On newer Node, vitest fails to give jsdom's globals to the test
-  context and a couple of hundred tests fail for reasons unrelated to the code.
+- Node.js 22 (the version in `.nvmrc`; `package.json` accepts `^22.12 || ^24`,
+  and CI runs 22). Vitest 5 needs 22.12 or newer. Other versions are untested:
+  with vitest 4, Node 26 left jsdom's globals out of the test context and a
+  couple of hundred tests failed for reasons unrelated to the code.
 - Rust 1.94 or newer
 - Xcode Command Line Tools on macOS; on Linux, the apt packages listed in the
   `build-linux` job of `.github/workflows/ci.yml`
