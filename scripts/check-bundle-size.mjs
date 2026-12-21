@@ -16,7 +16,10 @@ const DIST = 'dist/assets';
 // Pattern → raw KB, gzip KB. Headroom is ~20% above current sizes so the
 // check catches regressions but tolerates small organic growth.
 const BUDGETS = [
-  { pattern: /^react-vendor-.*\.js$/, rawKb: 240, gzipKb: 75 },
+  // 260 / 80 (2026-12-21): React and react-dom 19.3 for the 2.13 dependency
+  // round. react-dom's production client grew 17% from 19.2 (536 to 625 KB
+  // before minifying). Measured 256.5 KB / 78.7 KB gz.
+  { pattern: /^react-vendor-.*\.js$/, rawKb: 260, gzipKb: 80 },
   { pattern: /^tiptap-vendor-.*\.js$/, rawKb: 500, gzipKb: 160 },
   { pattern: /^markdown-vendor-.*\.js$/, rawKb: 180, gzipKb: 75 },
   { pattern: /^date-vendor-.*\.js$/, rawKb: 60, gzipKb: 15 },

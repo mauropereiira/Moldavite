@@ -31,6 +31,7 @@ All notable changes to Moldavite are documented here.
 - Saving a note and reopening the Index are much faster in large Forges, and folded Notes and Daily sections skip their hidden rows.
 - Moving or trashing a selection refreshes each list once and shows one summary.
 - Large Forges use less memory for backlinks, the graph and search indexing, do less work when a folder changes, and stay responsive while colours and permissions are checked at startup. Large synced Forges refresh their note list faster.
+- A web address typed bare in a note now stops at an en dash or full-width punctuation right after it, and addresses such as `http://[::1]/` become links.
 
 ### Fixed
 
@@ -85,6 +86,7 @@ All notable changes to Moldavite are documented here.
 - Debian and RPM installs point to the matching package on the releases page, and Linux checks which package it is before offering an update.
 - Windows keeps Firefox and Chromium clipper connections working together, even if upgrading the browser pairing fails.
 - Timed Agenda details stay visible near the window's edges, events without a link open in a dialog, and long descriptions scroll while Close stays in view.
+- When the system drops file change events, for example during heavy disk activity, Moldavite rechecks the Forge's notes and the Forge list instead of missing those changes.
 - Relaunching Moldavite or following a note or plugin link restores a minimized window.
 - On iPhone, Format and Insert no longer dismiss the keyboard, and the caret stays visible above the keyboard and formatting row.
 - On iPhone, Search results end at the keyboard, and Done on the keyboard no longer closes Search.
