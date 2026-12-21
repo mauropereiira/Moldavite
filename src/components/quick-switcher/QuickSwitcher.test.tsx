@@ -246,6 +246,8 @@ describe('QuickSwitcher text search', () => {
       'Show Keyboard Shortcuts',
       'Switch Forge…',
       'New Note from Template…',
+      // Its file dialog command is only registered on desktop.
+      'Open File…',
     ]) {
       expect(titles).not.toContain(title);
     }
