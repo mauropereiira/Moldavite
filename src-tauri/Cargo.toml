@@ -40,8 +40,11 @@ notify-debouncer-mini = "0.4"
 keyring = { version = "3.6.3", features = ["apple-native", "windows-native", "linux-native"] }
 
 # Encryption dependencies for note locking
-aes-gcm = "0.10"
-argon2 = "0.5"
+# `zeroize` clears the AES key schedule, the GHASH key and Argon2's memory
+# blocks when they drop. Key derivation calls `hash_password_into` directly,
+# so argon2's PHC string support (password-hash) is not built.
+aes-gcm = { version = "0.11", features = ["zeroize"] }
+argon2 = { version = "0.6", default-features = false, features = ["alloc", "zeroize"] }
 rand = "0.8"
 base64 = "0.22"
 zeroize = { version = "1.7", features = ["derive"] }
