@@ -344,20 +344,27 @@
 
         <h2 id="ios">iPhone and iPad</h2>
         <p>
-          A local Forge is stored inside Moldavite's application container. If you choose an iCloud
-          Forge, the app uses Apple's iCloud Drive service to store and synchronize its files. Apple
-          handles that storage under
+          A local Forge is stored inside Moldavite's application container. You can also open a
+          Forge in a folder you pick in the Files app. Moldavite then reads and writes that folder
+          and remembers it on the device, and if the folder belongs to a storage provider such as
+          Dropbox or OneDrive, that provider handles the files under its own policy.
+        </p>
+        <p>
+          If you choose an iCloud Forge, the app uses Apple's iCloud Drive service to store and
+          synchronize its files. Apple handles that storage under
           <a href="https://www.apple.com/legal/privacy/">Apple's privacy policy</a>. The developer
           does not operate the sync service or have access to your iCloud account.
         </p>
         <p>
-          Files and images you select are used in your notes or exports. When you save an export
-          through the system Files picker, your chosen storage provider handles the exported file
-          under its own policy. When you share a note through the system share sheet, the note's
-          Markdown file goes only to the app or person you pick, which handles it under its own
-          policy. Images are stored in the Forge; the app's content security policy does not allow
-          the editor to load an image from a remote host, so a note never quietly contacts one.
-          Links you open in Safari are handled by the destination website under its own policy.
+          Files and images you select are used in your notes or exports. If you choose Take Photo
+          when adding an image, iOS asks for camera access first, and the photo is saved in your
+          Forge like any other image. When you save an export through the system Files picker, your
+          chosen storage provider handles the exported file under its own policy. When you share a
+          note through the system share sheet, the note's Markdown file goes only to the app or
+          person you pick, which handles it under its own policy. Images are stored in the Forge;
+          the app's content security policy does not allow the editor to load an image from a remote
+          host, so a note never quietly contacts one. Links you open in Safari are handled by the
+          destination website under its own policy.
         </p>
         <p>
           The iPhone and iPad app does not run desktop executable plugins, download semantic search
@@ -376,9 +383,9 @@
         <h2 id="network">Every network connection</h2>
         <p>
           The table lists desktop integrations. On iPhone and iPad, the storage and external-content
-          connections are described above, and the Google Calendar row applies there too. Each
-          desktop connection is either triggered by an action you take or, in the case of update
-          checks, disclosed here and limited to version information.
+          connections are described above, and the Google Calendar and Wi-Fi transfer rows apply
+          there too. Each desktop connection is either triggered by an action you take or, in the
+          case of update checks, disclosed here and limited to version information.
         </p>
         <div class="table-scroll">
           <table>
@@ -431,6 +438,14 @@
                 </td>
               </tr>
               <tr>
+                <td>Wi-Fi transfer (another device on your local network)</td>
+                <td>Only while you have Send over Wi-Fi or Receive over Wi-Fi open</td>
+                <td>
+                  The Forge or notes you chose to send, end-to-end encrypted, straight to the device
+                  whose code you typed. See below.
+                </td>
+              </tr>
+              <tr>
                 <td>Publishing to WordPress (<code>public-api.wordpress.com</code>)</td>
                 <td>Only when you publish a note, and once when you connect</td>
                 <td>
@@ -441,6 +456,15 @@
             </tbody>
           </table>
         </div>
+        <p>
+          <strong>Wi-Fi transfer</strong> goes directly from one device to the other, with no server
+          in between. While a device is waiting to receive, it announces itself on the local network
+          with a random session number and a label such as "Mac 7F3K". It never announces the names
+          of your notes or Forge. If a Mac, iPhone or iPad can't set up a temporary address for the
+          transfer, it uses the network name the device already has. The sender has to type the
+          one-time code shown on the receiving device, and nothing is saved until the receiver
+          accepts. The developer receives nothing.
+        </p>
         <p>
           Two local connections are worth naming, because neither leaves your machine. On a
           computer, connecting a Google account opens a listener on <code>127.0.0.1</code> on a port
@@ -584,7 +608,7 @@
           the same release, and the network table above is kept exhaustive. Material changes are
           also noted in the changelog.
         </p>
-        <p><strong>Last updated:</strong> 6 October 2026</p>
+        <p><strong>Last updated:</strong> 22 December 2026</p>
 
         <h2 id="contact">Contact</h2>
         <p>

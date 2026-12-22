@@ -2,6 +2,12 @@
 
 All notable changes to Moldavite are documented here.
 
+## [Unreleased]
+
+### Fixed
+
+- On iPhone and iPad, Take Photo asks for camera access when you add an image to a note. The permission text it needs was missing.
+
 ## [2.13.0] - 2026-12-22
 
 ### Added
