@@ -5,6 +5,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 import { prepareEnvironment } from './lib/environment.mjs';
+import { killAll, launchedBy, processTable, processTree, reap } from './lib/processes.mjs';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const repo = path.resolve(here, '..');
@@ -16,6 +17,8 @@ const application =
 const tauriDriver = process.env.TAURI_DRIVER ?? 'tauri-driver';
 
 let driver;
+let sessionApps = [];
+const tracksProcesses = process.platform !== 'win32';
 
 function waitForPort(port, timeoutMs) {
   const deadline = Date.now() + timeoutMs;
@@ -84,8 +87,26 @@ export const config = {
       ? ['--native-driver', process.env.MOLDAVITE_E2E_NATIVE_DRIVER]
       : [];
     driver = spawn(tauriDriver, args, { stdio: ['ignore', log, log], env: process.env });
+    // A session that never starts skips afterSession; the worker's exit still takes everything down.
+    process.once('exit', () => {
+      if (tracksProcesses && driver.pid) killAll(processTree(driver.pid));
+      driver.kill('SIGKILL');
+    });
     driver.on('error', (error) => fs.writeSync(log, `tauri-driver failed to start: ${error}\n`));
     await waitForPort(4444, 30000);
+  },
+
+  beforeCommand(name) {
+    if (name === 'deleteSession' && tracksProcesses && driver?.pid) {
+      sessionApps = launchedBy(processTable(), driver.pid);
+    }
+  },
+
+  async afterCommand(name) {
+    if (name === 'deleteSession' && sessionApps.length) {
+      await reap(sessionApps);
+      sessionApps = [];
+    }
   },
 
   async afterTest(test, _context, { passed }) {
@@ -101,7 +122,9 @@ export const config = {
     }
   },
 
-  afterSession() {
+  async afterSession() {
+    const left = tracksProcesses && driver?.pid ? processTree(driver.pid) : [];
     driver?.kill();
+    await reap(left);
   },
 };
