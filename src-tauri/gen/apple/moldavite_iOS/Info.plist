@@ -39,6 +39,8 @@
 	<string>Moldavite needs access to your calendar to display your events in the timeline.</string>
 	<key>NSCalendarsUsageDescription</key>
 	<string>Moldavite needs access to your calendar to display your events in the timeline.</string>
+	<key>NSCameraUsageDescription</key>
+	<string>Moldavite uses the camera when you take a photo to add to a note.</string>
 	<key>NSLocalNetworkUsageDescription</key>
 	<string>Moldavite finds your other devices on this network so you can send notes to them over Wi-Fi.</string>
 	<key>NSUbiquitousContainers</key>

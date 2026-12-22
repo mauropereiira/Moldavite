@@ -59,6 +59,8 @@ targets:
         # iOS 17's requestFullAccessToEvents requires the full-access key.
         NSCalendarsFullAccessUsageDescription: Moldavite needs access to your calendar to display your events in the timeline.
         NSCalendarsUsageDescription: Moldavite needs access to your calendar to display your events in the timeline.
+        # Insert Image offers Take Photo; iOS closes an app that opens the camera without this.
+        NSCameraUsageDescription: Moldavite uses the camera when you take a photo to add to a note.
         NSUbiquitousContainers:
           iCloud.app.moldavite:
             NSUbiquitousContainerIsDocumentScopePublic: true
